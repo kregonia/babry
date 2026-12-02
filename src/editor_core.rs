@@ -4,12 +4,14 @@
 //! 的调用，并按 `damaged`/`dirty` 重绘。所有坐标：标注与选区使用图像物理像素，
 //! 指针使用输出逻辑坐标；`view` 是屏幕物理原点对应的图像坐标（长图滚动时变化）。
 use crate::{
-    clipboard, config,
+    clipboard,
+    config::{self, OcrAfterCopy, OcrConfig},
     core::RectPx,
     export,
     font::Fonts,
     marks::{self, Mark},
-    native_ui::{self, Action, BoxF},
+    native_ui::{self, Action, BoxF, NoticeKind},
+    ocr::{self, OcrBlock, OcrResult},
     shm_image::ShmImage,
     smart_select,
 };
@@ -21,6 +23,7 @@ use std::{
         Arc,
         mpsc::{Receiver, TryRecvError},
     },
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +31,12 @@ pub enum LongshotRequest {
     /// 以该选区（图像物理像素）开始。
     Start(RectPx),
     Stop,
+}
+
+pub struct OverlayGuard {
+    pub pending: bool,
+    frame: bool,
+    ocr_count: usize,
 }
 
 /// 前端无关的指针形状。`Resize` 的参数与 `selection_edge` 的边号一致。
@@ -142,6 +151,9 @@ pub struct Core {
     pub shift: bool,
     pub save_dir: PathBuf,
     pub output_name: Option<String>,
+    pub ocr_config: OcrConfig,
+    pub ocr_pending: Option<Receiver<Result<OcrResult, String>>>,
+    pub ocr_blocks: Vec<OcrBlock>,
     pub exit: bool,
     /// 工具栏长截图按钮发出的请求，由前端处理。
     pub longshot: Option<LongshotRequest>,
@@ -165,10 +177,12 @@ pub struct CoreInit {
     pub save_dir: PathBuf,
     pub output: Option<String>,
     pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
+    pub ocr_config: OcrConfig,
 }
 
 impl Core {
     pub fn new(init: CoreInit) -> Self {
+        let ocr_enabled = init.ocr_config.is_available();
         let mut core = Self {
             physical: init.physical,
             logical: init.logical,
@@ -183,6 +197,7 @@ impl Core {
             hover: smart_select::Cursor::default(),
             ui: native_ui::EditorUi {
                 editing: init.direct_edit || init.canvas,
+                ocr_enabled,
                 ..native_ui::EditorUi::default()
             },
             fonts: Fonts::new(),
@@ -199,6 +214,9 @@ impl Core {
             shift: false,
             save_dir: init.save_dir,
             output_name: init.output,
+            ocr_config: init.ocr_config,
+            ocr_pending: None,
+            ocr_blocks: Vec::new(),
             exit: false,
             longshot: None,
             capturing: false,
@@ -223,6 +241,7 @@ impl Core {
     /// 选区外仍显示原截图的遮罩，与普通截图编辑页一致。已有标注按选区原点平移。
     pub fn enter_canvas(&mut self, image: ShmImage) {
         self.commit_pending();
+        self.clear_ocr_blocks();
         self.picked = None;
         let window = self.selection;
         for mark in &mut self.marks {
@@ -532,24 +551,50 @@ impl Core {
             .map(|corner| (index, Handle::Scale(corner as u8)))
     }
 
-    /// 绘制前把正在绘制的标注和选中框临时追加到 `marks` 末尾；
+    fn ocr_mark(&self, rect: RectPx) -> Mark {
+        let width = (1.5 * self.scale()).round().max(1.0) as u32;
+        let mut mark = Mark::new(
+            marks::RECTANGLE,
+            rect.x as f32,
+            rect.y as f32,
+            [68, 154, 255, 200],
+            width,
+        );
+        mark.update(rect.right() as f32, rect.bottom() as f32);
+        mark
+    }
+
+    /// 绘制前把正在绘制的标注、选中框和 OCR 识别框临时追加到 `marks` 末尾；
     /// 返回值交给 `pop_overlay` 还原。
-    pub fn push_overlay(&mut self) -> (bool, bool) {
+    pub fn push_overlay(&mut self) -> OverlayGuard {
+        let ocr_count = self.ocr_blocks.len();
+        for index in 0..ocr_count {
+            let rect = self.ocr_blocks[index].rect;
+            let mark = self.ocr_mark(rect);
+            self.marks.push(mark);
+        }
         let pending = self.pending.take();
         let has_pending = pending.is_some();
         self.marks.extend(pending);
         let frame = self.frame_mark();
         let has_frame = frame.is_some();
         self.marks.extend(frame);
-        (has_pending, has_frame)
+        OverlayGuard {
+            pending: has_pending,
+            frame: has_frame,
+            ocr_count,
+        }
     }
 
-    pub fn pop_overlay(&mut self, (pending, frame): (bool, bool)) {
-        if frame {
+    pub fn pop_overlay(&mut self, guard: OverlayGuard) {
+        if guard.frame {
             self.marks.pop();
         }
-        if pending {
+        if guard.pending {
             self.pending = self.marks.pop();
+        }
+        for _ in 0..guard.ocr_count {
+            self.marks.pop();
         }
     }
 
@@ -822,6 +867,7 @@ impl Core {
         let (w, h) = (self.source.width() as i32, self.source.height() as i32);
         match drag {
             PointerDrag::Select { start } => {
+                self.clear_ocr_blocks();
                 if (start.0 - position.0)
                     .abs()
                     .max((start.1 - position.1).abs())
@@ -838,6 +884,7 @@ impl Core {
                     RectPx::new(left, top, (right - left) as u32, (bottom - top) as u32);
             }
             PointerDrag::Move { start, origin } => {
+                self.clear_ocr_blocks();
                 let start = self.to_physical(start);
                 let x = (origin.x as f32 + physical.0 - start.0).round() as i32;
                 let y = (origin.y as f32 + physical.1 - start.1).round() as i32;
@@ -853,6 +900,7 @@ impl Core {
                 origin,
                 edge,
             } => {
+                self.clear_ocr_blocks();
                 let start = self.to_physical(start);
                 let dx = (physical.0 - start.0).round() as i32;
                 let dy = (physical.1 - start.1).round() as i32;
@@ -1007,6 +1055,10 @@ impl Core {
                 self.ui.menu = None;
                 self.redo();
             }
+            Action::Ocr => {
+                self.ui.menu = None;
+                self.start_ocr();
+            }
             Action::Save => {
                 self.ui.menu = None;
                 let result = self.save();
@@ -1100,6 +1152,7 @@ impl Core {
             4 => Cursor::Resize(4),
             _ if selected.contains(position) => match self.ui.tool {
                 0 if self.mark_at(position).is_some() => Cursor::Grab,
+                0 if self.ocr_block_at(position).is_some() => Cursor::Text,
                 0 => Cursor::Move,
                 10 => Cursor::Text,
                 _ => self
@@ -1107,6 +1160,129 @@ impl Core {
                     .map_or(Cursor::Crosshair, Cursor::Brush),
             },
             _ => Cursor::Default,
+        }
+    }
+
+    fn clear_ocr_blocks(&mut self) {
+        if self.ocr_blocks.is_empty() {
+            return;
+        }
+        let blocks = std::mem::take(&mut self.ocr_blocks);
+        for block in blocks {
+            if let Some(bounds) = self.ocr_mark(block.rect).bounds() {
+                self.damage(Some(bounds));
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn ocr_block_at(&self, position: (f64, f64)) -> Option<&OcrBlock> {
+        let (px, py) = self.to_physical(position);
+        let point = crate::core::PointPx { x: px, y: py };
+        self.ocr_blocks
+            .iter()
+            .rev()
+            .find(|block| block.rect.contains(point))
+    }
+
+    pub fn start_ocr(&mut self) {
+        if !self.ocr_config.is_available() || self.ocr_pending.is_some() {
+            return;
+        }
+        self.commit_pending();
+        self.clear_ocr_blocks();
+        let mut png = Vec::new();
+        if let Err(error) = export::encode_png(
+            &mut png,
+            &self.source,
+            self.selection,
+            &self.marks,
+            &mut self.fonts,
+        ) {
+            self.report(Err(error));
+            return;
+        }
+        let sel = self.selection;
+        let cfg = self.ocr_config.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = ocr::run(png, sel.width, sel.height, &cfg).map(|mut res| {
+                for block in &mut res.blocks {
+                    block.rect.x = block.rect.x.saturating_add(sel.x);
+                    block.rect.y = block.rect.y.saturating_add(sel.y);
+                }
+                res
+            });
+            let _ = sender.send(result);
+        });
+        self.ocr_pending = Some(receiver);
+        self.ui.ocr_busy = true;
+        self.ui.error = None;
+        self.ui.set_notice("正在识别文字…", NoticeKind::Info, None);
+        self.dirty = true;
+    }
+
+    /// 轮询后台 OCR 结果及临时提示过期状态。
+    pub fn poll_ocr(&mut self) {
+        if self.ui.tick_notice() {
+            self.dirty = true;
+        }
+        let Some(receiver) = &self.ocr_pending else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(result)) => {
+                self.ocr_pending = None;
+                self.ui.ocr_busy = false;
+                if result.text.trim().is_empty() && result.blocks.is_empty() {
+                    self.ui.set_notice(
+                        "未识别到文字",
+                        NoticeKind::Info,
+                        Some(Duration::from_secs(3)),
+                    );
+                } else {
+                    match clipboard::copy_text(&result.text) {
+                        Ok(()) => {
+                            let count = result.text.chars().count();
+                            self.ui.set_notice(
+                                format!("已复制识别文本（{count} 字）"),
+                                NoticeKind::Success,
+                                Some(Duration::from_secs(3)),
+                            );
+                            if self.ocr_config.after_copy == OcrAfterCopy::Close {
+                                self.exit = true;
+                            }
+                        }
+                        Err(error) => {
+                            self.ui.notice = None;
+                            self.ui.error = Some(error);
+                        }
+                    }
+                    self.ocr_blocks = result.blocks;
+                    for index in 0..self.ocr_blocks.len() {
+                        let rect = self.ocr_blocks[index].rect;
+                        if let Some(bounds) = self.ocr_mark(rect).bounds() {
+                            self.damage(Some(bounds));
+                        }
+                    }
+                }
+                self.dirty = true;
+            }
+            Ok(Err(error)) => {
+                self.ocr_pending = None;
+                self.ui.ocr_busy = false;
+                self.ui.notice = None;
+                self.ui.error = Some(error);
+                self.dirty = true;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.ocr_pending = None;
+                self.ui.ocr_busy = false;
+                self.ui.notice = None;
+                self.ui.error = Some("OCR 识别线程意外退出".into());
+                self.dirty = true;
+            }
         }
     }
 
@@ -1254,6 +1430,29 @@ impl Core {
                 last: self.to_physical(position),
                 moved: (0.0, 0.0),
             });
+        } else if selected.contains(position)
+            && self.ui.tool == 0
+            && let Some(text) = self
+                .ocr_block_at(position)
+                .map(|block| block.text.clone())
+                .filter(|text| !text.is_empty())
+        {
+            self.commit_pending();
+            match clipboard::copy_text(&text) {
+                Ok(()) => {
+                    let count = text.chars().count();
+                    self.ui.error = None;
+                    self.ui.set_notice(
+                        format!("已复制该段文字（{count} 字）"),
+                        NoticeKind::Success,
+                        Some(Duration::from_secs(2)),
+                    );
+                }
+                Err(error) => {
+                    self.ui.notice = None;
+                    self.ui.error = Some(error);
+                }
+            }
         } else if selected.contains(position) && self.ui.tool == 0 && !self.canvas {
             self.commit_pending();
             self.pick(None);
@@ -1382,6 +1581,8 @@ impl Core {
                     self.damage(bounds);
                 } else if self.ui.tool != 0 {
                     self.ui.tool = 0;
+                } else if !self.ocr_blocks.is_empty() {
+                    self.clear_ocr_blocks();
                 } else {
                     self.exit = true;
                 }

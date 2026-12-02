@@ -8,7 +8,7 @@ use babry::{
     core::RectPx,
     font::Fonts,
     marks::{self, Mark},
-    native_ui::{self, BoxF, EditorUi},
+    native_ui::{self, Backdrop, BoxF, EditorUi, NoticeKind},
     shm_image::{self, ShmImage},
 };
 use smithay_client_toolkit::{
@@ -318,10 +318,14 @@ struct ToolbarKey {
     font_size: u32,
     strength: u32,
     next_number: u32,
+    ocr_enabled: bool,
+    ocr_busy: bool,
+    longshot: bool,
     hovered: Option<native_ui::Action>,
     pressed: Option<native_ui::Action>,
     number_input: Option<(bool, String)>,
-    size: (i32, i32),
+    rect: IRect,
+    selection: RectPx,
 }
 
 pub struct Scene {
@@ -347,13 +351,15 @@ pub struct Scene {
     label: Panel,
     toolbar: Panel,
     menu: Panel,
+    tooltip: Panel,
     caret: Plane,
     error: Panel,
     tiles: Tiles,
-    label_key: Option<(String, IRect)>,
+    label_key: Option<(String, IRect, RectPx)>,
     toolbar_key: Option<ToolbarKey>,
     menu_key: Option<(ToolbarKey, Option<native_ui::Menu>, IRect)>,
-    error_key: Option<(String, IRect)>,
+    tooltip_key: Option<(String, IRect, RectPx)>,
+    error_key: Option<(String, NoticeKind, IRect, RectPx)>,
 }
 
 pub struct SceneInput<'a> {
@@ -525,6 +531,7 @@ impl Scene {
         let label = panel()?;
         let toolbar = panel()?;
         let menu = panel()?;
+        let tooltip = panel()?;
         let caret = plane()?;
         let error = panel()?;
         let tiles = Tiles::new(shm, connection.display(), logical, scale, step)?;
@@ -551,12 +558,14 @@ impl Scene {
             label,
             toolbar,
             menu,
+            tooltip,
             caret,
             error,
             tiles,
             label_key: None,
             toolbar_key: None,
             menu_key: None,
+            tooltip_key: None,
             error_key: None,
         })
     }
@@ -573,6 +582,7 @@ impl Scene {
                 self.label.plane,
                 self.toolbar.plane,
                 self.menu.plane,
+                self.tooltip.plane,
                 self.caret,
                 self.error.plane,
             ])
@@ -642,7 +652,7 @@ impl Scene {
 }
 
 impl ToolbarKey {
-    fn new(ui: &EditorUi, logical: (u32, u32), s: BoxF, size: (i32, i32)) -> Self {
+    fn new(ui: &EditorUi, logical: (u32, u32), s: BoxF, rect: IRect, selection: RectPx) -> Self {
         Self {
             tool: ui.tool,
             shape: ui.shape,
@@ -652,10 +662,14 @@ impl ToolbarKey {
             font_size: ui.font_size,
             strength: ui.strength,
             next_number: ui.next_number,
+            ocr_enabled: ui.ocr_enabled,
+            ocr_busy: ui.ocr_busy,
+            longshot: ui.longshot,
             hovered: ui.hit(logical, s, ui.pointer),
             pressed: ui.pressed,
             number_input: ui.number_input.clone(),
-            size,
+            rect,
+            selection,
         }
     }
 }
@@ -679,6 +693,12 @@ impl Scene {
         } = input;
         self.tiles.preview = preview;
         let s = native_ui::logical_selection(selection, self.physical, self.logical);
+        let backdrop = Backdrop::Shm {
+            source,
+            selection,
+            physical: self.physical,
+            logical: self.logical,
+        };
         let mut changed = self.place_selection(s);
         let mut complete = true;
         let scale = self.scale;
@@ -688,25 +708,27 @@ impl Scene {
             self.label_key = None;
         } else {
             let b = native_ui::label_box(s, self.grid());
-            let rect = self.panel_rect(b, 0.0);
+            let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
             let text = format!("{} × {}", selection.width, selection.height);
-            if self.label_key.as_ref().is_some_and(|(t, _)| *t == text) {
-                changed |= self.label.plane.move_to(rect.0, rect.1);
-            } else {
+            let key = (text.clone(), rect, selection);
+            if self.label_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
-                let local = BoxF {
-                    x: rect.0 as f32,
-                    y: rect.1 as f32,
-                    ..b
-                };
                 if self
                     .label
                     .render(&mut self.panel_pool, rect, size, |bytes, size| {
-                        native_ui::draw_label(bytes, size, transform, local, &text, fonts)
+                        native_ui::draw_label(
+                            bytes,
+                            size,
+                            transform,
+                            b,
+                            &text,
+                            fonts,
+                            Some(backdrop),
+                        )
                     })?
                 {
-                    self.label_key = Some((text, rect));
+                    self.label_key = Some(key);
                     changed = true;
                 } else {
                     complete = false;
@@ -717,17 +739,24 @@ impl Scene {
         if ui.editing {
             let b = ui.toolbar(self.logical, s);
             let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
-            let key = ToolbarKey::new(ui, self.logical, s, (rect.2, rect.3));
-            if self.toolbar_key.as_ref() == Some(&key) {
-                changed |= self.toolbar.plane.move_to(rect.0, rect.1);
-            } else {
+            let key = ToolbarKey::new(ui, self.logical, s, rect, selection);
+            if self.toolbar_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
                 let logical = self.logical;
                 if self
                     .toolbar
                     .render(&mut self.panel_pool, rect, size, |bytes, size| {
-                        native_ui::draw_toolbar(bytes, size, transform, logical, s, ui, fonts)
+                        native_ui::draw_toolbar(
+                            bytes,
+                            size,
+                            transform,
+                            logical,
+                            s,
+                            ui,
+                            fonts,
+                            Some(backdrop),
+                        )
                     })?
                 {
                     self.toolbar_key = Some(key);
@@ -745,7 +774,7 @@ impl Scene {
             let b = ui.menu_box(self.logical, s, menu);
             let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
             let key = (
-                ToolbarKey::new(ui, self.logical, s, (rect.2, rect.3)),
+                ToolbarKey::new(ui, self.logical, s, rect, selection),
                 Some(menu),
                 rect,
             );
@@ -756,7 +785,16 @@ impl Scene {
                 if self
                     .menu
                     .render(&mut self.panel_pool, rect, size, |bytes, size| {
-                        native_ui::draw_menu(bytes, size, transform, logical, s, ui, fonts)
+                        native_ui::draw_menu(
+                            bytes,
+                            size,
+                            transform,
+                            logical,
+                            s,
+                            ui,
+                            fonts,
+                            Some(backdrop),
+                        )
                     })?
                 {
                     self.menu_key = Some(key);
@@ -770,6 +808,37 @@ impl Scene {
             self.menu_key = None;
         }
 
+        if let Some((b, label)) = ui.tooltip(self.logical, s, fonts) {
+            let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
+            let key = (label.to_string(), rect, selection);
+            if self.tooltip_key.as_ref() != Some(&key) {
+                let size = self.physical_size(rect);
+                let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
+                if self
+                    .tooltip
+                    .render(&mut self.panel_pool, rect, size, |bytes, size| {
+                        native_ui::draw_tooltip(
+                            bytes,
+                            size,
+                            transform,
+                            b,
+                            label,
+                            fonts,
+                            Some(backdrop),
+                        )
+                    })?
+                {
+                    self.tooltip_key = Some(key);
+                    changed = true;
+                } else {
+                    complete = false;
+                }
+            }
+        } else {
+            changed |= self.tooltip.hide();
+            self.tooltip_key = None;
+        }
+
         changed |= match caret {
             Some(c) => {
                 let x = (c.x as f32 / scale).floor() as i32;
@@ -780,19 +849,29 @@ impl Scene {
             None => self.caret.hide(),
         };
 
-        if let Some(error) = &ui.error {
-            let b = native_ui::error_box(self.logical, self.grid());
-            let rect = self.panel_rect(b, 0.0);
-            if self.error_key.as_ref() != Some(&(error.clone(), rect)) {
+        if let Some((message, kind)) = ui.active_banner() {
+            let b = native_ui::banner_box(self.logical, message, fonts, self.grid());
+            let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
+            let key = (message.to_string(), kind, rect, selection);
+            if self.error_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
                 if self
                     .error
                     .render(&mut self.panel_pool, rect, size, |bytes, size| {
-                        native_ui::draw_error(bytes, size, transform, b, error, fonts)
+                        native_ui::draw_notice(
+                            bytes,
+                            size,
+                            transform,
+                            b,
+                            message,
+                            kind,
+                            fonts,
+                            Some(backdrop),
+                        )
                     })?
                 {
-                    self.error_key = Some((error.clone(), rect));
+                    self.error_key = Some(key);
                     changed = true;
                 } else {
                     complete = false;

@@ -26,6 +26,8 @@ pub enum Command {
     },
     /// 内部命令：X11 剪贴板服务进程。
     X11Clipboard(PathBuf),
+    /// 内部命令：X11 文本剪贴板服务进程。
+    X11ClipboardText(PathBuf),
 }
 
 impl Command {
@@ -139,6 +141,12 @@ where
                 .next()
                 .ok_or_else(|| "--x11-clipboard 需要图片路径".to_string())?;
             ensure_no_extra(args, Command::X11Clipboard(PathBuf::from(path)))
+        }
+        "--x11-clipboard-text" => {
+            let path = args
+                .next()
+                .ok_or_else(|| "--x11-clipboard-text 需要文本路径".to_string())?;
+            ensure_no_extra(args, Command::X11ClipboardText(PathBuf::from(path)))
         }
         "--daemon" => ensure_no_extra(args, Command::Daemon),
         "--daemon-status" => ensure_no_extra(args, Command::DaemonStatus),

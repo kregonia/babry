@@ -9,6 +9,284 @@ pub fn resolve_save_dir(cli_dir: Option<&Path>) -> Result<PathBuf, String> {
     SavePaths::from_env()?.resolve(cli_dir)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NiriBorderWidth {
+    Auto,
+    LogicalPx(f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NiriConfig {
+    pub border_width: NiriBorderWidth,
+    pub include_border: bool,
+}
+
+impl Default for NiriConfig {
+    fn default() -> Self {
+        Self {
+            border_width: NiriBorderWidth::Auto,
+            include_border: true,
+        }
+    }
+}
+
+/// 每次截图请求读取 niri 边框配置；缺失配置文件或未声明 `[niri]` 时回退默认值。
+pub fn resolve_niri_config() -> Result<NiriConfig, String> {
+    read_niri_config(default_config_path().as_deref())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OcrCommand {
+    Args(Vec<String>),
+    Shell(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OcrInput {
+    #[default]
+    File,
+    Stdin,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OcrFormat {
+    #[default]
+    Auto,
+    Json,
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OcrAfterCopy {
+    #[default]
+    Keep,
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OcrConfig {
+    pub enabled: Option<bool>,
+    pub command: Option<OcrCommand>,
+    pub socket: Option<PathBuf>,
+    pub input: OcrInput,
+    pub format: OcrFormat,
+    pub timeout_ms: u64,
+    pub after_copy: OcrAfterCopy,
+}
+
+impl Default for OcrConfig {
+    fn default() -> Self {
+        Self {
+            enabled: None,
+            command: None,
+            socket: None,
+            input: OcrInput::File,
+            format: OcrFormat::Auto,
+            timeout_ms: 15_000,
+            after_copy: OcrAfterCopy::Keep,
+        }
+    }
+}
+
+impl OcrConfig {
+    /// 默认隐藏 OCR 按钮；仅当配置了外部命令或 socket 且未显式关闭时才显示并启用。
+    pub fn is_available(&self) -> bool {
+        self.enabled.unwrap_or(true) && (self.command.is_some() || self.socket.is_some())
+    }
+}
+
+/// 每次截图请求读取 OCR 配置；未配置 `[ocr]` 时返回默认（隐藏按钮）。
+pub fn resolve_ocr_config() -> Result<OcrConfig, String> {
+    let home = nonempty_env_path("HOME");
+    read_ocr_config(default_config_path().as_deref(), home.as_deref())
+}
+
+fn read_ocr_config(path: Option<&Path>, home: Option<&Path>) -> Result<OcrConfig, String> {
+    let Some(table) = read_config_table(path)? else {
+        return Ok(OcrConfig::default());
+    };
+    let path = path.expect("config path present when table was loaded");
+    let Some(ocr_value) = table.get("ocr") else {
+        return Ok(OcrConfig::default());
+    };
+    let ocr_table = ocr_value
+        .as_table()
+        .ok_or_else(|| format!("配置 {} 的 [ocr] 必须是配置表", path.display()))?;
+    let base = path.parent().expect("config file has a directory");
+    let mut config = OcrConfig::default();
+
+    if let Some(enabled) = ocr_table.get("enabled") {
+        config.enabled = Some(enabled.as_bool().ok_or_else(|| {
+            format!(
+                "配置 {} 的 ocr.enabled 必须是布尔值 (true/false)",
+                path.display()
+            )
+        })?);
+    }
+    if let Some(command_value) = ocr_table.get("command") {
+        config.command = Some(match command_value {
+            toml::Value::String(cmd) if !cmd.trim().is_empty() => OcrCommand::Shell(cmd.clone()),
+            toml::Value::Array(items) if !items.is_empty() => {
+                let mut args = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let arg = item
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| {
+                            format!(
+                                "配置 {} 的 ocr.command 数组元素必须是非空字符串",
+                                path.display()
+                            )
+                        })?;
+                    if index == 0
+                        && (arg.starts_with("~/")
+                            || arg.starts_with("$HOME/")
+                            || arg.starts_with("${HOME}/")
+                            || arg.contains('/'))
+                    {
+                        let expanded = expand_path(Path::new(arg), home, base)?;
+                        args.push(expanded.to_string_lossy().into_owned());
+                    } else {
+                        args.push(arg.to_string());
+                    }
+                }
+                OcrCommand::Args(args)
+            }
+            _ => {
+                return Err(format!(
+                    "配置 {} 的 ocr.command 必须是非空字符串或非空字符串数组",
+                    path.display()
+                ));
+            }
+        });
+    }
+    if let Some(socket_value) = ocr_table.get("socket") {
+        let raw = socket_value
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("配置 {} 的 ocr.socket 必须是非空字符串", path.display()))?;
+        config.socket = Some(expand_path(Path::new(raw), home, base)?);
+    }
+    if config.command.is_some() && config.socket.is_some() {
+        return Err(format!(
+            "配置 {} 的 [ocr] 不能同时设置 command 和 socket",
+            path.display()
+        ));
+    }
+    if config.enabled == Some(true) && config.command.is_none() && config.socket.is_none() {
+        return Err(format!(
+            "配置 {} 启用了 [ocr]，但未设置 command 或 socket",
+            path.display()
+        ));
+    }
+    if let Some(input_value) = ocr_table.get("input") {
+        config.input = match input_value.as_str() {
+            Some("file") => OcrInput::File,
+            Some("stdin") => OcrInput::Stdin,
+            _ => {
+                return Err(format!(
+                    "配置 {} 的 ocr.input 必须是 \"file\" 或 \"stdin\"",
+                    path.display()
+                ));
+            }
+        };
+    }
+    if let Some(format_value) = ocr_table.get("format") {
+        config.format = match format_value.as_str() {
+            Some("auto") => OcrFormat::Auto,
+            Some("json") => OcrFormat::Json,
+            Some("text") => OcrFormat::Text,
+            _ => {
+                return Err(format!(
+                    "配置 {} 的 ocr.format 必须是 \"auto\"、\"json\" 或 \"text\"",
+                    path.display()
+                ));
+            }
+        };
+    }
+    if let Some(timeout_value) = ocr_table.get("timeout_ms") {
+        let ms = timeout_value
+            .as_integer()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| format!("配置 {} 的 ocr.timeout_ms 必须是正整数", path.display()))?;
+        config.timeout_ms = ms as u64;
+    }
+    if let Some(after_value) = ocr_table.get("after_copy") {
+        config.after_copy = match after_value.as_str() {
+            Some("keep") => OcrAfterCopy::Keep,
+            Some("close") => OcrAfterCopy::Close,
+            _ => {
+                return Err(format!(
+                    "配置 {} 的 ocr.after_copy 必须是 \"keep\" 或 \"close\"",
+                    path.display()
+                ));
+            }
+        };
+    }
+    Ok(config)
+}
+
+fn default_config_path() -> Option<PathBuf> {
+    let home = nonempty_env_path("HOME");
+    nonempty_env_path("XDG_CONFIG_HOME")
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".config")))
+        .map(|base| base.join("babry/config.toml"))
+}
+
+fn read_config_table(path: Option<&Path>) -> Result<Option<toml::Table>, String> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("读取配置失败 {}: {error}", path.display())),
+    };
+    let table: toml::Table = content
+        .parse()
+        .map_err(|error| format!("解析配置失败 {}: {error}", path.display()))?;
+    Ok(Some(table))
+}
+
+fn read_niri_config(path: Option<&Path>) -> Result<NiriConfig, String> {
+    let Some(table) = read_config_table(path)? else {
+        return Ok(NiriConfig::default());
+    };
+    let path = path.expect("config path present when table was loaded");
+    let Some(niri_value) = table.get("niri") else {
+        return Ok(NiriConfig::default());
+    };
+    let niri_table = niri_value
+        .as_table()
+        .ok_or_else(|| format!("配置 {} 的 [niri] 必须是配置表", path.display()))?;
+    let mut config = NiriConfig::default();
+    if let Some(width_value) = niri_table.get("border_width") {
+        config.border_width = match width_value {
+            toml::Value::String(text) if text == "auto" => NiriBorderWidth::Auto,
+            toml::Value::Integer(value) if *value >= 0 => NiriBorderWidth::LogicalPx(*value as f64),
+            toml::Value::Float(value) if value.is_finite() && *value >= 0.0 => {
+                NiriBorderWidth::LogicalPx(*value)
+            }
+            _ => {
+                return Err(format!(
+                    "配置 {} 的 niri.border_width 必须是 \"auto\" 或非负数字",
+                    path.display()
+                ));
+            }
+        };
+    }
+    if let Some(include_value) = niri_table.get("include_border") {
+        config.include_border = include_value.as_bool().ok_or_else(|| {
+            format!(
+                "配置 {} 的 niri.include_border 必须是布尔值 (true/false)",
+                path.display()
+            )
+        })?;
+    }
+    Ok(config)
+}
+
 struct SavePaths {
     home: Option<PathBuf>,
     config: Option<PathBuf>,
@@ -20,12 +298,9 @@ struct SavePaths {
 impl SavePaths {
     fn from_env() -> Result<Self, String> {
         let home = nonempty_env_path("HOME");
-        let config_home = nonempty_env_path("XDG_CONFIG_HOME")
-            .filter(|path| path.is_absolute())
-            .or_else(|| home.as_ref().map(|home| home.join(".config")));
         Ok(Self {
             home,
-            config: config_home.map(|base| base.join("babry/config.toml")),
+            config: default_config_path(),
             env_save_dir: nonempty_env_path("BABRY_SAVE_DIR"),
             pictures: nonempty_env_path("XDG_PICTURES_DIR"),
             cwd: env::current_dir().map_err(|error| format!("读取当前目录失败: {error}"))?,
@@ -59,17 +334,13 @@ impl SavePaths {
     }
 
     fn read_config(&self) -> Result<Option<(PathBuf, PathBuf)>, String> {
-        let Some(path) = &self.config else {
+        let Some(table) = read_config_table(self.config.as_deref())? else {
             return Ok(None);
         };
-        let content = match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("读取配置失败 {}: {error}", path.display())),
-        };
-        let table: toml::Table = content
-            .parse()
-            .map_err(|error| format!("解析配置失败 {}: {error}", path.display()))?;
+        let path = self
+            .config
+            .as_ref()
+            .expect("config path present when table was loaded");
         let Some(value) = table.get("save_dir") else {
             return Ok(None);
         };
@@ -241,5 +512,149 @@ mod tests {
         assert!(directory.is_dir());
         assert_eq!(output.parent(), Some(directory.as_path()));
         assert_eq!(output.extension().unwrap(), "png");
+    }
+
+    #[test]
+    fn niri_config_parses_auto_numeric_include_border_and_ignores_unknown_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.toml");
+        assert_eq!(
+            read_niri_config(Some(&config_path)).unwrap(),
+            NiriConfig::default()
+        );
+
+        fs::write(
+            &config_path,
+            "selection_mode = 'zebry'\nsave_dir = '~/Shots'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_niri_config(Some(&config_path)).unwrap(),
+            NiriConfig::default()
+        );
+
+        fs::write(
+            &config_path,
+            "selection_mode = 'zebry'\n[niri]\nborder_width = 6\ninclude_border = false\nextra = 1\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_niri_config(Some(&config_path)).unwrap(),
+            NiriConfig {
+                border_width: NiriBorderWidth::LogicalPx(6.0),
+                include_border: false,
+            }
+        );
+
+        fs::write(
+            &config_path,
+            "[niri]\nborder_width = 2.5\ninclude_border = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_niri_config(Some(&config_path)).unwrap(),
+            NiriConfig {
+                border_width: NiriBorderWidth::LogicalPx(2.5),
+                include_border: true,
+            }
+        );
+
+        fs::write(&config_path, "[niri]\nborder_width = 'auto'\n").unwrap();
+        assert_eq!(
+            read_niri_config(Some(&config_path)).unwrap(),
+            NiriConfig::default()
+        );
+
+        for invalid in [
+            "niri = 1",
+            "[niri]\nborder_width = -1",
+            "[niri]\nborder_width = 'wide'",
+            "[niri]\ninclude_border = 'yes'",
+        ] {
+            fs::write(&config_path, invalid).unwrap();
+            assert!(
+                read_niri_config(Some(&config_path)).is_err(),
+                "accepted invalid niri config: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn ocr_config_is_hidden_by_default_and_validates_backends() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let config_path = root.path().join("config/babry/config.toml");
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+
+        assert!(
+            !read_ocr_config(Some(&config_path), Some(&home))
+                .unwrap()
+                .is_available()
+        );
+
+        fs::write(&config_path, "save_dir = '~/Shots'\n").unwrap();
+        assert!(
+            !read_ocr_config(Some(&config_path), Some(&home))
+                .unwrap()
+                .is_available()
+        );
+
+        fs::write(
+            &config_path,
+            "[ocr]\ncommand = ['~/bin/ocr.sh', '{image}']\ninput = 'file'\nformat = 'json'\ntimeout_ms = 5000\nafter_copy = 'close'\n",
+        )
+        .unwrap();
+        let parsed = read_ocr_config(Some(&config_path), Some(&home)).unwrap();
+        assert!(parsed.is_available());
+        assert_eq!(
+            parsed.command,
+            Some(OcrCommand::Args(vec![
+                home.join("bin/ocr.sh").to_string_lossy().into_owned(),
+                "{image}".into(),
+            ]))
+        );
+        assert_eq!(parsed.format, OcrFormat::Json);
+        assert_eq!(parsed.timeout_ms, 5000);
+        assert_eq!(parsed.after_copy, OcrAfterCopy::Close);
+
+        fs::write(
+            &config_path,
+            "[ocr]\nenabled = false\ncommand = 'tesseract {image} stdout'\n",
+        )
+        .unwrap();
+        assert!(
+            !read_ocr_config(Some(&config_path), Some(&home))
+                .unwrap()
+                .is_available()
+        );
+
+        fs::write(
+            &config_path,
+            "[ocr]\nsocket = './ocr.sock'\ninput = 'stdin'\n",
+        )
+        .unwrap();
+        let sock_cfg = read_ocr_config(Some(&config_path), Some(&home)).unwrap();
+        assert!(sock_cfg.is_available());
+        assert_eq!(
+            sock_cfg.socket,
+            Some(root.path().join("config/babry/ocr.sock"))
+        );
+
+        for invalid in [
+            "ocr = 1",
+            "[ocr]\nenabled = true",
+            "[ocr]\ncommand = []",
+            "[ocr]\ncommand = 'ocr'\nsocket = '/tmp/a.sock'",
+            "[ocr]\ncommand = 'ocr'\ninput = 'pipe'",
+            "[ocr]\ncommand = 'ocr'\nformat = 'xml'",
+            "[ocr]\ncommand = 'ocr'\ntimeout_ms = 0",
+            "[ocr]\ncommand = 'ocr'\nafter_copy = 'exit'",
+        ] {
+            fs::write(&config_path, invalid).unwrap();
+            assert!(
+                read_ocr_config(Some(&config_path), Some(&home)).is_err(),
+                "accepted invalid ocr config: {invalid}"
+            );
+        }
     }
 }

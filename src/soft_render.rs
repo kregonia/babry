@@ -8,7 +8,7 @@ use crate::{
     core::RectPx,
     editor_core::Core,
     marks::{self, Mark},
-    native_ui::{self, BoxF},
+    native_ui::{self, Backdrop, BoxF},
 };
 use tiny_skia::{Color, Paint, PixmapMut, PixmapPaint, Rect, Transform};
 
@@ -181,23 +181,27 @@ pub fn render(
             CARET,
         );
     }
-    // 5) 尺寸标签、工具栏、菜单和错误提示，与场景路径使用同一套绘制函数。
+    // 5) 尺寸标签、工具栏、菜单、Tooltip 和提示横幅，与场景路径使用同一套磨砂绘制函数。
     let logical = core.logical;
     let ui = &core.ui;
     let fonts = &mut core.fonts;
+    let bg = Some(Backdrop::LiveFrame);
     if !ui.editing {
         let b = native_ui::label_box(s, ui.grid);
         let text = format!("{} × {}", core.selection.width, core.selection.height);
-        native_ui::draw_label(frame, size, transform, b, &text, fonts)?;
+        native_ui::draw_label(frame, size, transform, b, &text, fonts, bg)?;
     } else {
-        native_ui::draw_toolbar(frame, size, transform, logical, s, ui, fonts)?;
+        native_ui::draw_toolbar(frame, size, transform, logical, s, ui, fonts, bg)?;
         if ui.menu.is_some() {
-            native_ui::draw_menu(frame, size, transform, logical, s, ui, fonts)?;
+            native_ui::draw_menu(frame, size, transform, logical, s, ui, fonts, bg)?;
+        }
+        if let Some((tb, label)) = ui.tooltip(logical, s, fonts) {
+            native_ui::draw_tooltip(frame, size, transform, tb, label, fonts, bg)?;
         }
     }
-    if let Some(error) = &ui.error {
-        let b: BoxF = native_ui::error_box(logical, ui.grid);
-        native_ui::draw_error(frame, size, transform, b, error, fonts)?;
+    if let Some((message, kind)) = ui.active_banner() {
+        let b: BoxF = native_ui::banner_box(logical, message, fonts, ui.grid);
+        native_ui::draw_notice(frame, size, transform, b, message, kind, fonts, bg)?;
     }
     Ok(())
 }
@@ -235,6 +239,14 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
             .max(fonts.measure(&core.capture_status, 12.0, f32::INFINITY).0 + 20.0),
         ..label
     };
-    native_ui::draw_label(frame, size, transform, label, &core.capture_status, fonts)?;
-    native_ui::draw_toolbar(frame, size, transform, logical, s, &core.ui, fonts)
+    native_ui::draw_label(
+        frame,
+        size,
+        transform,
+        label,
+        &core.capture_status,
+        fonts,
+        None,
+    )?;
+    native_ui::draw_toolbar(frame, size, transform, logical, s, &core.ui, fonts, None)
 }

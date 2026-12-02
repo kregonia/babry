@@ -94,6 +94,7 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
         }
         cli::Command::DebugSelection { source, directory } => debug_selection(&source, &directory),
         cli::Command::X11Clipboard(path) => babry::x11::serve_clipboard(&path),
+        cli::Command::X11ClipboardText(path) => babry::x11::serve_clipboard_text(&path),
     }
 }
 
@@ -172,6 +173,8 @@ fn capture_session(
         );
     }
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
+    let niri_config = config::resolve_niri_config()?;
+    let ocr_config = config::resolve_ocr_config()?;
     let full = babry::core::RectPx::new(0, 0, source.width(), source.height());
     let source = Arc::new(source);
     let (candidates, selection) = if direct_edit {
@@ -181,7 +184,11 @@ fn capture_session(
         let seeds = if x11 {
             Vec::new()
         } else {
-            compositor::window_regions(&selected, (source.width(), source.height()))
+            compositor::window_seeds_with_config(
+                &selected,
+                (source.width(), source.height()),
+                &niri_config,
+            )
         };
         // 智能选区分析与 Wayland 初始化并行；首帧先显示合成器给出的焦点窗口。
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -189,7 +196,7 @@ fn capture_session(
         let detect_seeds = seeds.clone();
         thread::spawn(move || {
             let started = Instant::now();
-            let candidates = smart_select::detect(&image, &detect_seeds);
+            let candidates = smart_select::detect_windows(&image, &detect_seeds);
             if trace {
                 eprintln!(
                     "babry: 智能选区 {} 个候选 {:.1}ms",
@@ -200,7 +207,7 @@ fn capture_session(
             let _ = sender.send(candidates);
         });
         // 焦点窗口排在最前，首帧直接选中它，而不是面积最大的窗口。
-        let selection = seeds.first().copied().unwrap_or(full);
+        let selection = seeds.first().map(|seed| seed.preferred).unwrap_or(full);
         (Some(receiver), selection)
     };
     if x11 {
@@ -211,6 +218,7 @@ fn capture_session(
             direct_edit,
             save_dir: directory,
             candidates,
+            ocr_config,
         });
     }
     editor::NativeEditor::run(editor::Session {
@@ -222,12 +230,14 @@ fn capture_session(
         selection,
         candidates,
         output_info: Some(selected),
+        ocr_config,
     })
 }
 
 /// 离线诊断：输出候选框 JSON 和叠加图，便于在真实截图上评估智能选区。
 fn debug_selection(source: &Path, directory: &Path) -> Result<(), String> {
     let image = babry::shm_image::ShmImage::read_png(source)?;
+    let niri_config = config::resolve_niri_config()?;
     // 调试时如果当前桌面尺寸和图片一致，就用真实窗口几何，复现正式路径。
     let seeds = compositor::outputs()
         .ok()
@@ -238,13 +248,19 @@ fn debug_selection(source: &Path, directory: &Path) -> Result<(), String> {
                 && (f64::from(output.height) * f64::from(output.scale)).round() as u32
                     == image.height()
         })
-        .map(|output| compositor::window_regions(&output, (image.width(), image.height())))
+        .map(|output| {
+            compositor::window_seeds_with_config(
+                &output,
+                (image.width(), image.height()),
+                &niri_config,
+            )
+        })
         .unwrap_or_default();
     if std::env::var_os("BABRY_TRACE_SELECTION").is_some() {
         eprintln!("窗口种子: {seeds:?}");
     }
     let started = Instant::now();
-    let candidates = smart_select::detect(&image, &seeds);
+    let candidates = smart_select::detect_windows(&image, &seeds);
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let list: Vec<_> = candidates

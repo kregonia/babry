@@ -8,3 +8,28 @@ save_dir = "~/Pictures/Babry"
 
 # 优先级：--save-dir > BABRY_SAVE_DIR > 本配置 > XDG_PICTURES_DIR > ~/Pictures。
 # 后台模式每次由调用端重新读取配置，无需重启后台。
+
+[niri]
+# niri 焦点环（focus-ring）/ 外扩边框粗细（逻辑像素）：
+# - "auto"（默认）：自动读取 niri 配置（~/.config/niri/config.kdl 及其 include 文件）中的 focus-ring 宽度与 gaps，
+#   同时通过 IPC 自动识别启用了 border { on; } 时的内嵌边框
+# - 非负数字（如 0、4、2.5）：显式指定焦点窗口的外扩边框粗细（逻辑像素）；0 表示不外扩
+border_width = "auto"
+
+# 窗口默认选区是否包含完整 niri 边框（true / false，默认 true）：
+# - true：优先选中包含完整边框的窗口区域，滚轮向下可切到纯窗口内容
+# - false：优先选中不含边框的纯窗口内容，滚轮向上可切到包含完整边框的区域
+include_border = true
+
+[ocr]
+# 工具栏 OCR 按钮默认隐藏；配置 command 或 socket 后自动显示（设置 enabled = false 可临时关闭）。
+# enabled = true
+# 示例 1：直接调用本地 tesseract（需安装 tesseract-ocr 与对应语言包）：
+# command = ["tesseract", "{image}", "stdout", "-l", "chi_sim+eng", "--psm", "6"]
+# input = "file"          # "file"（默认，支持 {image} 占位符或末尾追加临时 PNG 路径）或 "stdin"（向标准输入传入 PNG 字节）
+# format = "auto"         # "auto"（默认，优先尝试 babry-ocr/v1 JSON，否则按纯文本处理） / "json" / "text"
+# timeout_ms = 15000      # 超时毫秒数（默认 15000）
+# after_copy = "keep"     # "keep"（默认，识别后复制全文并在框内高亮可点选文本块） / "close"（复制后自动关闭编辑器）
+#
+# 示例 2：调用本地常驻 OCR 服务（Unix Domain Socket，一次长度前缀为大端 u32 的 PNG，返回纯文本或 babry-ocr/v1 JSON）：
+# socket = "/run/user/1000/babry-ocr.sock"

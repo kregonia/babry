@@ -8,6 +8,7 @@ use crate::{
 };
 use babry::{
     compositor::{self, Backend, BoundOutput},
+    config,
     core::RectPx,
     editor_core::{Core, CoreInit, Cursor, LongshotRequest},
     screencopy,
@@ -78,6 +79,8 @@ pub struct Session {
     pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
     /// 长截图需要输出的逻辑尺寸、位置和缩放。
     pub output_info: Option<compositor::OutputInfo>,
+    /// 可选外部 OCR 配置；未配置时工具栏隐藏 OCR 按钮。
+    pub ocr_config: config::OcrConfig,
 }
 
 /// 长图画布的整帧缓冲区：两块屏幕大小的 wl_shm 轮换，每次重绘整帧。
@@ -227,6 +230,7 @@ impl NativeEditor {
             save_dir: session.save_dir,
             output: session.output,
             candidates: session.candidates,
+            ocr_config: session.ocr_config,
         });
         let mut editor = Self {
             registry_state,
@@ -274,12 +278,25 @@ impl NativeEditor {
                 let deadline = Instant::now() + Duration::from_millis(100);
                 screencopy::dispatch_until(&mut queue, &mut editor, deadline)
                     .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
+            } else if editor.core.ocr_pending.is_some()
+                || editor
+                    .core
+                    .ui
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.expires_at.is_some())
+            {
+                // OCR 异步结果和自动消失的提示条都需要定时唤醒事件循环。
+                let deadline = Instant::now() + Duration::from_millis(50);
+                screencopy::dispatch_until(&mut queue, &mut editor, deadline)
+                    .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
             } else {
                 queue
                     .blocking_dispatch(&mut editor)
                     .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
             }
             editor.poll_longshot(&qh);
+            editor.core.poll_ocr();
             editor.draw(&qh)?;
         }
         Ok(())
@@ -289,6 +306,7 @@ impl NativeEditor {
 impl NativeEditor {
     fn draw(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
         self.core.poll_candidates();
+        self.core.poll_ocr();
         if !self.configured || self.core.exit || !self.core.dirty {
             return Ok(());
         }
@@ -324,7 +342,7 @@ impl NativeEditor {
         }
         let core = &mut self.core;
         let overlay = core.push_overlay();
-        let has_pending = overlay.0;
+        let has_pending = overlay.pending;
         let result = scene.update(
             SceneInput {
                 selection: core.selection,

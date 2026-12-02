@@ -186,6 +186,19 @@ babry --help           # 查看完整帮助
 
 ```toml
 save_dir = "~/Pictures/Screenshots"
+
+[niri]
+border_width = "auto"   # "auto" 或非负逻辑像素数值（如 0、4、2.5）
+include_border = true   # true 默认含完整边框；false 默认纯窗口内容，均可用滚轮切换另一档
+
+[ocr]
+# 工具栏 OCR 按钮默认隐藏；配置 command 或 socket 后出现，Babry 本身不内置 OCR 模型。
+# command = ["tesseract", "{image}", "stdout", "-l", "chi_sim+eng", "--psm", "6"]
+# socket = "/run/user/1000/babry-ocr.sock"
+# input = "file"        # "file"（默认，支持 {image} 或追加临时 PNG） / "stdin"
+# format = "auto"       # "auto"（默认，优先尝试 JSON） / "json" / "text"
+# timeout_ms = 15000
+# after_copy = "keep"   # "keep"（复制后留在编辑器并高亮 blocks） / "close"
 ```
 
 单次指定或通过环境变量覆盖：
@@ -254,7 +267,7 @@ CV 分析在每次截图时由后台线程执行一次，悬停不会重新处�
 
 窗口内额外用相邻长分隔线生成整宽行和整高列，覆盖工具栏、列表行、侧栏和分栏；贴着窗口边框的区域也把边框当作真实边缘。焦点窗口作为首帧默认选区，悬停其他窗口时再选择该窗口内的具体控件。
 
-niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只有浮动窗口和新版 niri 才返回）。Babry 用列/行索引、`tile_size`、焦点列居中和列间距重建可见几何，再在整屏范围搜索焦点窗口的真实位置；宽高始终采用 IPC 的权威值，只修正平移。新版 niri 返回精确位置时直接使用。
+niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只有浮动窗口和新版 niri 才返回）。Babry 会结合 niri 配置中的 `gaps` / `focus-ring` 宽度（以及 `border { on; }` 的 IPC 内偏移），用列/行索引、`tile_size` 和焦点列居中重建可见几何，再在整屏定位后回到原图以 1px 分辨率联合对齐窗口内容与边框；可用 `[niri]` 配置项选择默认“含完整边框”或“纯窗口内容”，并在选区阶段通过滚轮在两者之间切换。新版 niri 返回精确位置时直接使用。
 
 选区评分优先考虑方向边界的连续性，降低文字碎片和不规则纹理的优先级；高分屏候选会在原始截图上精修边界。
 
@@ -273,7 +286,11 @@ niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只�
 - **移动标注**：不选工具时按住已有的图形、线条、文字、序号或笔迹拖动即可平移，空白处拖动仍移动选区；移动可撤销/重做。橡皮擦和马赛克/模糊不参与选择。
 - **旋转和缩放标注**：点中标注后出现选中框，拖四角以中心等比缩放（线宽不变，文字和序号字号随之缩放），拖顶部圆形手柄旋转，按住 `Shift` 吸附 15°；可撤销/重做，`Esc` 取消选中。
 - **长截图**：点击工具栏最右侧按钮开始，按钮变为停止。编辑器和工具栏保持在原处，选区外侧显示边框和进度，选区内的滚轮和键盘交给下方窗口，照常向下滚动页面；再次点击按钮停止。拼接结果放在原选区的位置和大小里，滚轮上下翻页，选区外仍是原截图的遮罩，可以继续用工具栏标注、保存、复制或贴图。吸顶标题栏和底部固定栏只保留一份；连续两帧对不上时会提示“滚动过快”，往回滚一点即可接上。只支持向下滚动，结果高度上限 40000 px。
-- **预留功能**：折线、录屏、OCR、翻译尚未实现，不显示在工具栏。
+- **OCR（按配置显示）**：在配置文件设置 `[ocr]` 的 `command` 或 `socket` 后，工具栏自动出现 OCR 按钮（未配置或 `enabled = false` 时默认隐藏）。点击后会把当前选区与已标注内容导出为临时 PNG（或经 `stdin` / Unix socket 发送）传给外部 OCR 程序：
+  - 支持纯文本输出，也支持 `babry-ocr/v1` JSON（`{"text": "...", "blocks": [{"text": "...", "box": [x, y, w, h], "confidence": 0.98}]}`）；
+  - 识别完成后自动复制全文到剪贴板；若返回了 `blocks` 坐标，选区内会高亮可点击的文本块，点击任意块可单独复制该块文本，`after_copy = "close"` 则复制全文后直接退出编辑器。
+  - 若需使用本地 Unix Socket 常驻服务，协议为：客户端写入 `u32` 大端字节长度 + PNG 字节，随后关闭写半部（`Shutdown::Write`），服务端返回 UTF-8 纯文本或 `babry-ocr/v1` JSON。
+- **预留功能**：折线、录屏、翻译尚未实现，不显示在工具栏。
 - **文字**：选择 `字` 工具，在选区内点击即可原位输入。
 - **确认文字**：点击画布外、切换工具或按 `Ctrl+Enter`。
 - **取消文字**：`Esc` 放弃正在输入的文字；不在输入时，`Esc` 依次关闭菜单、取消当前绘制、取消选中工具，最后关闭截图。
@@ -382,7 +399,8 @@ src/
 ├── marks.rs            # 标注命令与 tiny-skia 光栅化
 ├── native_icons.rs     # 工具栏 SVG 图标几何
 ├── native_pin.rs       # layer-shell 贴图
-├── native_ui.rs        # 工具栏、菜单、色盘的布局、命中测试与绘制
+├── native_ui.rs        # 工具栏、菜单、提示条与磨砂玻璃绘制
+├── ocr.rs              # 外部 OCR 协议（子进程 CLI / Unix socket 与 JSON/纯文本解析）
 ├── pixels.rs           # 普通内存 RGBA 像素
 ├── scene.rs            # 子表面场景、纯色平面与标注瓦片
 ├── screencopy.rs       # zwlr_screencopy 捕获到 memfd
@@ -448,7 +466,8 @@ babry --debug-selection screenshot.png /tmp/babry-cv-debug
 - CV 识别不到明确边界时会回退到全屏，仍可拖动鼠标精确框选。
 - 编辑器和贴图需要合成器支持 `wp_viewporter`；niri、Hyprland 和 KWin 均支持。
 - 输入法预编辑依赖合成器转发 `text-input-v3`；不支持时仍可直接键入。
-- 跨显示器拖动 Pin、OCR、贴图持久化尚未实现；长截图暂不支持向上或横向滚动。
+- 跨显示器拖动 Pin、贴图持久化尚未实现；长截图暂不支持向上或横向滚动。
+- Babry 不内置 OCR 引擎；需要文字识别时请按上述 `[ocr]` 配置接入本地 CLI 或 Unix Socket 服务。
 - X11 下文字工具不支持输入法，没有窗口级智能选区。
 
 ## 参与贡献

@@ -1,10 +1,10 @@
-//! 原生编辑器的逻辑像素布局。绘制和命中测试共享全部控件几何。
-use crate::{core::RectPx, font::Fonts};
-use std::sync::OnceLock;
+//! 原生编辑器的逻辑像素布局、Apple 风格磨砂玻璃绘制与控件命中测试。
+use crate::{core::RectPx, font::Fonts, shm_image::ShmImage};
+use std::{sync::OnceLock, time::Instant};
 use svgtypes::{SimplePathSegment, SimplifyingPathParser};
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
-    PixmapMut, Point, SpreadMode, Stroke, Transform,
+    Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path,
+    PathBuilder, Pattern, Pixmap, PixmapMut, Point, SpreadMode, Stroke, Transform,
 };
 
 #[path = "native_icons.rs"]
@@ -12,7 +12,8 @@ mod icons;
 
 type ColorValue = [u8; 4];
 const WHITE: ColorValue = [255, 255, 255, 255];
-const INK: ColorValue = [201, 212, 227, 255];
+const INK: ColorValue = [214, 223, 236, 255];
+
 pub const SWATCHES: [ColorValue; 26] = [
     [255, 59, 48, 255],
     [255, 149, 0, 255],
@@ -67,8 +68,8 @@ impl BoxF {
         Self {
             x: self.x + padding,
             y: self.y + padding,
-            width: self.width - padding * 2.0,
-            height: self.height - padding * 2.0,
+            width: (self.width - padding * 2.0).max(0.0),
+            height: (self.height - padding * 2.0).max(0.0),
         }
     }
 }
@@ -79,6 +80,7 @@ pub enum Menu {
     Effects,
     Colors,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Tool(u8),
@@ -88,6 +90,7 @@ pub enum Action {
     Color(ColorValue),
     Undo,
     Redo,
+    Ocr,
     Pin,
     Save,
     Cancel,
@@ -101,6 +104,34 @@ pub enum Action {
     StrengthNumber,
     Blank,
     Dismiss,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub kind: NoticeKind,
+    pub expires_at: Option<Instant>,
+}
+
+/// 磨砂玻璃采样背景来源。
+#[derive(Clone, Copy)]
+pub enum Backdrop<'a> {
+    /// Wayland 子表面使用原始截图 + 选区外暗化遮罩采样并实时高斯模糊。
+    Shm {
+        source: &'a ShmImage,
+        selection: RectPx,
+        physical: (u32, u32),
+        logical: (u32, u32),
+    },
+    /// 整帧软件合成模式直接读取当前已绘制好的背景像素。
+    LiveFrame,
 }
 
 pub struct EditorUi {
@@ -119,6 +150,10 @@ pub struct EditorUi {
     pub pressed: Option<Action>,
     pub number_input: Option<(bool, String)>,
     pub error: Option<String>,
+    pub notice: Option<Notice>,
+    /// 仅当用户在配置中启用并配置了 OCR 后端时显示 OCR 按钮。
+    pub ocr_enabled: bool,
+    pub ocr_busy: bool,
     /// 长截图进行中：长截图按钮高亮并显示为“停止”。
     pub longshot: bool,
     /// 控件对齐的逻辑网格步长；使控件边缘落在整数物理像素上。
@@ -142,11 +177,33 @@ impl Default for EditorUi {
             pressed: None,
             number_input: None,
             error: None,
+            notice: None,
+            ocr_enabled: false,
+            ocr_busy: false,
             longshot: false,
             grid: 1.0,
         }
     }
 }
+
+#[derive(Clone)]
+struct ButtonSlot {
+    rect: BoxF,
+    action: Action,
+    icon: &'static str,
+    chevron: Option<(BoxF, Menu)>,
+}
+
+struct ToolbarLayout {
+    bounds: BoxF,
+    grip: BoxF,
+    buttons: Vec<ButtonSlot>,
+    dividers: Vec<f32>,
+    shapes_anchor: f32,
+    effects_anchor: f32,
+    colors_anchor: f32,
+}
+
 impl EditorUi {
     pub fn value(&self) -> u32 {
         if matches!(self.tool, 10 | 11) {
@@ -155,6 +212,7 @@ impl EditorUi {
             self.width
         }
     }
+
     pub fn set_value(&mut self, value: u32) {
         if matches!(self.tool, 10 | 11) {
             self.font_size = value.clamp(12, 72);
@@ -162,34 +220,194 @@ impl EditorUi {
             self.width = value.clamp(1, 64);
         }
     }
-    pub fn toolbar(&self, screen: (u32, u32), selection: BoxF) -> BoxF {
-        let width = 600.0_f32.min((screen.0 as f32 - 16.0).max(1.0));
+
+    pub fn set_notice(
+        &mut self,
+        text: impl Into<String>,
+        kind: NoticeKind,
+        ttl: Option<std::time::Duration>,
+    ) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            kind,
+            expires_at: ttl.map(|d| Instant::now() + d),
+        });
+    }
+
+    pub fn active_banner(&self) -> Option<(&str, NoticeKind)> {
+        if let Some(error) = &self.error {
+            return Some((error.as_str(), NoticeKind::Error));
+        }
+        self.notice
+            .as_ref()
+            .map(|notice| (notice.text.as_str(), notice.kind))
+    }
+
+    pub fn tick_notice(&mut self) -> bool {
+        if let Some(expires) = self.notice.as_ref().and_then(|notice| notice.expires_at)
+            && Instant::now() >= expires
+        {
+            self.notice = None;
+            return true;
+        }
+        false
+    }
+
+    fn layout_spec(&self, screen: (u32, u32), selection: BoxF) -> ToolbarLayout {
+        let mut items: Vec<Option<(Action, &'static str, Option<Menu>)>> = vec![
+            Some((Action::Tool(2), "shape-rectangle", Some(Menu::Shapes))),
+            Some((Action::Tool(1), "pen", None)),
+            Some((Action::Tool(10), "mark", None)),
+            Some((Action::Tool(11), "number", None)),
+            Some((Action::Tool(8), "effects", Some(Menu::Effects))),
+            Some((Action::Tool(12), "eraser", None)),
+            Some((Action::Tool(7), "highlight", None)),
+            None,
+            Some((Action::Undo, "undo", None)),
+            Some((Action::Redo, "redo", None)),
+            None,
+        ];
+        if self.ocr_enabled {
+            items.push(Some((Action::Ocr, "ocr", None)));
+        }
+        items.extend([
+            Some((Action::Longshot, "longshot", None)),
+            Some((Action::Pin, "pin", None)),
+            Some((Action::Save, "save", None)),
+            Some((Action::Copy, "copy", None)),
+            Some((Action::Cancel, "cancle", None)),
+        ]);
+
+        let pad_x = 8.0_f32;
+        let grip_w = 22.0_f32;
+        let btn = 32.0_f32;
+        let chev = 14.0_f32;
+        let gap = 4.0_f32;
+        let div_space = 13.0_f32;
+
+        let mut content_w = pad_x + grip_w + gap;
+        for (idx, item) in items.iter().enumerate() {
+            match item {
+                Some((_, _, menu)) => {
+                    content_w += btn + if menu.is_some() { chev } else { 0.0 };
+                    if idx + 1 < items.len() && items[idx + 1].is_some() {
+                        content_w += gap;
+                    }
+                }
+                None => content_w += div_space,
+            }
+        }
+        content_w += pad_x;
+
+        let max_w = (screen.0 as f32 - 16.0).max(1.0);
+        let width = content_w.max(520.0).min(max_w);
         let height = if self.tool == 0 {
-            50.0
+            48.0
         } else if self.tool == 8 && self.effect == 1 {
-            136.0
+            132.0
         } else {
-            98.0
+            90.0
         };
-        let (x, y) = self
-            .toolbar_position
-            .unwrap_or((selection.x, selection.y + selection.height + 12.0));
-        BoxF {
-            x: snap(x.clamp(0.0, (screen.0 as f32 - width).max(0.0)), self.grid),
+        let (raw_x, raw_y) = self.toolbar_position.unwrap_or_else(|| {
+            let below = selection.y + selection.height + 12.0;
+            let above = selection.y - height - 12.0;
+            let y = if below + height + 8.0 <= screen.1 as f32 {
+                below
+            } else if above >= 8.0 {
+                above
+            } else {
+                (selection.y + selection.height - height - 12.0).max(8.0)
+            };
+            (selection.x, y)
+        });
+        let bounds = BoxF {
+            x: snap(
+                raw_x.clamp(8.0, (screen.0 as f32 - width - 8.0).max(8.0)),
+                self.grid,
+            ),
             y: snap(
-                y.clamp(0.0, (screen.1 as f32 - height - 8.0).max(0.0)),
+                raw_y.clamp(8.0, (screen.1 as f32 - height - 8.0).max(8.0)),
                 self.grid,
             ),
             width,
             height,
+        };
+
+        let grip = BoxF {
+            x: bounds.x + pad_x,
+            y: bounds.y + 8.0,
+            width: grip_w,
+            height: btn,
+        };
+        let mut cursor = grip.x + grip.width + gap;
+        let mut buttons = Vec::with_capacity(items.len());
+        let mut dividers = Vec::new();
+        let mut shapes_anchor = cursor;
+        let mut effects_anchor = cursor;
+
+        for (idx, item) in items.iter().enumerate() {
+            match item {
+                Some((action, icon, menu)) => {
+                    let rect = BoxF {
+                        x: cursor,
+                        y: bounds.y + 8.0,
+                        width: btn,
+                        height: btn,
+                    };
+                    let chevron = menu.map(|m| {
+                        let cbox = BoxF {
+                            x: rect.x + rect.width,
+                            y: rect.y,
+                            width: chev,
+                            height: btn,
+                        };
+                        match m {
+                            Menu::Shapes => shapes_anchor = rect.x,
+                            Menu::Effects => effects_anchor = rect.x,
+                            Menu::Colors => {}
+                        }
+                        (cbox, m)
+                    });
+                    cursor += btn + if chevron.is_some() { chev } else { 0.0 };
+                    if idx + 1 < items.len() && items[idx + 1].is_some() {
+                        cursor += gap;
+                    }
+                    buttons.push(ButtonSlot {
+                        rect,
+                        action: *action,
+                        icon,
+                        chevron,
+                    });
+                }
+                None => {
+                    dividers.push(cursor + div_space * 0.5);
+                    cursor += div_space;
+                }
+            }
+        }
+
+        ToolbarLayout {
+            bounds,
+            grip,
+            buttons,
+            dividers,
+            shapes_anchor,
+            effects_anchor,
+            colors_anchor: bounds.x + 280.0,
         }
     }
+
+    pub fn toolbar(&self, screen: (u32, u32), selection: BoxF) -> BoxF {
+        self.layout_spec(screen, selection).bounds
+    }
+
     pub fn menu_box(&self, screen: (u32, u32), selection: BoxF, menu: Menu) -> BoxF {
-        let toolbar = self.toolbar(screen, selection);
+        let layout = self.layout_spec(screen, selection);
+        let toolbar = layout.bounds;
         let (anchor_x, anchor_y, width, height) = match menu {
-            Menu::Shapes => (toolbar.x + 70.0, toolbar.y + 8.0, 160.0, 194.0),
-            Menu::Effects => (toolbar.x + 230.0, toolbar.y + 8.0, 160.0, 86.0),
-            Menu::Colors => (toolbar.x + 283.0, toolbar.y + 54.0, 278.0, 174.0),
+            Menu::Shapes => (layout.shapes_anchor, toolbar.y + 8.0, 160.0, 194.0),
+            Menu::Effects => (layout.effects_anchor, toolbar.y + 8.0, 160.0, 86.0),
+            Menu::Colors => (layout.colors_anchor, toolbar.y + 52.0, 278.0, 174.0),
         };
         let y = if anchor_y >= height + 8.0 {
             anchor_y - height - 8.0
@@ -198,7 +416,7 @@ impl EditorUi {
         };
         BoxF {
             x: snap(
-                (anchor_x - 34.0).clamp(8.0, (screen.0 as f32 - width - 8.0).max(8.0)),
+                anchor_x.clamp(8.0, (screen.0 as f32 - width - 8.0).max(8.0)),
                 self.grid,
             ),
             y: snap(
@@ -209,6 +427,7 @@ impl EditorUi {
             height,
         }
     }
+
     pub fn hit(&self, screen: (u32, u32), selection: BoxF, p: (f64, f64)) -> Option<Action> {
         if !self.editing {
             return None;
@@ -247,62 +466,34 @@ impl EditorUi {
             }
             return Some(Action::Blank);
         }
-        let b = self.toolbar(screen, selection);
-        if !b.contains(p) {
+        let layout = self.layout_spec(screen, selection);
+        if !layout.bounds.contains(p) {
             return None;
         }
-        for (bounds, action) in self.controls(b) {
+        for (bounds, action) in self.controls_from(&layout) {
             if bounds.contains(p) {
                 return Some(action);
             }
         }
         Some(Action::Blank)
     }
-    fn controls(&self, b: BoxF) -> Vec<(BoxF, Action)> {
-        let mut controls = vec![(
-            BoxF {
-                x: b.x + 8.0,
-                y: b.y + 8.0,
-                width: 26.0,
-                height: 34.0,
-            },
-            Action::Grip,
-        )];
-        for &(x, action, _) in BUTTONS {
-            controls.push((
-                BoxF {
-                    x: b.x + 36.0 + x,
-                    y: b.y + 8.0,
-                    width: 34.0,
-                    height: 34.0,
-                },
-                action,
-            ));
+
+    fn controls_from(&self, layout: &ToolbarLayout) -> Vec<(BoxF, Action)> {
+        let b = layout.bounds;
+        let mut controls = vec![(layout.grip, Action::Grip)];
+        for slot in &layout.buttons {
+            controls.push((slot.rect, slot.action));
+            if let Some((chev_box, menu)) = slot.chevron {
+                controls.push((chev_box, Action::Open(menu)));
+            }
         }
-        controls.push((
-            BoxF {
-                x: b.x + 70.0,
-                y: b.y + 8.0,
-                width: 16.0,
-                height: 34.0,
-            },
-            Action::Open(Menu::Shapes),
-        ));
-        controls.push((
-            BoxF {
-                x: b.x + 230.0,
-                y: b.y + 8.0,
-                width: 16.0,
-                height: 34.0,
-            },
-            Action::Open(Menu::Effects),
-        ));
         if self.tool != 0 {
+            let y = b.y + 52.0;
             controls.extend([
                 (
                     BoxF {
-                        x: b.x + 49.0,
-                        y: b.y + 54.0,
+                        x: b.x + 48.0,
+                        y,
                         width: 132.0,
                         height: 28.0,
                     },
@@ -311,7 +502,7 @@ impl EditorUi {
                 (
                     BoxF {
                         x: b.x + 188.0,
-                        y: b.y + 54.0,
+                        y,
                         width: 48.0,
                         height: 28.0,
                     },
@@ -319,8 +510,8 @@ impl EditorUi {
                 ),
                 (
                     BoxF {
-                        x: b.x + 283.0,
-                        y: b.y + 54.0,
+                        x: b.x + 280.0,
+                        y,
                         width: 24.0,
                         height: 28.0,
                     },
@@ -330,8 +521,8 @@ impl EditorUi {
             for (i, color) in QUICK_COLORS.into_iter().enumerate() {
                 controls.push((
                     BoxF {
-                        x: b.x + 314.0 + i as f32 * 25.0,
-                        y: b.y + 54.0,
+                        x: b.x + 312.0 + i as f32 * 25.0,
+                        y,
                         width: 24.0,
                         height: 28.0,
                     },
@@ -339,10 +530,11 @@ impl EditorUi {
                 ));
             }
             if self.tool == 8 && self.effect == 1 {
+                let sy = b.y + 92.0;
                 controls.push((
                     BoxF {
                         x: b.x + 65.0,
-                        y: b.y + 96.0,
+                        y: sy,
                         width: b.width - 140.0,
                         height: 28.0,
                     },
@@ -351,7 +543,7 @@ impl EditorUi {
                 controls.push((
                     BoxF {
                         x: b.x + b.width - 60.0,
-                        y: b.y + 96.0,
+                        y: sy,
                         width: 48.0,
                         height: 28.0,
                     },
@@ -361,14 +553,91 @@ impl EditorUi {
         }
         controls
     }
+
+    pub fn tooltip(
+        &self,
+        screen: (u32, u32),
+        selection: BoxF,
+        fonts: &mut Fonts,
+    ) -> Option<(BoxF, &'static str)> {
+        if !self.editing || self.menu.is_some() || self.number_input.is_some() {
+            return None;
+        }
+        let hovered = self.hit(screen, selection, self.pointer)?;
+        let text = match hovered {
+            Action::Tool(2) => "形状 (矩形/圆/线/箭头)",
+            Action::Open(Menu::Shapes) => "切换形状",
+            Action::Tool(1) => "画笔",
+            Action::Tool(10) => "文字",
+            Action::Tool(11) => "递增序号",
+            Action::Tool(8) => "马赛克 / 模糊",
+            Action::Open(Menu::Effects) => "切换效果",
+            Action::Tool(12) => "橡皮擦",
+            Action::Tool(7) => "荧光笔",
+            Action::Undo => "撤销 (Ctrl+Z)",
+            Action::Redo => "重做 (Ctrl+Shift+Z)",
+            Action::Ocr => {
+                if self.ocr_busy {
+                    "正在识别文字…"
+                } else {
+                    "OCR 文字识别"
+                }
+            }
+            Action::Longshot => {
+                if self.longshot {
+                    "停止长截图"
+                } else {
+                    "滚动长截图"
+                }
+            }
+            Action::Pin => "贴图到桌面",
+            Action::Save => "保存 PNG (Ctrl+S)",
+            Action::Copy => "复制到剪贴板 (Ctrl+C)",
+            Action::Cancel => "取消 (Esc)",
+            Action::Grip => "拖动工具栏",
+            Action::Open(Menu::Colors) => "更多颜色",
+            _ => return None,
+        };
+        let layout = self.layout_spec(screen, selection);
+        let anchor = self
+            .controls_from(&layout)
+            .into_iter()
+            .find(|(_, action)| *action == hovered)
+            .map(|(boxf, _)| boxf)?;
+        let text_w = fonts.measure(text, 11.5, f32::INFINITY).0;
+        let width = (text_w + 18.0).ceil();
+        let height = 26.0;
+        let center_x = anchor.x + anchor.width * 0.5;
+        let x = snap(
+            (center_x - width * 0.5).clamp(8.0, (screen.0 as f32 - width - 8.0).max(8.0)),
+            self.grid,
+        );
+        let above = layout.bounds.y - height - 8.0;
+        let y = if above >= 8.0 {
+            above
+        } else {
+            (layout.bounds.y + layout.bounds.height + 8.0)
+                .min((screen.1 as f32 - height - 8.0).max(8.0))
+        };
+        Some((
+            BoxF {
+                x,
+                y: snap(y, self.grid),
+                width,
+                height,
+            },
+            text,
+        ))
+    }
+
     pub fn slider(&mut self, screen: (u32, u32), selection: BoxF, p: (f64, f64), strength: bool) {
         let b = self.toolbar(screen, selection);
         let (x, w, min, max) = if strength {
             (b.x + 65.0, b.width - 140.0, 1.0, 20.0)
         } else if matches!(self.tool, 10 | 11) {
-            (b.x + 49.0, 132.0, 12.0, 72.0)
+            (b.x + 48.0, 132.0, 12.0, 72.0)
         } else {
-            (b.x + 49.0, 132.0, 1.0, 64.0)
+            (b.x + 48.0, 132.0, 1.0, 64.0)
         };
         let value = (min + ((p.0 as f32 - x) / w).clamp(0.0, 1.0) * (max - min)).round() as u32;
         if strength {
@@ -378,22 +647,7 @@ impl EditorUi {
         }
     }
 }
-const BUTTONS: &[(f32, Action, &str)] = &[
-    (0.0, Action::Tool(2), "shape-rectangle"),
-    (52.0, Action::Tool(1), "pen"),
-    (88.0, Action::Tool(10), "mark"),
-    (124.0, Action::Tool(11), "number"),
-    (160.0, Action::Tool(8), "effects"),
-    (212.0, Action::Tool(12), "eraser"),
-    (248.0, Action::Tool(7), "highlight"),
-    (295.0, Action::Undo, "undo"),
-    (331.0, Action::Redo, "redo"),
-    (378.0, Action::Pin, "pin"),
-    (414.0, Action::Save, "save"),
-    (450.0, Action::Cancel, "cancle"),
-    (486.0, Action::Copy, "copy"),
-    (522.0, Action::Longshot, "longshot"),
-];
+
 fn swatch_box(b: BoxF, index: usize) -> BoxF {
     let (x, y, w, h) = if index < 20 {
         (
@@ -412,6 +666,7 @@ fn swatch_box(b: BoxF, index: usize) -> BoxF {
         height: h,
     }
 }
+
 fn menu_item_box(b: BoxF, index: usize) -> BoxF {
     BoxF {
         x: b.x + 7.0,
@@ -420,6 +675,7 @@ fn menu_item_box(b: BoxF, index: usize) -> BoxF {
         height: 36.0,
     }
 }
+
 pub fn logical_selection(rect: RectPx, physical: (u32, u32), logical: (u32, u32)) -> BoxF {
     let sx = logical.0 as f32 / physical.0.max(1) as f32;
     let sy = logical.1 as f32 / physical.1.max(1) as f32;
@@ -431,7 +687,7 @@ pub fn logical_selection(rect: RectPx, physical: (u32, u32), logical: (u32, u32)
     }
 }
 
-// 图标只解析一次；使用旧版 SVG 的所有路径、圆和圆角矩形。
+// 图标只解析一次；全部图标统一在 24×24 网格绘制。
 enum IconShape {
     Path(&'static str, f32),
     Circle(f32, f32, f32, f32),
@@ -467,6 +723,7 @@ impl Icon {
         Self { name, paths }
     }
 }
+
 fn parse_path(data: &str) -> Option<Path> {
     let mut b = PathBuilder::new();
     for item in SimplifyingPathParser::from(data) {
@@ -491,6 +748,7 @@ fn parse_path(data: &str) -> Option<Path> {
     }
     b.finish()
 }
+
 fn rounded(b: BoxF, r: f32) -> Option<Path> {
     if b.width <= 0.0 || b.height <= 0.0 {
         return None;
@@ -518,25 +776,76 @@ fn rounded(b: BoxF, r: f32) -> Option<Path> {
     p.close();
     p.finish()
 }
+
 fn paint(color: ColorValue) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color_rgba8(color[0], color[1], color[2], color[3]);
     p
 }
+
+/// 三遍可分离盒式模糊近似平滑高斯模糊（O(1) 滑窗）。
+fn box_blur_rgb(buf: &mut [[u32; 3]], tmp: &mut [[u32; 3]], w: usize, h: usize, radius: usize) {
+    let window = (radius * 2 + 1) as u32;
+    for y in 0..h {
+        let row = y * w;
+        let mut sum = [0u32; 3];
+        for dx in -(radius as isize)..=(radius as isize) {
+            let sx = dx.clamp(0, w as isize - 1) as usize;
+            let c = buf[row + sx];
+            sum[0] += c[0];
+            sum[1] += c[1];
+            sum[2] += c[2];
+        }
+        for x in 0..w {
+            tmp[row + x] = [sum[0] / window, sum[1] / window, sum[2] / window];
+            let remove = (x as isize - radius as isize).clamp(0, w as isize - 1) as usize;
+            let add = (x as isize + radius as isize + 1).clamp(0, w as isize - 1) as usize;
+            let cr = buf[row + remove];
+            let ca = buf[row + add];
+            sum[0] = sum[0] + ca[0] - cr[0];
+            sum[1] = sum[1] + ca[1] - cr[1];
+            sum[2] = sum[2] + ca[2] - cr[2];
+        }
+    }
+    for x in 0..w {
+        let mut sum = [0u32; 3];
+        for dy in -(radius as isize)..=(radius as isize) {
+            let sy = dy.clamp(0, h as isize - 1) as usize;
+            let c = tmp[sy * w + x];
+            sum[0] += c[0];
+            sum[1] += c[1];
+            sum[2] += c[2];
+        }
+        for y in 0..h {
+            buf[y * w + x] = [sum[0] / window, sum[1] / window, sum[2] / window];
+            let remove = (y as isize - radius as isize).clamp(0, h as isize - 1) as usize;
+            let add = (y as isize + radius as isize + 1).clamp(0, h as isize - 1) as usize;
+            let cr = tmp[remove * w + x];
+            let ca = tmp[add * w + x];
+            sum[0] = sum[0] + ca[0] - cr[0];
+            sum[1] = sum[1] + ca[1] - cr[1];
+            sum[2] = sum[2] + ca[2] - cr[2];
+        }
+    }
+}
+
 struct Painter<'a> {
     pm: PixmapMut<'a>,
     transform: Transform,
 }
+
 impl Painter<'_> {
     fn fill(&mut self, path: &Path, p: &Paint<'_>) {
         self.pm
             .fill_path(path, p, FillRule::Winding, self.transform, None);
     }
+
     fn rect(&mut self, b: BoxF, r: f32, color: ColorValue) {
         if let Some(path) = rounded(b, r) {
             self.fill(&path, &paint(color));
         }
     }
+
     fn border(&mut self, b: BoxF, r: f32, color: ColorValue, width: f32) {
         if let Some(path) = rounded(b, r) {
             let stroke = Stroke {
@@ -547,6 +856,44 @@ impl Painter<'_> {
                 .stroke_path(&path, &paint(color), &stroke, self.transform, None);
         }
     }
+
+    fn gradient_border(&mut self, b: BoxF, r: f32, colors: &[ColorValue], width: f32) {
+        let Some(path) = rounded(b, r) else {
+            return;
+        };
+        let Some(shader) = LinearGradient::new(
+            Point::from_xy(b.x, b.y),
+            Point::from_xy(b.x, b.y + b.height),
+            colors
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    GradientStop::new(
+                        i as f32 / (colors.len() - 1).max(1) as f32,
+                        Color::from_rgba8(c[0], c[1], c[2], c[3]),
+                    )
+                })
+                .collect(),
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        self.pm.stroke_path(
+            &path,
+            &Paint {
+                shader,
+                ..Paint::default()
+            },
+            &Stroke {
+                width,
+                ..Stroke::default()
+            },
+            self.transform,
+            None,
+        );
+    }
+
     fn gradient(&mut self, b: BoxF, r: f32, colors: &[ColorValue]) {
         let Some(path) = rounded(b, r) else {
             return;
@@ -577,6 +924,7 @@ impl Painter<'_> {
             },
         );
     }
+
     fn line(&mut self, a: (f32, f32), b: (f32, f32), color: ColorValue, width: f32) {
         let mut p = PathBuilder::new();
         p.move_to(a.0, a.1);
@@ -595,6 +943,7 @@ impl Painter<'_> {
             );
         }
     }
+
     fn text(
         &mut self,
         fonts: &mut Fonts,
@@ -607,6 +956,7 @@ impl Painter<'_> {
         let p = paint(color);
         fonts.text(value, x, y, size, 1000.0, |path| self.fill(path, &p));
     }
+
     fn icon(&mut self, name: &str, b: BoxF, color: ColorValue) {
         static ICONS: OnceLock<Vec<Icon>> = OnceLock::new();
         let Some(icon) = ICONS
@@ -639,42 +989,207 @@ impl Painter<'_> {
             }
         }
     }
+
     fn shadow(&mut self, b: BoxF, r: f32) {
-        for i in (1..=8).rev() {
-            let spread = i as f32;
+        for i in (1..=10).rev() {
+            let spread = i as f32 * 0.95;
+            let alpha = ((11 - i) / 2 + 2) as u8;
             self.rect(
                 BoxF {
                     x: b.x - spread,
-                    y: b.y + 4.0 - spread,
+                    y: b.y + 3.0 - spread * 0.6,
                     width: b.width + spread * 2.0,
                     height: b.height + spread * 2.0,
                 },
                 r + spread,
-                [0, 0, 0, 7],
+                [0, 0, 0, alpha],
             );
         }
     }
-    fn panel(&mut self, b: BoxF, r: f32) {
+
+    /// Apple 风格磨砂玻璃面板：支持背景实时高斯模糊 + 色彩鲜活度提升 + 顶部镜面高光描边。
+    fn panel_glass(
+        &mut self,
+        b: BoxF,
+        r: f32,
+        backdrop: Option<Backdrop<'_>>,
+        tint_top: ColorValue,
+        tint_bottom: ColorValue,
+    ) {
         self.shadow(b, r);
-        self.gradient(b, r, &[[39, 49, 64, 245], [18, 25, 37, 245]]);
-        self.border(b.inset(0.5), r, [255, 255, 255, 40], 1.0);
+        let filled = match backdrop {
+            Some(bg) => self.fill_frosted_backdrop(b, r, bg, tint_top, tint_bottom),
+            None => false,
+        };
+        if !filled {
+            self.gradient(b, r, &[tint_top, tint_bottom]);
+        }
+        // 外圈极细深色轮廓线，确保在纯白背景下玻璃边缘依然清晰。
+        self.border(b, r, [0, 0, 0, 92], 0.85);
+        // Apple 标志性的顶部镜面反光亮边，向下柔和过渡。
+        self.gradient_border(
+            b.inset(0.6),
+            (r - 0.6).max(0.0),
+            &[[255, 255, 255, 76], [255, 255, 255, 22]],
+            1.0,
+        );
     }
+
+    fn fill_frosted_backdrop(
+        &mut self,
+        b: BoxF,
+        r: f32,
+        backdrop: Backdrop<'_>,
+        tint_top: ColorValue,
+        tint_bottom: ColorValue,
+    ) -> bool {
+        let Some(path) = rounded(b, r) else {
+            return false;
+        };
+        let sx = self.transform.sx.max(0.1);
+        let sy = self.transform.sy.max(0.1);
+        let ds = if sx >= 1.75 { 3.0 } else { 2.0 };
+        let gw = (b.width * sx / ds).ceil().clamp(4.0, 480.0) as usize;
+        let gh = (b.height * sy / ds).ceil().clamp(4.0, 260.0) as usize;
+        let pad = 8usize;
+        let sw = gw + pad * 2;
+        let sh = gh + pad * 2;
+        let mut samples = vec![[0u32; 3]; sw * sh];
+
+        match backdrop {
+            Backdrop::Shm {
+                source,
+                selection,
+                physical,
+                logical,
+            } => {
+                let (pw, ph) = (source.width() as i32, source.height() as i32);
+                let (lw, lh) = (logical.0.max(1) as f32, logical.1.max(1) as f32);
+                let scale_x = physical.0 as f32 / lw;
+                let scale_y = physical.1 as f32 / lh;
+                for gy in 0..sh {
+                    let ly = b.y + (gy as f32 - pad as f32 + 0.5) / gh as f32 * b.height;
+                    let py = ((ly * scale_y).round() as i32).clamp(0, ph - 1);
+                    let outside_y = py < selection.y || py >= selection.bottom();
+                    for gx in 0..sw {
+                        let lx = b.x + (gx as f32 - pad as f32 + 0.5) / gw as f32 * b.width;
+                        let px = ((lx * scale_x).round() as i32).clamp(0, pw - 1);
+                        let rgb = source.rgba(px as u32, py as u32);
+                        let outside = outside_y || px < selection.x || px >= selection.right();
+                        samples[gy * sw + gx] = if outside {
+                            // 选区外覆盖了 [0, 0, 0, 0x99] 暗色遮罩，采样时同步乘入。
+                            [
+                                (u32::from(rgb[0]) * 102) / 255,
+                                (u32::from(rgb[1]) * 102) / 255,
+                                (u32::from(rgb[2]) * 102) / 255,
+                            ]
+                        } else {
+                            [u32::from(rgb[0]), u32::from(rgb[1]), u32::from(rgb[2])]
+                        };
+                    }
+                }
+            }
+            Backdrop::LiveFrame => {
+                let (pm_w, pm_h) = (self.pm.width() as i32, self.pm.height() as i32);
+                let data = self.pm.data_mut();
+                for gy in 0..sh {
+                    let ly = b.y + (gy as f32 - pad as f32 + 0.5) / gh as f32 * b.height;
+                    let py = ((ly * sy + self.transform.ty).round() as i32).clamp(0, pm_h - 1);
+                    for gx in 0..sw {
+                        let lx = b.x + (gx as f32 - pad as f32 + 0.5) / gw as f32 * b.width;
+                        let px = ((lx * sx + self.transform.tx).round() as i32).clamp(0, pm_w - 1);
+                        let idx = (py as usize * pm_w as usize + px as usize) * 4;
+                        samples[gy * sw + gx] = [
+                            u32::from(data[idx]),
+                            u32::from(data[idx + 1]),
+                            u32::from(data[idx + 2]),
+                        ];
+                    }
+                }
+            }
+        }
+
+        let mut tmp = vec![[0u32; 3]; sw * sh];
+        for _ in 0..3 {
+            box_blur_rgb(&mut samples, &mut tmp, sw, sh, 5);
+        }
+
+        let Some(mut glass) = Pixmap::new(gw as u32, gh as u32) else {
+            return false;
+        };
+        let out = glass.data_mut();
+        let denom = (gh.saturating_sub(1)).max(1) as i32;
+        for y in 0..gh {
+            let t = y as i32;
+            let tr =
+                tint_top[0] as i32 + ((tint_bottom[0] as i32 - tint_top[0] as i32) * t) / denom;
+            let tg =
+                tint_top[1] as i32 + ((tint_bottom[1] as i32 - tint_top[1] as i32) * t) / denom;
+            let tb =
+                tint_top[2] as i32 + ((tint_bottom[2] as i32 - tint_top[2] as i32) * t) / denom;
+            let ta =
+                tint_top[3] as i32 + ((tint_bottom[3] as i32 - tint_top[3] as i32) * t) / denom;
+            let inv_a = 255 - ta;
+            for x in 0..gw {
+                let c = samples[(y + pad) * sw + (x + pad)];
+                let (r, g, bl) = (c[0] as i32, c[1] as i32, c[2] as i32);
+                // 适度提升色度饱和（Vibrancy），让底层色彩透过磨砂层自然泛光。
+                let luma = (77 * r + 150 * g + 29 * bl) >> 8;
+                let vr = (luma + ((r - luma) * 124) / 100).clamp(0, 255);
+                let vg = (luma + ((g - luma) * 124) / 100).clamp(0, 255);
+                let vb = (luma + ((bl - luma) * 124) / 100).clamp(0, 255);
+                let h = ((x as u32).wrapping_mul(0x9E37_79B9)
+                    ^ (y as u32).wrapping_mul(0x85EB_CA6B))
+                .rotate_left(13)
+                .wrapping_mul(0xC2B2_AE35);
+                let dither = ((h >> 28) % 3) as i32 - 1;
+                let idx = (y * gw + x) * 4;
+                out[idx] = ((vr * inv_a + tr * ta) / 255 + dither).clamp(0, 255) as u8;
+                out[idx + 1] = ((vg * inv_a + tg * ta) / 255 + dither).clamp(0, 255) as u8;
+                out[idx + 2] = ((vb * inv_a + tb * ta) / 255 + dither).clamp(0, 255) as u8;
+                out[idx + 3] = 255;
+            }
+        }
+
+        let pattern = Pattern::new(
+            glass.as_ref(),
+            SpreadMode::Pad,
+            FilterQuality::Bilinear,
+            1.0,
+            Transform::from_scale(b.width / gw as f32, b.height / gh as f32)
+                .post_translate(b.x, b.y),
+        );
+        self.fill(
+            &path,
+            &Paint {
+                shader: pattern,
+                anti_alias: true,
+                ..Paint::default()
+            },
+        );
+        true
+    }
+
+    fn panel(&mut self, b: BoxF, r: f32, backdrop: Option<Backdrop<'_>>) {
+        self.panel_glass(b, r, backdrop, [36, 42, 54, 198], [22, 26, 36, 208]);
+    }
+
     fn swatch(&mut self, b: BoxF, color: ColorValue, selected: bool, hover: bool) {
         if hover {
-            self.rect(b, 6.0, [255, 255, 255, 18]);
+            self.rect(b, 7.0, [255, 255, 255, 22]);
         }
         let dot = BoxF {
-            x: b.x + (b.width - 16.0) / 2.0,
-            y: b.y + (b.height - 16.0) / 2.0,
-            width: 16.0,
-            height: 16.0,
+            x: b.x + (b.width - 15.0) / 2.0,
+            y: b.y + (b.height - 15.0) / 2.0,
+            width: 15.0,
+            height: 15.0,
         };
-        self.rect(dot, 8.0, color);
+        self.rect(dot, 7.5, color);
         self.border(
             dot,
-            8.0,
-            if selected { WHITE } else { [255, 255, 255, 65] },
-            if selected { 2.0 } else { 0.7 },
+            7.5,
+            if selected { WHITE } else { [255, 255, 255, 76] },
+            if selected { 2.0 } else { 0.8 },
         );
     }
 }
@@ -698,21 +1213,36 @@ pub const SHADOW_MARGIN: f32 = 12.0;
 
 /// 选区尺寸标签的位置。
 pub fn label_box(s: BoxF, grid: f32) -> BoxF {
+    let y = if s.y >= 34.0 { s.y - 30.0 } else { s.y + 8.0 };
     BoxF {
         x: snap(s.x.max(8.0), grid),
-        y: snap((s.y - 30.0).max(8.0), grid),
+        y: snap(y.max(8.0), grid),
         width: 116.0,
         height: 24.0,
     }
 }
 
-/// 错误提示条的位置。
-pub fn error_box(screen: (u32, u32), grid: f32) -> BoxF {
+/// 提示/错误条的位置与尺寸。
+pub fn banner_box(screen: (u32, u32), text: &str, fonts: &mut Fonts, grid: f32) -> BoxF {
+    let text_w = fonts.measure(text, 12.5, 500.0).0;
+    let width = (text_w + 46.0)
+        .clamp(220.0, 560.0)
+        .min((screen.0 as f32 - 16.0).max(160.0));
     BoxF {
-        x: snap((screen.0 as f32 - 560.0).max(0.0) / 2.0, grid),
-        y: 24.0,
-        width: 560.0_f32.min(screen.0 as f32),
-        height: 48.0,
+        x: snap(((screen.0 as f32 - width) * 0.5).max(8.0), grid),
+        y: snap(20.0, grid),
+        width,
+        height: 40.0,
+    }
+}
+
+pub fn error_box(screen: (u32, u32), grid: f32) -> BoxF {
+    let width = 520.0_f32.min((screen.0 as f32 - 16.0).max(160.0));
+    BoxF {
+        x: snap(((screen.0 as f32 - width) * 0.5).max(8.0), grid),
+        y: snap(20.0, grid),
+        width,
+        height: 40.0,
     }
 }
 
@@ -755,10 +1285,11 @@ pub fn draw_handle(
 ) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
     p.rect(b, 4.0, WHITE);
+    p.border(b, 4.0, [0, 0, 0, 72], 0.7);
     Ok(())
 }
 
-/// 绘制选区尺寸标签。
+/// 绘制选区尺寸标签（磨砂胶囊）。
 pub fn draw_label(
     bytes: &mut [u8],
     size: (u32, u32),
@@ -766,14 +1297,47 @@ pub fn draw_label(
     b: BoxF,
     text: &str,
     fonts: &mut Fonts,
+    backdrop: Option<Backdrop<'_>>,
 ) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
-    p.rect(b, 4.0, [32, 36, 43, 221]);
-    p.text(fonts, text, b.x + 10.0, b.y + 4.0, 12.0, WHITE);
+    p.panel_glass(b, 7.0, backdrop, [30, 35, 45, 200], [20, 24, 33, 210]);
+    p.text(fonts, text, b.x + 10.0, b.y + 4.5, 11.5, WHITE);
     Ok(())
 }
 
-/// 绘制错误提示条。
+/// 绘制顶部提示/错误横幅（磨砂胶囊）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_notice(
+    bytes: &mut [u8],
+    size: (u32, u32),
+    transform: Transform,
+    b: BoxF,
+    message: &str,
+    kind: NoticeKind,
+    fonts: &mut Fonts,
+    backdrop: Option<Backdrop<'_>>,
+) -> Result<(), String> {
+    let mut p = painter(bytes, size, transform)?;
+    let (top, bottom, dot) = match kind {
+        NoticeKind::Error => ([110, 32, 46, 212], [78, 22, 34, 220], [255, 112, 128, 255]),
+        NoticeKind::Success => ([26, 68, 56, 208], [18, 48, 40, 216], [64, 224, 152, 255]),
+        NoticeKind::Info => ([32, 46, 68, 206], [22, 32, 48, 216], [96, 178, 255, 255]),
+    };
+    p.panel_glass(b, 12.0, backdrop, top, bottom);
+    p.rect(
+        BoxF {
+            x: b.x + 14.0,
+            y: b.y + (b.height - 8.0) * 0.5,
+            width: 8.0,
+            height: 8.0,
+        },
+        4.0,
+        dot,
+    );
+    p.text(fonts, message, b.x + 30.0, b.y + 11.5, 12.5, WHITE);
+    Ok(())
+}
+
 pub fn draw_error(
     bytes: &mut [u8],
     size: (u32, u32),
@@ -782,9 +1346,38 @@ pub fn draw_error(
     error: &str,
     fonts: &mut Fonts,
 ) -> Result<(), String> {
+    draw_notice(
+        bytes,
+        size,
+        transform,
+        b,
+        error,
+        NoticeKind::Error,
+        fonts,
+        None,
+    )
+}
+
+/// 绘制工具按钮悬停 Tooltip（小巧磨砂胶囊）。
+pub fn draw_tooltip(
+    bytes: &mut [u8],
+    size: (u32, u32),
+    transform: Transform,
+    b: BoxF,
+    label: &str,
+    fonts: &mut Fonts,
+    backdrop: Option<Backdrop<'_>>,
+) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
-    p.rect(b, 9.0, [78, 28, 38, 250]);
-    p.text(fonts, error, b.x + 12.0, b.y + 12.0, 13.0, WHITE);
+    p.panel_glass(b, 8.0, backdrop, [34, 40, 52, 212], [22, 26, 35, 220]);
+    p.text(
+        fonts,
+        label,
+        b.x + 9.0,
+        b.y + 5.5,
+        11.5,
+        [238, 244, 252, 255],
+    );
     Ok(())
 }
 
@@ -793,7 +1386,6 @@ pub const CONTEXT_ITEM: f32 = 32.0;
 pub const CONTEXT_WIDTH: f32 = 156.0;
 const CONTEXT_PADDING: f32 = 6.0;
 
-/// 右键菜单面板尺寸（不含阴影）。
 pub fn context_menu_size(items: usize) -> (f32, f32) {
     (
         CONTEXT_WIDTH,
@@ -801,7 +1393,6 @@ pub fn context_menu_size(items: usize) -> (f32, f32) {
     )
 }
 
-/// 菜单项范围，坐标相对面板左上角。
 pub fn context_item_box(index: usize) -> BoxF {
     BoxF {
         x: CONTEXT_PADDING,
@@ -811,12 +1402,10 @@ pub fn context_item_box(index: usize) -> BoxF {
     }
 }
 
-/// 面板内的点 `p` 命中的菜单项。
 pub fn context_hit(items: usize, p: (f64, f64)) -> Option<usize> {
     (0..items).find(|&i| context_item_box(i).contains(p))
 }
 
-/// 绘制右键菜单；`origin` 为面板在平面中的逻辑位置，`danger` 项用红色文字。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_context_menu(
     bytes: &mut [u8],
@@ -837,7 +1426,8 @@ pub fn draw_context_menu(
             width: w,
             height: h,
         },
-        10.0,
+        12.0,
+        None,
     );
     for (i, label) in items.iter().enumerate() {
         let b = context_item_box(i);
@@ -847,14 +1437,14 @@ pub fn draw_context_menu(
             ..b
         };
         if hover == Some(i) {
-            p.rect(b, 6.0, [255, 255, 255, 26]);
+            p.rect(b, 7.0, [255, 255, 255, 28]);
         }
         let color = if danger == Some(i) {
-            [255, 153, 153, 255]
+            [255, 138, 138, 255]
         } else {
-            [228, 236, 249, 255]
+            [236, 242, 252, 255]
         };
-        p.text(fonts, label, b.x + 12.0, b.y + 9.0, 13.0, color);
+        p.text(fonts, label, b.x + 12.0, b.y + 8.5, 13.0, color);
     }
     Ok(())
 }
@@ -862,7 +1452,8 @@ pub fn draw_context_menu(
 /// 长截图控制条的逻辑尺寸（不含阴影）。
 pub const LONGSHOT_PANEL: (f32, f32) = (340.0, 44.0);
 
-/// 绘制工具栏（含阴影）。`logical` 为输出逻辑尺寸，`s` 为逻辑选区。
+/// 绘制磨砂玻璃工具栏（含阴影）。`logical` 为输出逻辑尺寸，`s` 为逻辑选区。
+#[allow(clippy::too_many_arguments)]
 pub fn draw_toolbar(
     bytes: &mut [u8],
     size: (u32, u32),
@@ -871,111 +1462,140 @@ pub fn draw_toolbar(
     s: BoxF,
     ui: &EditorUi,
     fonts: &mut Fonts,
+    backdrop: Option<Backdrop<'_>>,
 ) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
-    let b = ui.toolbar(logical, s);
-    p.panel(b, 13.0);
+    let layout = ui.layout_spec(logical, s);
+    let b = layout.bounds;
+    p.panel(b, 14.0, backdrop);
     let hovered = ui.hit(logical, s, ui.pointer);
-    for (control, action) in ui.controls(b) {
-        if matches!(
-            action,
-            Action::Tool(_)
-                | Action::Open(_)
-                | Action::Undo
-                | Action::Redo
-                | Action::Pin
-                | Action::Save
-                | Action::Cancel
-                | Action::Copy
-                | Action::Longshot
-                | Action::Grip
-        ) {
-            let selected = match action {
-                Action::Tool(2) => matches!(ui.tool, 2 | 4 | 5 | 13 | 14),
-                Action::Tool(t) => ui.tool == t,
-                Action::Longshot => ui.longshot,
-                _ => false,
-            };
-            if selected {
-                p.gradient(control, 9.0, &[[115, 85, 174, 255], [67, 107, 176, 255]]);
-                p.border(control.inset(0.5), 9.0, [196, 181, 253, 136], 1.0);
-            } else if hovered == Some(action) {
-                p.rect(
-                    control,
-                    9.0,
-                    [
-                        255,
-                        255,
-                        255,
-                        if ui.pressed == Some(action) { 36 } else { 18 },
-                    ],
-                );
-            }
-        }
+
+    if hovered == Some(Action::Grip) {
+        p.rect(layout.grip, 8.0, [255, 255, 255, 18]);
     }
     p.icon(
         "grip",
         BoxF {
-            x: b.x + 12.0,
-            y: b.y + 14.0,
-            width: 17.0,
-            height: 21.0,
+            x: layout.grip.x + 3.0,
+            y: layout.grip.y + 6.0,
+            width: 16.0,
+            height: 20.0,
         },
-        [146, 161, 183, 255],
+        [156, 170, 192, 230],
     );
-    for &(x, action, default_icon) in BUTTONS {
-        let name = match action {
+
+    for slot in &layout.buttons {
+        let selected = match slot.action {
+            Action::Tool(2) => matches!(ui.tool, 2 | 4 | 5 | 13 | 14),
+            Action::Tool(t) => ui.tool == t,
+            Action::Longshot => ui.longshot,
+            Action::Ocr => ui.ocr_busy,
+            _ => false,
+        };
+        let split_rect = match slot.chevron {
+            Some((chev, _)) => BoxF {
+                x: slot.rect.x,
+                y: slot.rect.y,
+                width: slot.rect.width + chev.width,
+                height: slot.rect.height,
+            },
+            None => slot.rect,
+        };
+        let split_hovered = hovered == Some(slot.action)
+            || slot
+                .chevron
+                .is_some_and(|(_, menu)| hovered == Some(Action::Open(menu)));
+
+        if selected {
+            let (top, bottom, border) = if slot.action == Action::Longshot && ui.longshot {
+                ([220, 68, 82, 220], [180, 46, 60, 220], [255, 160, 170, 160])
+            } else {
+                (
+                    [44, 134, 255, 215],
+                    [24, 96, 218, 215],
+                    [150, 206, 255, 165],
+                )
+            };
+            p.gradient(split_rect, 9.0, &[top, bottom]);
+            p.border(split_rect.inset(0.5), 9.0, border, 0.9);
+        } else if split_hovered {
+            let bg = if slot.action == Action::Cancel {
+                [255, 86, 86, 48]
+            } else if ui.pressed == Some(slot.action) {
+                [255, 255, 255, 42]
+            } else {
+                [255, 255, 255, 24]
+            };
+            p.rect(split_rect, 9.0, bg);
+            p.border(split_rect.inset(0.5), 9.0, [255, 255, 255, 40], 0.75);
+        }
+
+        let icon_name = match slot.action {
             Action::Tool(2) => match ui.shape {
                 14 => "shape-circle",
                 13 => "shape-square",
                 4 => "shape-line",
                 5 => "shape-arrow",
-                _ => default_icon,
+                _ => slot.icon,
             },
             Action::Tool(8) if ui.effect == 1 => "blur",
             Action::Longshot if ui.longshot => "longshot-stop",
-            _ => default_icon,
+            _ => slot.icon,
         };
-        let color = if action == Action::Cancel {
-            [255, 153, 153, 255]
-        } else if hovered == Some(action) {
+        let color = if slot.action == Action::Cancel {
+            if hovered == Some(Action::Cancel) {
+                [255, 168, 168, 255]
+            } else {
+                [255, 132, 132, 255]
+            }
+        } else if selected || hovered == Some(slot.action) {
             WHITE
+        } else if slot.action == Action::Copy {
+            [140, 204, 255, 255]
         } else {
             INK
         };
         p.icon(
-            name,
+            icon_name,
             BoxF {
-                x: b.x + 36.0 + x + 8.0,
-                y: b.y + 16.0,
+                x: slot.rect.x + 7.0,
+                y: slot.rect.y + 7.0,
                 width: 18.0,
                 height: 18.0,
             },
             color,
         );
+        if let Some((chev, menu)) = slot.chevron {
+            let chev_color = if selected || hovered == Some(Action::Open(menu)) {
+                WHITE
+            } else {
+                [176, 190, 210, 235]
+            };
+            p.icon(
+                "chevron",
+                BoxF {
+                    x: chev.x + 1.0,
+                    y: chev.y + 10.0,
+                    width: 12.0,
+                    height: 12.0,
+                },
+                chev_color,
+            );
+        }
     }
-    for x in [70.0, 230.0] {
-        p.icon(
-            "chevron",
-            BoxF {
-                x: b.x + x + 1.0,
-                y: b.y + 19.0,
-                width: 14.0,
-                height: 14.0,
-            },
-            INK,
-        );
+
+    for x in &layout.dividers {
+        p.line((*x, b.y + 13.0), (*x, b.y + 35.0), [255, 255, 255, 34], 1.0);
     }
-    for x in [324.0, 407.0] {
+
+    if ui.tool != 0 {
         p.line(
-            (b.x + x, b.y + 14.0),
-            (b.x + x, b.y + 36.0),
-            [255, 255, 255, 26],
+            (b.x + 12.0, b.y + 47.0),
+            (b.x + b.width - 12.0, b.y + 47.0),
+            [255, 255, 255, 22],
             1.0,
         );
-    }
-    if ui.tool != 0 {
-        let y = b.y + 54.0;
+        let y = b.y + 52.0;
         p.text(
             fonts,
             if matches!(ui.tool, 10 | 11) {
@@ -984,9 +1604,9 @@ pub fn draw_toolbar(
                 "粗细"
             },
             b.x + 12.0,
-            y + 5.0,
-            12.0,
-            [170, 185, 206, 255],
+            y + 6.0,
+            11.5,
+            [184, 198, 218, 255],
         );
         let (min, max) = if matches!(ui.tool, 10 | 11) {
             (12.0, 72.0)
@@ -996,7 +1616,7 @@ pub fn draw_toolbar(
         draw_slider(
             &mut p,
             BoxF {
-                x: b.x + 49.0,
+                x: b.x + 48.0,
                 y,
                 width: 132.0,
                 height: 28.0,
@@ -1026,19 +1646,19 @@ pub fn draw_toolbar(
         p.text(
             fonts,
             "px",
-            b.x + 243.0,
-            y + 6.0,
+            b.x + 242.0,
+            y + 7.0,
             11.0,
-            [117, 134, 159, 255],
+            [138, 154, 178, 255],
         );
         p.line(
-            (b.x + 271.0, y + 3.0),
-            (b.x + 271.0, y + 25.0),
-            [255, 255, 255, 26],
+            (b.x + 268.0, y + 4.0),
+            (b.x + 268.0, y + 24.0),
+            [255, 255, 255, 28],
             1.0,
         );
         let rainbow = BoxF {
-            x: b.x + 285.0,
+            x: b.x + 282.0,
             y: y + 4.0,
             width: 20.0,
             height: 20.0,
@@ -1056,10 +1676,10 @@ pub fn draw_toolbar(
                 SWATCHES[8],
             ],
         );
-        p.border(rainbow, 10.0, [255, 255, 255, 185], 1.3);
+        p.border(rainbow, 10.0, [255, 255, 255, 200], 1.25);
         for (i, color) in QUICK_COLORS.into_iter().enumerate() {
             let boxf = BoxF {
-                x: b.x + 314.0 + i as f32 * 25.0,
+                x: b.x + 312.0 + i as f32 * 25.0,
                 y,
                 width: 24.0,
                 height: 28.0,
@@ -1079,23 +1699,18 @@ pub fn draw_toolbar(
             14 => "圆形".into(),
             _ => String::new(),
         };
-        p.text(
-            fonts,
-            &label,
-            b.x + 492.0,
-            y + 6.0,
-            11.0,
-            [167, 185, 211, 255],
-        );
+        let label_w = fonts.measure(&label, 11.5, 200.0).0;
+        let label_x = (b.x + b.width - 14.0 - label_w).max(b.x + 444.0);
+        p.text(fonts, &label, label_x, y + 6.5, 11.5, [184, 198, 218, 255]);
         if ui.tool == 8 && ui.effect == 1 {
-            let y = b.y + 96.0;
+            let y = b.y + 92.0;
             p.text(
                 fonts,
                 "模糊度",
                 b.x + 12.0,
-                y + 5.0,
-                12.0,
-                [170, 185, 206, 255],
+                y + 6.0,
+                11.5,
+                [184, 198, 218, 255],
             );
             draw_slider(
                 &mut p,
@@ -1132,7 +1747,8 @@ pub fn draw_toolbar(
     Ok(())
 }
 
-/// 绘制当前打开的下拉菜单（含阴影）。
+/// 绘制当前打开的下拉菜单（含磨砂玻璃与阴影）。
+#[allow(clippy::too_many_arguments)]
 pub fn draw_menu(
     bytes: &mut [u8],
     size: (u32, u32),
@@ -1141,15 +1757,14 @@ pub fn draw_menu(
     s: BoxF,
     ui: &EditorUi,
     fonts: &mut Fonts,
+    backdrop: Option<Backdrop<'_>>,
 ) -> Result<(), String> {
     let Some(menu) = ui.menu else {
         return Ok(());
     };
     let mut p = painter(bytes, size, transform)?;
     let m = ui.menu_box(logical, s, menu);
-    p.shadow(m, 10.0);
-    p.rect(m, 10.0, [29, 39, 55, 255]);
-    p.border(m.inset(0.5), 10.0, [255, 255, 255, 48], 1.0);
+    p.panel(m, 12.0, backdrop);
     match menu {
         Menu::Colors => {
             p.text(
@@ -1158,26 +1773,24 @@ pub fn draw_menu(
                 m.x + 12.0,
                 m.y + 8.0,
                 12.0,
-                [232, 239, 251, 255],
+                [238, 244, 252, 255],
             );
             p.text(
                 fonts,
                 "当前",
                 m.x + 180.0,
-                m.y + 8.0,
+                m.y + 8.5,
                 11.0,
-                [143, 161, 187, 255],
+                [160, 176, 198, 255],
             );
-            p.rect(
-                BoxF {
-                    x: m.x + 218.0,
-                    y: m.y + 7.0,
-                    width: 42.0,
-                    height: 20.0,
-                },
-                5.0,
-                ui.color,
-            );
+            let preview = BoxF {
+                x: m.x + 218.0,
+                y: m.y + 7.0,
+                width: 42.0,
+                height: 20.0,
+            };
+            p.rect(preview, 6.0, ui.color);
+            p.border(preview, 6.0, [255, 255, 255, 110], 0.8);
             for (index, color) in SWATCHES.into_iter().enumerate() {
                 let dot = swatch_box(m, index);
                 p.swatch(dot, color, color == ui.color, dot.contains(ui.pointer));
@@ -1185,7 +1798,7 @@ pub fn draw_menu(
             p.line(
                 (m.x + 10.0, m.y + 107.0),
                 (m.x + 268.0, m.y + 107.0),
-                [255, 255, 255, 24],
+                [255, 255, 255, 28],
                 1.0,
             );
             p.text(
@@ -1194,7 +1807,7 @@ pub fn draw_menu(
                 m.x + 12.0,
                 m.y + 119.0,
                 11.0,
-                [143, 161, 187, 255],
+                [160, 176, 198, 255],
             );
         }
         _ => {
@@ -1215,9 +1828,10 @@ pub fn draw_menu(
             for (i, (label, icon, selected)) in items.iter().enumerate() {
                 let r = menu_item_box(m, i);
                 if r.contains(ui.pointer) {
-                    p.rect(r, 6.0, [255, 255, 255, 22]);
+                    p.rect(r, 7.0, [255, 255, 255, 26]);
                 } else if *selected {
-                    p.rect(r, 6.0, [83, 103, 170, 85]);
+                    p.gradient(r, 7.0, &[[44, 134, 255, 155], [24, 96, 218, 155]]);
+                    p.border(r.inset(0.5), 7.0, [150, 206, 255, 110], 0.75);
                 }
                 p.icon(
                     icon,
@@ -1227,7 +1841,7 @@ pub fn draw_menu(
                         width: 18.0,
                         height: 18.0,
                     },
-                    INK,
+                    if *selected { WHITE } else { INK },
                 );
                 p.text(
                     fonts,
@@ -1235,55 +1849,49 @@ pub fn draw_menu(
                     r.x + 40.0,
                     r.y + 9.0,
                     12.0,
-                    [228, 236, 249, 255],
+                    [236, 242, 252, 255],
                 );
             }
         }
     }
     Ok(())
 }
+
 fn draw_slider(p: &mut Painter<'_>, b: BoxF, value: f32, min: f32, max: f32) {
     let fraction = ((value - min) / (max - min)).clamp(0.0, 1.0);
     let y = b.y + 14.0;
     let x = b.x + fraction * b.width;
-    p.line((b.x, y), (b.x + b.width, y), [90, 108, 133, 255], 3.0);
-    p.line((b.x, y), (x, y), [135, 170, 232, 255], 3.0);
-    p.rect(
-        BoxF {
-            x: x - 6.0,
-            y: y - 6.0,
-            width: 12.0,
-            height: 12.0,
-        },
-        6.0,
-        [183, 207, 255, 255],
-    );
+    p.line((b.x, y), (b.x + b.width, y), [255, 255, 255, 42], 3.5);
+    p.line((b.x, y), (x, y), [68, 154, 255, 255], 3.5);
+    let knob = BoxF {
+        x: x - 6.5,
+        y: y - 6.5,
+        width: 13.0,
+        height: 13.0,
+    };
+    p.rect(knob, 6.5, WHITE);
+    p.border(knob, 6.5, [0, 0, 0, 72], 0.8);
 }
+
 fn number(p: &mut Painter<'_>, fonts: &mut Fonts, b: BoxF, value: &str, focused: bool) {
-    p.rect(b, 6.0, [17, 23, 34, 255]);
+    p.rect(b, 7.0, [14, 18, 28, 190]);
     p.border(
         b.inset(0.5),
-        6.0,
+        7.0,
         if focused {
-            [157, 190, 255, 255]
+            [110, 180, 255, 255]
         } else {
-            [255, 255, 255, 34]
+            [255, 255, 255, 42]
         },
         1.0,
     );
-    p.text(
-        fonts,
-        value,
-        b.x + 12.0,
-        b.y + 6.0,
-        12.0,
-        [238, 243, 255, 255],
-    );
+    let text_w = fonts.measure(value, 12.0, b.width).0;
+    let tx = b.x + ((b.width - text_w) * 0.5).max(4.0);
+    p.text(fonts, value, tx, b.y + 6.5, 12.0, [240, 245, 255, 255]);
 }
 
 /// 画笔范围光标：`side`×`side` 的透明图，中心是直径 `diameter`（同一像素单位）的
 /// 圆环——外圈黑、内圈白，深浅背景都能看清；中心再画一个小十字用于定位。
-/// 返回预乘 RGBA；圆环只用黑白灰，因此可直接当作 BGRA 使用。
 pub fn brush_cursor(diameter: f32, side: u32, unit: f32) -> Option<tiny_skia::Pixmap> {
     use tiny_skia::{Paint, PathBuilder, Stroke, Transform};
     let mut pixmap = tiny_skia::Pixmap::new(side.max(1), side.max(1))?;
@@ -1328,6 +1936,7 @@ pub fn brush_cursor(diameter: f32, side: u32, unit: f32) -> Option<tiny_skia::Pi
 #[cfg(test)]
 mod shape_menu_tests {
     use super::*;
+    use crate::pixels::{PixelSize, RgbaPixels};
 
     #[test]
     fn shape_menu_lists_line_and_arrow_after_basic_shapes() {
@@ -1357,5 +1966,106 @@ mod shape_menu_tests {
         assert_eq!(pick(0), Some(Action::Shape(2)));
         assert_eq!(pick(3), Some(Action::Shape(4)));
         assert_eq!(pick(4), Some(Action::Shape(5)));
+    }
+
+    #[test]
+    fn ocr_button_is_hidden_by_default_and_appears_when_enabled() {
+        let screen = (1920, 1080);
+        let selection = BoxF {
+            x: 100.0,
+            y: 100.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let without_ocr = EditorUi {
+            editing: true,
+            ocr_enabled: false,
+            ..Default::default()
+        };
+        let with_ocr = EditorUi {
+            editing: true,
+            ocr_enabled: true,
+            ..Default::default()
+        };
+        let layout_without = without_ocr.layout_spec(screen, selection);
+        let layout_with = with_ocr.layout_spec(screen, selection);
+        assert!(
+            !layout_without
+                .buttons
+                .iter()
+                .any(|slot| slot.action == Action::Ocr)
+        );
+        let ocr_slot = layout_with
+            .buttons
+            .iter()
+            .find(|slot| slot.action == Action::Ocr)
+            .expect("ocr slot present when enabled");
+        assert!(layout_with.bounds.width > layout_without.bounds.width);
+        assert_eq!(
+            with_ocr.hit(
+                screen,
+                selection,
+                (
+                    f64::from(ocr_slot.rect.x + 16.0),
+                    f64::from(ocr_slot.rect.y + 16.0),
+                ),
+            ),
+            Some(Action::Ocr)
+        );
+    }
+
+    #[test]
+    fn frosted_glass_blurs_underlying_shm_colors_within_toolbar() {
+        let (pw, ph) = (400u32, 200u32);
+        let mut bytes = vec![0u8; (pw * ph * 4) as usize];
+        for y in 0..ph {
+            for x in 0..pw {
+                let rgb = if x < pw / 2 {
+                    [240, 80, 90, 255]
+                } else {
+                    [70, 170, 250, 255]
+                };
+                let idx = ((y * pw + x) * 4) as usize;
+                bytes[idx..idx + 4].copy_from_slice(&rgb);
+            }
+        }
+        let shm = ShmImage::from_rgba(
+            &RgbaPixels::from_rgba(PixelSize::new(pw, ph).unwrap(), bytes).unwrap(),
+        )
+        .unwrap();
+        let mut out = vec![0u8; (pw * ph * 4) as usize];
+        let selection = RectPx::new(0, 0, pw, ph);
+        let mut ui = EditorUi {
+            editing: true,
+            ocr_enabled: true,
+            ..Default::default()
+        };
+        ui.toolbar_position = Some((10.0, 20.0));
+        let mut fonts = Fonts::new();
+        draw_toolbar(
+            &mut out,
+            (pw, ph),
+            Transform::identity(),
+            (pw, ph),
+            BoxF {
+                x: 0.0,
+                y: 0.0,
+                width: pw as f32,
+                height: ph as f32,
+            },
+            &ui,
+            &mut fonts,
+            Some(Backdrop::Shm {
+                source: &shm,
+                selection,
+                physical: (pw, ph),
+                logical: (pw, ph),
+            }),
+        )
+        .unwrap();
+        let left_px = &out[(44 * pw as usize + 30) * 4..];
+        let right_px = &out[(44 * pw as usize + (pw as usize - 30)) * 4..];
+        assert!(left_px[0] > right_px[0]);
+        assert!(right_px[2] > left_px[2]);
     }
 }

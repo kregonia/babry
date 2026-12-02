@@ -6,6 +6,7 @@
 use crate::longshot::Capture;
 use babry::{
     compositor::OutputInfo,
+    config,
     core::RectPx,
     editor_core::{Core, CoreInit, Cursor, LongshotRequest},
     native_ui::{self, SHADOW_MARGIN},
@@ -40,6 +41,7 @@ pub struct Session {
     pub direct_edit: bool,
     pub save_dir: PathBuf,
     pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
+    pub ocr_config: config::OcrConfig,
 }
 
 /// 光标字体中的字形编号（X11 cursorfont.h）。
@@ -335,6 +337,7 @@ pub fn run(session: Session) -> Result<(), String> {
         save_dir: session.save_dir,
         output: Some(output.name.clone()),
         candidates: session.candidates,
+        ocr_config: session.ocr_config,
     });
     let keymap = Keymap::load(&conn)?;
     let mut editor = Editor {
@@ -436,6 +439,7 @@ impl Editor {
                 self.event(event);
             }
             self.core.poll_candidates();
+            self.core.poll_ocr();
             self.poll_longshot();
             if self.core.exit {
                 break;

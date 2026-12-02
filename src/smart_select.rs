@@ -3,7 +3,7 @@
 //! 分析分两层：整屏粗分析保留桌面、显示器和完整的大面板；每个合成器窗口再以自身
 //! 矩形为边界单独分析，像素分辨率相对窗口而不是屏幕，因此按钮、输入框、列表行等
 //! 小区域也能达到可检测的尺寸。两层候选共用同一套父子层级，滚轮仍可逐级切换。
-use crate::{core::RectPx, shm_image::ShmImage};
+use crate::{compositor::WindowSeed, core::RectPx, shm_image::ShmImage};
 
 #[derive(Clone, Copy, Debug)]
 struct Line {
@@ -91,29 +91,58 @@ const WINDOW: Profile = Profile {
 /// 在不引入 image/imageproc 的前提下，从边缘和纯色区域生成候选矩形。
 /// `seeds` 是合成器能提供的窗口几何，第一个元素是焦点窗口。
 pub fn detect(image: &ShmImage, seeds: &[RectPx]) -> Vec<Candidate> {
+    let wrapped: Vec<WindowSeed> = seeds.iter().copied().map(WindowSeed::plain).collect();
+    detect_windows(image, &wrapped)
+}
+
+/// 结合合成器窗口内容与可选外扩边框，生成精确到原图 1px 的候选矩形集合。
+pub fn detect_windows(image: &ShmImage, seeds: &[WindowSeed]) -> Vec<Candidate> {
     let (width, height) = (image.width(), image.height());
-    if width < 8 || height < 8 {
-        return seeds
-            .iter()
-            .enumerate()
-            .map(|(index, &rect)| Candidate {
-                rect,
-                quality: 0.92,
-                seed: true,
-                primary: index == 0,
-            })
-            .collect();
-    }
     let full = RectPx::new(0, 0, width, height);
+    if width < 8 || height < 8 {
+        let mut fallback = Vec::new();
+        for (index, seed) in seeds.iter().enumerate() {
+            let inner = seed.inner.clamp_to(full);
+            let outer = WindowSeed::outer_for(inner, seed.outer_pad, full);
+            if outer != inner {
+                let (preferred, alternate) = if seed.prefer_outer {
+                    (outer, inner)
+                } else {
+                    (inner, outer)
+                };
+                fallback.push(Candidate {
+                    rect: preferred,
+                    quality: 0.94,
+                    seed: true,
+                    primary: index == 0,
+                });
+                fallback.push(Candidate {
+                    rect: alternate,
+                    quality: 0.88,
+                    seed: true,
+                    primary: false,
+                });
+            } else {
+                fallback.push(Candidate {
+                    rect: inner,
+                    quality: 0.92,
+                    seed: true,
+                    primary: index == 0,
+                });
+            }
+        }
+        return fallback;
+    }
     let global = Grid::new(image, full, SCREEN);
     let mut candidates = global.regions();
     let radius = (width as f32 / global.aw as f32).ceil() as i32 + 2;
     refine_all(image, &mut candidates, radius);
-    candidates.extend(global.snap_seeds(seeds));
-    // 窗口内部分析：以窗口尺寸归一化，细小的控件不会在整屏缩小时消失。
-    let mut analyzed: Vec<RectPx> = seeds
-        .iter()
-        .map(|seed| seed.clamp_to(full))
+    let (snapped_seeds, snapped_inners) = global.snap_window_seeds(seeds);
+    candidates.extend(snapped_seeds);
+    // 窗口内部分析：基于对齐后的纯窗口内容区域以窗口尺寸归一化，细小的控件不会在整屏缩小时消失。
+    let mut analyzed: Vec<RectPx> = snapped_inners
+        .into_iter()
+        .map(|rect| rect.clamp_to(full))
         .filter(|rect| rect.width >= 48 && rect.height >= 48)
         .filter(|rect| rect.width < width * 98 / 100 || rect.height < height * 98 / 100)
         .collect();
@@ -568,17 +597,21 @@ impl<'a> Grid<'a> {
     }
 
     /// 合成器给的窗口尺寸是准确的，只有位置可能因顶栏、滚动偏移而偏差；
-    /// 因此只做整体平移，不改变宽高，避免吸附到窗口内部的文字或面板边缘。
-    fn snap_seeds(&self, seeds: &[RectPx]) -> Vec<Candidate> {
+    /// 先在粗网格做大范围平移定位，再回到原图以 1px 步长联合对齐内容与外围边框。
+    fn snap_window_seeds(&self, seeds: &[WindowSeed]) -> (Vec<Candidate>, Vec<RectPx>) {
         let (width, height) = (self.image.width(), self.image.height());
+        let full = RectPx::new(0, 0, width, height);
+        let step_x = (width as f32 / self.aw as f32).ceil() as i32;
+        let step_y = (height as f32 / self.ah as f32).ceil() as i32;
         let mut candidates = Vec::new();
-        for (index, rect) in seeds.iter().enumerate() {
-            let rect = rect.clamp_to(RectPx::new(0, 0, width, height));
+        let mut inners = Vec::new();
+        for (index, window_seed) in seeds.iter().enumerate() {
+            let rect = window_seed.inner.clamp_to(full);
             if rect.width <= 8 || rect.height <= 8 {
                 continue;
             }
-            let to_analysis = |v: i32, full: u32, analysis: usize| {
-                ((v.max(0) as f32 / full as f32 * analysis as f32).round() as usize)
+            let to_analysis = |v: i32, full_dim: u32, analysis: usize| {
+                ((v.max(0) as f32 / full_dim as f32 * analysis as f32).round() as usize)
                     .min(analysis - 1)
             };
             let sides = [
@@ -637,26 +670,62 @@ impl<'a> Grid<'a> {
             moved[1] = (moved[1] as i32 + dy).clamp(0, self.ah as i32 - 1) as usize;
             moved[3] = (moved[3] as i32 + dy).clamp(0, self.ah as i32 - 1) as usize;
             let average = (0..4).map(|side| support(moved, side)).sum::<f32>() / 4.0;
-            let back = |v: usize, full: u32, analysis: usize| {
-                (v as f32 / analysis as f32 * full as f32).round() as i32
+            let back = |v: usize, full_dim: u32, analysis: usize| {
+                (v as f32 / analysis as f32 * full_dim as f32).round() as i32
             };
-            let x = back(moved[0], width, self.aw);
-            let y = back(moved[1], height, self.ah);
+            let cx = if dx == 0 {
+                rect.x
+            } else {
+                back(moved[0], width, self.aw).clamp(0, (width as i32 - rect.width as i32).max(0))
+            };
+            let cy = if dy == 0 {
+                rect.y
+            } else {
+                back(moved[1], height, self.ah)
+                    .clamp(0, (height as i32 - rect.height as i32).max(0))
+            };
+            let (fx, fy) = refine_window_translation(
+                self.image,
+                rect,
+                (cx, cy),
+                window_seed.outer_pad,
+                step_x,
+                step_y,
+            );
             // 宽高来自合成器，平移不应改变；贴边时由 clamp 截断。
-            let refined = RectPx::new(x, y, rect.width, rect.height)
-                .clamp_to(RectPx::new(0, 0, width, height));
-            candidates.push(Candidate {
-                rect: refined,
-                quality: if average >= 0.45 {
-                    0.92
+            let snapped_inner = RectPx::new(fx, fy, rect.width, rect.height).clamp_to(full);
+            let snapped_outer = WindowSeed::outer_for(snapped_inner, window_seed.outer_pad, full);
+            let has_distinct_outer = snapped_outer != snapped_inner;
+            let strong = average >= 0.45 || has_distinct_outer;
+            inners.push(snapped_inner);
+            if has_distinct_outer {
+                let (preferred, alternate) = if window_seed.prefer_outer {
+                    (snapped_outer, snapped_inner)
                 } else {
-                    0.5 + average * 0.4
-                },
-                seed: average >= 0.45,
-                primary: index == 0,
-            });
+                    (snapped_inner, snapped_outer)
+                };
+                candidates.push(Candidate {
+                    rect: preferred,
+                    quality: 0.94,
+                    seed: true,
+                    primary: index == 0,
+                });
+                candidates.push(Candidate {
+                    rect: alternate,
+                    quality: 0.88,
+                    seed: true,
+                    primary: false,
+                });
+            } else {
+                candidates.push(Candidate {
+                    rect: snapped_inner,
+                    quality: if strong { 0.92 } else { 0.5 + average * 0.4 },
+                    seed: strong,
+                    primary: index == 0,
+                });
+            }
         }
-        candidates
+        (candidates, inners)
     }
 }
 
@@ -814,41 +883,152 @@ fn find(parent: &mut [u32], mut x: u32) -> u32 {
     x
 }
 
+fn edge_jump(image: &ShmImage, p: i32, vertical: bool, from: i32, to: i32) -> f32 {
+    let (w, h) = (image.width() as i32, image.height() as i32);
+    let (limit, span_limit) = if vertical { (w, h) } else { (h, w) };
+    if p <= 0 || p >= limit || to - from < 4 {
+        return 0.0;
+    }
+    let margin = ((to - from) / 10).max(1);
+    let start = (from + margin).max(0);
+    let end = (to - margin).min(span_limit);
+    if end <= start {
+        return 0.0;
+    }
+    let step = ((end - start) / 48).max(1);
+    let (mut sum, mut samples) = (0u32, 0u32);
+    let mut along = start;
+    while along < end {
+        let (a, b) = if vertical {
+            (
+                image.rgba((p - 1) as u32, along as u32),
+                image.rgba(p as u32, along as u32),
+            )
+        } else {
+            (
+                image.rgba(along as u32, (p - 1) as u32),
+                image.rgba(along as u32, p as u32),
+            )
+        };
+        sum += u32::from(
+            a[0].abs_diff(b[0])
+                .max(a[1].abs_diff(b[1]))
+                .max(a[2].abs_diff(b[2])),
+        );
+        samples += 1;
+        along += step;
+    }
+    sum as f32 / samples.max(1) as f32
+}
+
+fn pair_edge_score(first: f32, second: f32, at_start: bool, at_end: bool) -> f32 {
+    match (at_start, at_end) {
+        (true, true) => 0.0,
+        (true, false) => second,
+        (false, true) => first,
+        (false, false) => 2.0 * first.min(second) + 0.1 * (first + second),
+    }
+}
+
+fn refine_window_translation(
+    image: &ShmImage,
+    inner: RectPx,
+    coarse: (i32, i32),
+    outer_pad: [u32; 4],
+    coarse_step_x: i32,
+    coarse_step_y: i32,
+) -> (i32, i32) {
+    let (w, h) = (image.width() as i32, image.height() as i32);
+    let (iw, ih) = (inner.width as i32, inner.height as i32);
+    let [pl, pt, pr, pb] = outer_pad;
+    let has_outer_x = pl > 0 || pr > 0;
+    let has_outer_y = pt > 0 || pb > 0;
+    let rx = coarse_step_x + pl.max(pr).min(24) as i32 + 6;
+    let ry = coarse_step_y + pt.max(pb).min(24) as i32 + 6;
+
+    let best_x = |y_ref: i32, cx: i32| -> i32 {
+        let min_x = (cx - rx).max(0);
+        let max_x = (cx + rx).min((w - iw).max(0));
+        let score_at = |x: i32| -> f32 {
+            let in_score = pair_edge_score(
+                edge_jump(image, x, true, y_ref, y_ref + ih),
+                edge_jump(image, x + iw, true, y_ref, y_ref + ih),
+                x <= 0,
+                x + iw >= w,
+            );
+            let out_score = if has_outer_x {
+                let ox = x - pl as i32;
+                let or = x + iw + pr as i32;
+                let oy = (y_ref - pt as i32).max(0);
+                let ob = (y_ref + ih + pb as i32).min(h);
+                pair_edge_score(
+                    edge_jump(image, ox, true, oy, ob),
+                    edge_jump(image, or, true, oy, ob),
+                    ox <= 0,
+                    or >= w,
+                )
+            } else {
+                0.0
+            };
+            in_score + out_score - (x - cx).abs() as f32 * 0.15
+        };
+        let base = score_at(cx);
+        let mut best = (base, cx);
+        for x in min_x..=max_x {
+            let value = score_at(x);
+            if value > best.0 {
+                best = (value, x);
+            }
+        }
+        if best.0 - base >= 4.0 { best.1 } else { cx }
+    };
+
+    let best_y = |x_ref: i32, cy: i32| -> i32 {
+        let min_y = (cy - ry).max(0);
+        let max_y = (cy + ry).min((h - ih).max(0));
+        let score_at = |y: i32| -> f32 {
+            let in_score = pair_edge_score(
+                edge_jump(image, y, false, x_ref, x_ref + iw),
+                edge_jump(image, y + ih, false, x_ref, x_ref + iw),
+                y <= 0,
+                y + ih >= h,
+            );
+            let out_score = if has_outer_y {
+                let oy = y - pt as i32;
+                let ob = y + ih + pb as i32;
+                let ox = (x_ref - pl as i32).max(0);
+                let or = (x_ref + iw + pr as i32).min(w);
+                pair_edge_score(
+                    edge_jump(image, oy, false, ox, or),
+                    edge_jump(image, ob, false, ox, or),
+                    oy <= 0,
+                    ob >= h,
+                )
+            } else {
+                0.0
+            };
+            in_score + out_score - (y - cy).abs() as f32 * 0.15
+        };
+        let base = score_at(cy);
+        let mut best = (base, cy);
+        for y in min_y..=max_y {
+            let value = score_at(y);
+            if value > best.0 {
+                best = (value, y);
+            }
+        }
+        if best.0 - base >= 4.0 { best.1 } else { cy }
+    };
+
+    let fx = best_x(coarse.1, coarse.0);
+    let fy = best_y(fx, coarse.1);
+    let fx = best_x(fy, fx);
+    (fx, fy)
+}
+
 /// 在原分辨率上把每条边吸附到 ±radius 像素内最强的颜色跳变。
 fn refine(image: &ShmImage, rect: RectPx, radius: i32) -> RectPx {
     let (w, h) = (image.width() as i32, image.height() as i32);
-    let score = |p: i32, vertical: bool, from: i32, to: i32| -> f32 {
-        let limit = if vertical { w } else { h };
-        if p <= 0 || p >= limit {
-            return 0.0;
-        }
-        let margin = (to - from) / 10;
-        let (from, to) = (from + margin, to - margin);
-        let step = ((to - from) / 48).max(1);
-        let (mut sum, mut samples) = (0u32, 0u32);
-        let mut along = from;
-        while along < to {
-            let (a, b) = if vertical {
-                (
-                    image.rgba((p - 1) as u32, along as u32),
-                    image.rgba(p as u32, along as u32),
-                )
-            } else {
-                (
-                    image.rgba(along as u32, (p - 1) as u32),
-                    image.rgba(along as u32, p as u32),
-                )
-            };
-            sum += u32::from(
-                a[0].abs_diff(b[0])
-                    .max(a[1].abs_diff(b[1]))
-                    .max(a[2].abs_diff(b[2])),
-            );
-            samples += 1;
-            along += step;
-        }
-        sum as f32 / samples.max(1) as f32
-    };
     let best = |original: i32, vertical: bool, from: i32, to: i32| -> i32 {
         let limit = if vertical { w } else { h };
         if original <= radius {
@@ -857,9 +1037,9 @@ fn refine(image: &ShmImage, rect: RectPx, radius: i32) -> RectPx {
         if original >= limit - radius {
             return limit;
         }
-        let mut choice = (score(original, vertical, from, to), original);
+        let mut choice = (edge_jump(image, original, vertical, from, to), original);
         for p in original - radius..=original + radius {
-            let value = score(p, vertical, from, to) - (p - original).abs() as f32 * 0.5;
+            let value = edge_jump(image, p, vertical, from, to) - (p - original).abs() as f32 * 0.5;
             if value > choice.0 {
                 choice = (value, p);
             }
@@ -879,12 +1059,12 @@ fn refine(image: &ShmImage, rect: RectPx, radius: i32) -> RectPx {
 fn deduplicate(candidates: &mut Vec<Candidate>) {
     let mut result: Vec<Candidate> = Vec::with_capacity(candidates.len());
     for candidate in candidates.drain(..) {
-        if let Some(existing) = result
-            .iter_mut()
-            .find(|other| iou(candidate.rect, other.rect) > 0.92)
-        {
+        if let Some(existing) = result.iter_mut().find(|other| {
+            !(other.seed && candidate.seed && other.rect != candidate.rect)
+                && iou(candidate.rect, other.rect) > 0.92
+        }) {
             // 合成器给的窗口尺寸比图像证据更可靠：与种子重叠时保留种子矩形，
-            // 只合并质量、种子和焦点标记。
+            // 只合并质量、种子和焦点标记；同一窗口的不同边界层（含边框/纯内容）同时保留。
             let existing_seed = existing.seed;
             existing.seed |= candidate.seed;
             existing.primary |= candidate.primary;
@@ -1064,6 +1244,77 @@ mod tests {
                         && candidate.rect.height <= row.height * 2)
             }),
             "row band missing"
+        );
+    }
+
+    #[test]
+    fn niri_focus_ring_snaps_to_exact_pixel_and_supports_both_border_preferences() {
+        let (w, h) = (2560u32, 1440u32);
+        let bounds = RectPx::new(0, 0, w, h);
+        let true_inner = RectPx::new(443, 64, 1673, 1358);
+        let true_outer = RectPx::new(438, 59, 1683, 1368);
+        let mut bytes = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let rgb = if x >= true_inner.x
+                    && x < true_inner.right()
+                    && y >= true_inner.y
+                    && y < true_inner.bottom()
+                {
+                    [0, 0, 0, 255]
+                } else if x >= true_outer.x
+                    && x < true_outer.right()
+                    && y >= true_outer.y
+                    && y < true_outer.bottom()
+                {
+                    [245, 184, 175, 255]
+                } else {
+                    [253, 253, 253, 255]
+                };
+                let i = ((y as u32 * w + x as u32) * 4) as usize;
+                bytes[i..i + 4].copy_from_slice(&rgb);
+            }
+        }
+        let image = ShmImage::from_rgba(
+            &RgbaPixels::from_rgba(PixelSize::new(w, h).unwrap(), bytes).unwrap(),
+        )
+        .unwrap();
+
+        // 模拟重建位置偏了 (-2, -3) 像素（正是此前导致上/左半截边框、下/右裁边的问题）。
+        let estimated_inner = RectPx::new(441, 61, 1673, 1358);
+        let with_border_seed = WindowSeed {
+            preferred: WindowSeed::outer_for(estimated_inner, [5, 5, 5, 5], bounds),
+            inner: estimated_inner,
+            outer_pad: [5, 5, 5, 5],
+            prefer_outer: true,
+        };
+        let candidates = detect_windows(&image, &[with_border_seed]);
+        let primary = candidates.iter().find(|c| c.primary).expect("primary");
+        assert_eq!(primary.rect, true_outer);
+        assert!(candidates.iter().any(|c| c.seed && c.rect == true_inner));
+        assert_eq!(
+            step(&candidates, (1200.0, 700.0), true_outer, bounds, -1),
+            true_inner
+        );
+        assert_eq!(
+            step(&candidates, (1200.0, 700.0), true_inner, bounds, 1),
+            true_outer
+        );
+
+        let content_only_seed = WindowSeed {
+            preferred: estimated_inner,
+            inner: estimated_inner,
+            outer_pad: [5, 5, 5, 5],
+            prefer_outer: false,
+        };
+        let candidates = detect_windows(&image, &[content_only_seed]);
+        let primary = candidates.iter().find(|c| c.primary).expect("primary");
+        assert_eq!(primary.rect, true_inner);
+        assert!(candidates.iter().any(|c| c.seed && c.rect == true_outer));
+        assert_eq!(
+            at(&candidates, (1200.0, 700.0), bounds),
+            true_inner,
+            "hovering empty window should prefer pure content when include_border = false"
         );
     }
 }

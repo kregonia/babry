@@ -216,11 +216,25 @@ impl Keymap {
 /// 剪贴板服务进程：持有 CLIPBOARD，按需提供 `image/png`，被其他程序取代后退出。
 /// 大于单次请求上限的数据使用 INCR 分块传输。
 pub fn serve_clipboard(path: &Path) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|e| format!("无法读取图片: {e}"))?;
+    serve_clipboard_bytes(data, &["image/png"])
+}
+
+/// 剪贴板文本服务进程：读取并删除临时文本文件，持有 CLIPBOARD 提供 UTF-8 文本。
+pub fn serve_clipboard_text(path: &Path) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|e| format!("无法读取剪贴板文本: {e}"))?;
+    let _ = std::fs::remove_file(path);
+    serve_clipboard_bytes(
+        data,
+        &["UTF8_STRING", "text/plain;charset=utf-8", "TEXT", "STRING"],
+    )
+}
+
+fn serve_clipboard_bytes(data: Vec<u8>, mime_names: &[&str]) -> Result<(), String> {
     use x11rb::protocol::{
         Event,
         xproto::{AtomEnum, EventMask, PropMode, SelectionNotifyEvent, WindowClass},
     };
-    let data = std::fs::read(path).map_err(|e| format!("无法读取图片: {e}"))?;
     let (conn, screen) = connect()?;
     let root = conn.setup().roots[screen].root;
     let atom = |name: &str| -> Result<u32, String> {
@@ -231,12 +245,11 @@ pub fn serve_clipboard(path: &Path) -> Result<(), String> {
             .map_err(|e| e.to_string())?
             .atom)
     };
-    let (clipboard, targets, png, incr) = (
-        atom("CLIPBOARD")?,
-        atom("TARGETS")?,
-        atom("image/png")?,
-        atom("INCR")?,
-    );
+    let (clipboard, targets, incr) = (atom("CLIPBOARD")?, atom("TARGETS")?, atom("INCR")?);
+    let mut mime_atoms = Vec::with_capacity(mime_names.len());
+    for name in mime_names {
+        mime_atoms.push(atom(name)?);
+    }
     let window = conn.generate_id().map_err(|e| e.to_string())?;
     conn.create_window(
         0,
@@ -268,8 +281,8 @@ pub fn serve_clipboard(path: &Path) -> Result<(), String> {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let chunk = (conn.maximum_request_bytes() / 2).max(65536);
-    // 正在进行的 INCR 传输：(请求方窗口, 属性, 已发送字节)。
-    let mut transfers: Vec<(u32, u32, usize)> = Vec::new();
+    // 正在进行的 INCR 传输：(请求方窗口, 属性, 目标类型原子, 已发送字节)。
+    let mut transfers: Vec<(u32, u32, u32, usize)> = Vec::new();
     loop {
         let event = conn.wait_for_event().map_err(|e| e.to_string())?;
         match event {
@@ -281,7 +294,8 @@ pub fn serve_clipboard(path: &Path) -> Result<(), String> {
                     request.property
                 };
                 let ok = if request.target == targets {
-                    let list = [targets, png];
+                    let mut list = vec![targets];
+                    list.extend_from_slice(&mime_atoms);
                     conn.change_property32(
                         PropMode::REPLACE,
                         request.requestor,
@@ -290,13 +304,13 @@ pub fn serve_clipboard(path: &Path) -> Result<(), String> {
                         &list,
                     )
                     .is_ok()
-                } else if request.target == png {
+                } else if mime_atoms.contains(&request.target) {
                     if data.len() <= chunk {
                         conn.change_property8(
                             PropMode::REPLACE,
                             request.requestor,
                             property,
-                            png,
+                            request.target,
                             &data,
                         )
                         .is_ok()
@@ -315,7 +329,7 @@ pub fn serve_clipboard(path: &Path) -> Result<(), String> {
                                 &[data.len() as u32],
                             )
                             .is_ok();
-                        transfers.push((request.requestor, property, 0));
+                        transfers.push((request.requestor, property, request.target, 0));
                         ok
                     }
                 } else {
@@ -339,19 +353,19 @@ pub fn serve_clipboard(path: &Path) -> Result<(), String> {
                     .iter()
                     .position(|t| t.0 == event.window && t.1 == event.atom)
                 {
-                    let (requestor, property, sent) = transfers[index];
+                    let (requestor, property, target_atom, sent) = transfers[index];
                     let end = (sent + chunk).min(data.len());
                     let _ = conn.change_property8(
                         PropMode::REPLACE,
                         requestor,
                         property,
-                        png,
+                        target_atom,
                         &data[sent..end],
                     );
                     if sent == end {
                         transfers.remove(index);
                     } else {
-                        transfers[index].2 = end;
+                        transfers[index].3 = end;
                     }
                     let _ = conn.flush();
                 }
