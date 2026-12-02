@@ -33,3 +33,75 @@ include_border = true
 #
 # 示例 2：调用本地常驻 OCR 服务（Unix Domain Socket，一次长度前缀为大端 u32 的 PNG，返回纯文本或 babry-ocr/v1 JSON）：
 # socket = "/run/user/1000/babry-ocr.sock"
+
+# 各标注工具的像素范围与默认值（支持 1..=1024 整数，未配置时使用下方默认值）。
+# 支持的工具名：
+# - 图形统一模板：shape（rectangle/square/circle/line/arrow 默认继承它，也可各自覆盖）
+# - 独立工具：rectangle、square、circle、line、arrow、pen、text、number、mosaic、blur、eraser、highlighter
+# [tools.shape]
+# min = 1
+# max = 64
+# default = 4
+#
+# [tools.rectangle]
+# min = 1
+# max = 64
+# default = 4
+#
+# [tools.square]
+# min = 1
+# max = 64
+# default = 4
+#
+# [tools.circle]
+# min = 1
+# max = 64
+# default = 4
+#
+# [tools.line]
+# min = 1
+# max = 64
+# default = 4
+#
+# [tools.arrow]
+# min = 1
+# max = 64
+# default = 4
+#
+# [tools.pen]
+# min = 1
+# max = 64
+# default = 4
+#
+# [tools.text]
+# min = 12
+# max = 72
+# default = 24
+#
+# [tools.number]
+# min = 12
+# max = 72
+# default = 24
+#
+# [tools.mosaic]
+# min = 1
+# max = 64
+# default = 4
+#
+# [tools.blur]
+# min = 1
+# max = 64
+# default = 4
+# strength_min = 1        # 高斯模糊“模糊度”滑块范围（支持 1..=64）
+# strength_max = 20
+# strength_default = 8
+#
+# [tools.eraser]
+# min = 1
+# max = 64
+# default = 4
+#
+# [tools.highlighter]     # 荧光笔滑块值（实际落笔粗细为滑块值的 3 倍）
+# min = 1
+# max = 64
+# default = 4

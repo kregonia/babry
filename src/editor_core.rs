@@ -5,12 +5,12 @@
 //! 指针使用输出逻辑坐标；`view` 是屏幕物理原点对应的图像坐标（长图滚动时变化）。
 use crate::{
     clipboard,
-    config::{self, OcrAfterCopy, OcrConfig},
+    config::{self, OcrAfterCopy, OcrConfig, ToolsConfig},
     core::RectPx,
     export,
     font::Fonts,
     marks::{self, Mark},
-    native_ui::{self, Action, BoxF, NoticeKind},
+    native_ui::{self, Action, BoxF, NoticeKind, ToolSlot},
     ocr::{self, OcrBlock, OcrResult},
     shm_image::ShmImage,
     smart_select,
@@ -178,6 +178,7 @@ pub struct CoreInit {
     pub output: Option<String>,
     pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
     pub ocr_config: OcrConfig,
+    pub tools_config: ToolsConfig,
 }
 
 impl Core {
@@ -195,10 +196,11 @@ impl Core {
             candidates_pending: init.candidates,
             hovered: false,
             hover: smart_select::Cursor::default(),
-            ui: native_ui::EditorUi {
-                editing: init.direct_edit || init.canvas,
-                ocr_enabled,
-                ..native_ui::EditorUi::default()
+            ui: {
+                let mut ui = native_ui::EditorUi::with_tools(init.tools_config);
+                ui.editing = init.direct_edit || init.canvas;
+                ui.ocr_enabled = ocr_enabled;
+                ui
             },
             fonts: Fonts::new(),
             marks: Vec::new(),
@@ -226,13 +228,21 @@ impl Core {
             source: init.source,
         };
         if core.canvas {
-            // 窄图水平居中；矮图垂直居中，高图从顶部开始。
+            // 窄图/矮图按原尺寸在屏幕中央展示，超大图像从顶部开始滚动。
             let (iw, ih) = (core.source.width() as i32, core.source.height() as i32);
             let (sw, sh) = (core.physical.0 as i32, core.physical.1 as i32);
-            core.view = (
-                if iw <= sw { -(sw - iw) / 2 } else { 0 },
-                if ih <= sh { -(sh - ih) / 2 } else { 0 },
-            );
+            let (win_x, win_w) = if iw <= sw {
+                ((sw - iw) / 2, iw as u32)
+            } else {
+                (0, sw as u32)
+            };
+            let (win_y, win_h) = if ih <= sh {
+                ((sh - ih) / 2, ih as u32)
+            } else {
+                (0, sh as u32)
+            };
+            core.window = RectPx::new(win_x, win_y, win_w.max(1), win_h.max(1));
+            core.view = (-win_x, -win_y);
         }
         core
     }
@@ -387,6 +397,18 @@ impl Core {
             return false;
         }
         let scale = f64::from(self.scale());
+        if self.shift {
+            let limit = (self.source.width() as i32 - self.window.width as i32).max(0);
+            let scroll =
+                (self.view.0 + self.window.x + (logical_dy * scale).round() as i32).clamp(0, limit);
+            let next = scroll - self.window.x;
+            if next == self.view.0 {
+                return false;
+            }
+            self.view.0 = next;
+            self.dirty = true;
+            return true;
+        }
         let limit = (self.source.height() as i32 - self.window.height as i32).max(0);
         let scroll =
             (self.view.1 + self.window.y + (logical_dy * scale).round() as i32).clamp(0, limit);
@@ -495,7 +517,7 @@ impl Core {
         let mark = self.marks.get(self.picked?)?;
         let scale = self.scale();
         let stroke = match mark.kind {
-            marks::HIGHLIGHTER => mark.width.saturating_mul(3).clamp(6, 192) as f32 / 2.0,
+            marks::HIGHLIGHTER => mark.width.saturating_mul(3).clamp(6, 4096) as f32 / 2.0,
             marks::ARROW => (mark.width.max(1) as f32 * 4.0).max(14.0) / 2.0,
             k if k == marks::LINE || marks::is_brush(k) => mark.width.max(1) as f32 / 2.0,
             _ => 0.0,
@@ -708,12 +730,12 @@ impl Core {
             self.begin_text(x, y);
             return;
         }
-        let width = ((self.ui.width as f32 * scale).round() as u32).max(1);
+        let width = ((self.ui.value() as f32 * scale).round() as u32).max(1);
         let mut mark = Mark::new(kind, x, y, self.ui.color, width);
         mark.strength = self.ui.strength;
         if kind == marks::NUMBER {
             mark.number = self.ui.next_number;
-            mark.font_size = self.ui.font_size as f32 * scale;
+            mark.font_size = self.ui.tool_value(ToolSlot::Number) as f32 * scale;
         }
         let bounds = mark.bounds();
         self.pending = Some(mark);
@@ -752,7 +774,7 @@ impl Core {
         // 画笔类只重绘新线段经过的瓦片；图形需要同时清除旧轮廓。
         let damage = if marks::is_brush(mark.kind) {
             let (lx, ly) = last.unwrap_or((x, y));
-            let pad = (mark.width.saturating_mul(3).min(192) / 2 + 4) as f32;
+            let pad = (mark.width.saturating_mul(3).min(4096) / 2 + 4) as f32;
             let left = (lx.min(x) - pad).floor() as i32;
             let top = (ly.min(y) - pad).floor() as i32;
             let right = (lx.max(x) + pad).ceil() as i32;
@@ -776,7 +798,7 @@ impl Core {
         self.commit_pending();
         let scale = self.scale();
         let mut mark = Mark::new(marks::TEXT, x, y, self.ui.color, 1);
-        mark.font_size = self.ui.font_size as f32 * scale;
+        mark.font_size = self.ui.tool_value(ToolSlot::Text) as f32 * scale;
         mark.text_width = (self.selection.right() as f32 - x).max(mark.font_size);
         self.pending = Some(mark);
         self.text_editing = true;
@@ -978,10 +1000,10 @@ impl Core {
                 ));
             }
             PointerDrag::Slider { strength } => {
-                let before = self.ui.font_size;
+                let before = self.ui.tool_value(ToolSlot::Text);
                 self.ui
                     .slider(self.logical, self.ui_selection(), position, strength);
-                if before != self.ui.font_size {
+                if before != self.ui.tool_value(ToolSlot::Text) {
                     self.apply_text_style();
                 }
             }
@@ -991,7 +1013,7 @@ impl Core {
 
     /// 字号和颜色变化实时作用于正在编辑的文字。
     pub fn apply_text_style(&mut self) {
-        let size = self.ui.font_size as f32 * self.scale();
+        let size = self.ui.tool_value(ToolSlot::Text) as f32 * self.scale();
         let color = self.ui.color;
         self.refresh_text(|mark| {
             mark.font_size = size;
@@ -1004,7 +1026,7 @@ impl Core {
             && let Ok(value) = value.parse::<u32>()
         {
             if strength {
-                self.ui.strength = value.clamp(1, 20);
+                self.ui.set_strength(value);
             } else {
                 self.ui.set_value(value);
                 self.apply_text_style();
@@ -1103,10 +1125,10 @@ impl Core {
     /// 画笔、荧光笔、马赛克/模糊、橡皮擦实际落笔的直径（物理像素），与 `Mark` 的
     /// 笔宽规则一致；其他工具返回 `None`。
     pub fn brush_diameter(&self) -> Option<u32> {
-        let width = ((self.ui.width as f32 * self.scale()).round() as u32).max(1);
+        let width = ((self.ui.value() as f32 * self.scale()).round() as u32).max(1);
         match self.ui.tool {
             marks::PEN | marks::MOSAIC | marks::ERASER => Some(width),
-            marks::HIGHLIGHTER => Some(width.saturating_mul(3).clamp(6, 192)),
+            marks::HIGHLIGHTER => Some(width.saturating_mul(3).clamp(6, 4096)),
             _ => None,
         }
     }

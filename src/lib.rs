@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod clip_pin;
 pub mod clipboard;
 pub mod compositor;
 pub mod config;

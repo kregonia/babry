@@ -2,7 +2,11 @@
 //!
 //! 缩放和拉伸只改变 wp_viewport 目标尺寸，不在 CPU 上重采样，也不保留第二份图像。
 use crate::{
+    clip_pin,
     compositor::{self, Backend},
+    config,
+    core::RectPx,
+    export,
     font::Fonts,
     native_ui::{self, SHADOW_MARGIN},
     shm_image::ShmImage,
@@ -12,7 +16,7 @@ use smithay_client_toolkit::reexports::client::{
     globals::registry_queue_init,
     protocol::{
         wl_buffer::WlBuffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_shm_pool,
-        wl_surface,
+        wl_subsurface::WlSubsurface, wl_surface,
     },
 };
 use smithay_client_toolkit::reexports::protocols::wp::{
@@ -20,9 +24,9 @@ use smithay_client_toolkit::reexports::protocols::wp::{
     viewporter::client::{wp_viewport, wp_viewporter},
 };
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm,
+    delegate_registry, delegate_seat, delegate_shm, delegate_subcompositor,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -44,14 +48,20 @@ use smithay_client_toolkit::{
         Shm, ShmHandler,
         slot::{Buffer, SlotPool},
     },
+    subcompositor::SubcompositorState,
 };
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 /// 右键菜单项；“关闭贴图”只移除悬浮窗口，不删除磁盘上的图片。
-pub const MENU_ITEMS: [&str; 3] = ["复制图片", "另存为…", "关闭贴图"];
+pub const MENU_ITEMS: [&str; 4] = ["复制图片", "另存为…", "编辑", "关闭贴图"];
+
+/// 贴图外框 1px 描边色（`wl_shm::Format::Argb8888` 预乘小端 `[B, G, R, A]`）。
+const BORDER_PIXEL: [u8; 4] = [131, 121, 115, 245];
+const DOUBLE_CLICK_MS: u64 = 350;
 
 struct ContextMenu {
     layer: LayerSurface,
@@ -62,6 +72,70 @@ struct ContextMenu {
     size: (u32, u32),
     hover: Option<usize>,
     configured: bool,
+}
+
+struct BorderStrip {
+    surface: wl_surface::WlSurface,
+    subsurface: WlSubsurface,
+    viewport: wp_viewport::WpViewport,
+    shown: bool,
+    rect: (i32, i32, i32, i32),
+}
+
+impl BorderStrip {
+    fn new(
+        compositor: &CompositorState,
+        subcompositor: &SubcompositorState,
+        viewporter: &wp_viewporter::WpViewporter,
+        parent: &wl_surface::WlSurface,
+        qh: &QueueHandle<Pin>,
+    ) -> Result<Self, String> {
+        let (subsurface, surface) = subcompositor.create_subsurface(parent.clone(), qh);
+        // 空输入区域：让指针缩放与拖动命中直接落到主贴图表面边缘。
+        let region = Region::new(compositor).map_err(|e| e.to_string())?;
+        surface.set_input_region(Some(region.wl_region()));
+        let viewport = viewporter.get_viewport(&surface, qh, ());
+        Ok(Self {
+            surface,
+            subsurface,
+            viewport,
+            shown: false,
+            rect: (i32::MIN, i32::MIN, 0, 0),
+        })
+    }
+
+    fn show(&mut self, buffer: &WlBuffer, rect: (i32, i32, i32, i32)) {
+        if rect.2 <= 0 || rect.3 <= 0 {
+            if self.shown {
+                self.surface.attach(None, 0, 0);
+                self.surface.commit();
+                self.shown = false;
+                self.rect = (i32::MIN, i32::MIN, 0, 0);
+            }
+            return;
+        }
+        let mut commit = false;
+        if !self.shown {
+            self.surface.attach(Some(buffer), 0, 0);
+            self.surface.damage_buffer(0, 0, 1, 1);
+            self.shown = true;
+            commit = true;
+        }
+        if (rect.0, rect.1) != (self.rect.0, self.rect.1) {
+            self.subsurface.set_position(rect.0, rect.1);
+            self.rect.0 = rect.0;
+            self.rect.1 = rect.1;
+        }
+        if (rect.2, rect.3) != (self.rect.2, self.rect.3) {
+            self.viewport.set_destination(rect.2, rect.3);
+            self.rect.2 = rect.2;
+            self.rect.3 = rect.3;
+            commit = true;
+        }
+        if commit {
+            self.surface.commit();
+        }
+    }
 }
 
 const LEFT: u32 = 0x110;
@@ -82,10 +156,19 @@ struct Drag {
     geometry: (i32, i32, u32, u32),
     /// (左, 上, 右, 下) 是否随指针移动；全部为 false 表示移动贴图。
     edges: (bool, bool, bool, bool),
+    moved: bool,
 }
 
 pub fn run_surface(path: &Path, output: Option<String>) -> Result<(), String> {
-    let image = ShmImage::read_png(path)?;
+    run_surface_with_cleanup(path, output, false)
+}
+
+pub fn run_surface_with_cleanup(
+    path: &Path,
+    output: Option<String>,
+    cleanup_on_exit: bool,
+) -> Result<(), String> {
+    let image = clip_pin::load_image(path)?;
     let outputs = compositor::outputs()?;
     let selected = compositor::select_output(&outputs, output.as_deref())?;
     let coordinates = if Backend::detect().ok() == Some(Backend::Niri) {
@@ -98,6 +181,8 @@ pub fn run_surface(path: &Path, output: Option<String>) -> Result<(), String> {
         .map_err(|e| format!("读取 Wayland 全局对象失败: {e}"))?;
     let qh = queue.handle();
     let compositor = CompositorState::bind(&globals, &qh).map_err(|e| e.to_string())?;
+    let subcompositor = SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh)
+        .map_err(|e| e.to_string())?;
     let shell = LayerShell::bind(&globals, &qh).map_err(|e| e.to_string())?;
     let shm = Shm::bind(&globals, &qh).map_err(|e| e.to_string())?;
     let viewporter: wp_viewporter::WpViewporter = globals
@@ -122,6 +207,18 @@ pub fn run_surface(path: &Path, output: Option<String>) -> Result<(), String> {
     let surface = compositor.create_surface(&qh);
     let viewport = viewporter.get_viewport(&surface, &qh, ());
     viewport.set_destination(width as i32, height as i32);
+    let border_strips = [
+        BorderStrip::new(&compositor, &subcompositor, &viewporter, &surface, &qh)?,
+        BorderStrip::new(&compositor, &subcompositor, &viewporter, &surface, &qh)?,
+        BorderStrip::new(&compositor, &subcompositor, &viewporter, &surface, &qh)?,
+        BorderStrip::new(&compositor, &subcompositor, &viewporter, &surface, &qh)?,
+    ];
+    let mut border_pool = SlotPool::new(64, &shm).map_err(|e| e.to_string())?;
+    let (border_buffer, border_bytes) = border_pool
+        .create_buffer(1, 1, 4, wl_shm::Format::Argb8888)
+        .map_err(|e| e.to_string())?;
+    border_bytes.copy_from_slice(&BORDER_PIXEL);
+
     let bound_output = compositor::bind_output(&connection, &selected.name)?;
     let layer = shell.create_layer_surface(
         &qh,
@@ -157,12 +254,14 @@ pub fn run_surface(path: &Path, output: Option<String>) -> Result<(), String> {
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
         shm,
+        qh: qh.clone(),
         layer,
         viewport,
         _viewporter: viewporter,
-        _pool: pool,
+        pool,
         buffer,
-        _image: image,
+        image,
+        output_name: selected.name,
         _output: bound_output,
         x,
         y,
@@ -178,12 +277,21 @@ pub fn run_surface(path: &Path, output: Option<String>) -> Result<(), String> {
         cursor_device: None,
         cursor_serial: 0,
         cursor_shape: None,
+        ctrl: false,
+        shift: false,
+        turns: 0,
+        last_click: None,
         configured: false,
         exit: false,
         compositor,
+        _subcompositor: subcompositor,
         shell,
         scale: selected.scale.max(1.0),
-        path,
+        path: path.clone(),
+        cleanup_path: cleanup_on_exit.then_some(path),
+        _border_pool: border_pool,
+        border_buffer,
+        border_strips,
         menu: None,
         fonts: Fonts::new(),
     };
@@ -191,6 +299,9 @@ pub fn run_surface(path: &Path, output: Option<String>) -> Result<(), String> {
         queue
             .blocking_dispatch(&mut pin)
             .map_err(|e| format!("贴图 Wayland 事件失败: {e}"))?;
+    }
+    if let Some(temp_path) = pin.cleanup_path.take() {
+        let _ = std::fs::remove_file(temp_path);
     }
     Ok(())
 }
@@ -200,12 +311,14 @@ struct Pin {
     seat_state: SeatState,
     output_state: OutputState,
     shm: Shm,
+    qh: QueueHandle<Self>,
     layer: LayerSurface,
     viewport: wp_viewport::WpViewport,
     _viewporter: wp_viewporter::WpViewporter,
-    _pool: wl_shm_pool::WlShmPool,
+    pool: wl_shm_pool::WlShmPool,
     buffer: WlBuffer,
-    _image: ShmImage,
+    image: ShmImage,
+    output_name: String,
     _output: compositor::BoundOutput,
     x: i32,
     y: i32,
@@ -221,14 +334,65 @@ struct Pin {
     cursor_device: Option<WpCursorShapeDeviceV1>,
     cursor_serial: u32,
     cursor_shape: Option<Shape>,
+    ctrl: bool,
+    shift: bool,
+    turns: u8,
+    last_click: Option<(Instant, (f64, f64))>,
     configured: bool,
     exit: bool,
     compositor: CompositorState,
+    _subcompositor: SubcompositorState,
     shell: LayerShell,
     scale: f32,
     path: PathBuf,
+    cleanup_path: Option<PathBuf>,
+    _border_pool: SlotPool,
+    border_buffer: Buffer,
+    border_strips: [BorderStrip; 4],
     menu: Option<ContextMenu>,
     fonts: Fonts,
+}
+
+/// 快速保存到配置的默认保存目录，并返回最终文件路径。
+pub fn save_to_default_dir(path: &Path) -> Result<PathBuf, String> {
+    let dir = config::resolve_save_dir(None)?;
+    let target = config::output_path(&dir)?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建保存目录失败: {e}"))?;
+    }
+    std::fs::copy(path, &target).map_err(|e| format!("保存贴图失败: {e}"))?;
+    Ok(target)
+}
+
+/// 启动外部 Babry 编辑器重编辑贴图。
+pub fn spawn_edit(path: &Path, output: Option<&str>, temp_source: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = Command::new(exe);
+    if let Some(name) = output {
+        command.args(["--output", name]);
+    }
+    command
+        .arg(if temp_source { "--edit-temp" } else { "--edit" })
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("无法启动编辑器: {e}"))?;
+    Ok(())
+}
+
+/// 导出当前 `ShmImage`（含旋转）到临时 PNG，供复制、保存或重编辑使用。
+pub fn write_shm_temp_png(image: &ShmImage, fonts: &mut Fonts) -> Result<PathBuf, String> {
+    let path = clip_pin::temp_png_path("babry-pin-export");
+    export::save_png(
+        &path,
+        image,
+        RectPx::new(0, 0, image.width(), image.height()),
+        &[],
+        fonts,
+    )?;
+    Ok(path)
 }
 
 fn copy_image(path: &Path) -> Result<(), String> {
@@ -419,24 +583,118 @@ impl Pin {
         menu.buffer = Some(buffer);
     }
 
-    fn menu_action(&mut self, index: usize) {
-        self.menu = None;
-        let path = self.path.clone();
-        match index {
-            0 => {
+    fn sync_border(&mut self) {
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let buf = self.border_buffer.wl_buffer();
+        let rects = [
+            (0, 0, w, 1),
+            (0, h - 1, w, 1),
+            (0, 1, 1, (h - 2).max(0)),
+            (w - 1, 1, 1, (h - 2).max(0)),
+        ];
+        for (strip, rect) in self.border_strips.iter_mut().zip(rects) {
+            strip.show(buf, rect);
+        }
+    }
+
+    fn export_effective_path(&mut self) -> Result<(PathBuf, bool), String> {
+        if self.turns == 0 {
+            return Ok((self.path.clone(), false));
+        }
+        let temp = write_shm_temp_png(&self.image, &mut self.fonts)?;
+        Ok((temp, true))
+    }
+
+    fn trigger_copy(&mut self) {
+        match self.export_effective_path() {
+            Ok((path, remove_after)) => {
                 std::thread::spawn(move || {
                     if let Err(error) = copy_image(&path) {
                         notify(&error);
                     }
+                    if remove_after {
+                        let _ = std::fs::remove_file(&path);
+                    }
                 });
             }
-            1 => {
-                std::thread::spawn(move || match save_as(&path) {
-                    Ok(Some(target)) => eprintln!("已另存为: {}", target.display()),
-                    Ok(None) => {}
-                    Err(error) => notify(&error),
+            Err(error) => notify(&error),
+        }
+    }
+
+    fn trigger_quick_save(&mut self) {
+        match self.export_effective_path() {
+            Ok((path, remove_after)) => {
+                std::thread::spawn(move || {
+                    match save_to_default_dir(&path) {
+                        Ok(saved) => notify(&format!("已保存贴图: {}", saved.display())),
+                        Err(error) => notify(&error),
+                    }
+                    if remove_after {
+                        let _ = std::fs::remove_file(&path);
+                    }
                 });
             }
+            Err(error) => notify(&error),
+        }
+    }
+
+    fn trigger_save_as(&mut self) {
+        match self.export_effective_path() {
+            Ok((path, remove_after)) => {
+                std::thread::spawn(move || {
+                    match save_as(&path) {
+                        Ok(Some(target)) => eprintln!("已另存为: {}", target.display()),
+                        Ok(None) => {}
+                        Err(error) => notify(&error),
+                    }
+                    if remove_after {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                });
+            }
+            Err(error) => notify(&error),
+        }
+    }
+
+    fn trigger_edit(&mut self) {
+        let output = self.output_name.clone();
+        if self.turns == 0 {
+            if let Some(temp_path) = self.cleanup_path.take() {
+                if let Err(error) = spawn_edit(&temp_path, Some(output.as_str()), true) {
+                    self.cleanup_path = Some(temp_path);
+                    notify(&error);
+                    return;
+                }
+            } else if let Err(error) = spawn_edit(&self.path, Some(output.as_str()), false) {
+                notify(&error);
+                return;
+            }
+            self.exit = true;
+            return;
+        }
+        match write_shm_temp_png(&self.image, &mut self.fonts) {
+            Ok(rotated_path) => {
+                if let Err(error) = spawn_edit(&rotated_path, Some(output.as_str()), true) {
+                    let _ = std::fs::remove_file(&rotated_path);
+                    notify(&error);
+                    return;
+                }
+                if let Some(old_temp) = self.cleanup_path.take() {
+                    let _ = std::fs::remove_file(old_temp);
+                }
+                self.exit = true;
+            }
+            Err(error) => notify(&error),
+        }
+    }
+
+    fn menu_action(&mut self, index: usize) {
+        self.menu = None;
+        match index {
+            0 => self.trigger_copy(),
+            1 => self.trigger_save_as(),
+            2 => self.trigger_edit(),
             _ => self.exit = true,
         }
     }
@@ -449,7 +707,8 @@ impl Pin {
         if (x, y, width, height) == (self.x, self.y, self.width, self.height) {
             return;
         }
-        if (width, height) != (self.width, self.height) {
+        let resized = (width, height) != (self.width, self.height);
+        if resized {
             self.viewport.set_destination(width as i32, height as i32);
             self.layer.set_size(width, height);
         }
@@ -457,14 +716,92 @@ impl Pin {
         self.y = y;
         self.width = width;
         self.height = height;
+        if resized {
+            self.sync_border();
+        }
         self.layer.set_margin(y, 0, 0, x);
         self.layer.commit();
     }
 
+    fn rotate(&mut self, delta: u8) {
+        let delta = delta % 4;
+        if delta == 0 {
+            return;
+        }
+        self.menu = None;
+        self.last_click = None;
+        self.image.orient(u32::from(delta), false);
+        self.turns = (self.turns + delta) % 4;
+        if delta % 2 == 1 {
+            self.base = (self.base.1, self.base.0);
+        }
+        let format = if self.image.has_alpha() {
+            wl_shm::Format::Argb8888
+        } else {
+            wl_shm::Format::Xrgb8888
+        };
+        let next_buffer = self.pool.create_buffer(
+            0,
+            self.image.width() as i32,
+            self.image.height() as i32,
+            self.image.stride() as i32,
+            format,
+            &self.qh,
+            (),
+        );
+        self.buffer = next_buffer;
+        let surface = self.layer.wl_surface();
+        surface.attach(Some(&self.buffer), 0, 0);
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        let (target_w, target_h) = if delta % 2 == 1 {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        };
+        let fit = (f64::from(self.screen.0) / f64::from(target_w))
+            .min(f64::from(self.screen.1) / f64::from(target_h))
+            .min(1.0);
+        let next_w = ((f64::from(target_w) * fit).round() as u32).max(1);
+        let next_h = ((f64::from(target_h) * fit).round() as u32).max(1);
+        let cx = self.x + self.width as i32 / 2;
+        let cy = self.y + self.height as i32 / 2;
+        let next_x = (cx - next_w as i32 / 2).clamp(0, self.screen.0.saturating_sub(next_w) as i32);
+        let next_y = (cy - next_h as i32 / 2).clamp(0, self.screen.1.saturating_sub(next_h) as i32);
+        self.x = next_x;
+        self.y = next_y;
+        self.width = next_w;
+        self.height = next_h;
+        self.viewport.set_destination(next_w as i32, next_h as i32);
+        self.layer.set_size(next_w, next_h);
+        self.layer.set_margin(next_y, 0, 0, next_x);
+        self.sync_border();
+        self.layer.commit();
+    }
+
+    fn reset_zoom(&mut self) {
+        let cx = self.x + self.width as i32 / 2;
+        let cy = self.y + self.height as i32 / 2;
+        self.apply_geometry(
+            cx - self.base.0 as i32 / 2,
+            cy - self.base.1 as i32 / 2,
+            self.base.0,
+            self.base.1,
+        );
+    }
+
     fn motion(&mut self, position: (f64, f64)) {
-        let Some(drag) = self.drag else {
+        let Some(drag) = self.drag.as_mut() else {
             return;
         };
+        if !drag.moved
+            && (position.0 - drag.grab.0)
+                .abs()
+                .max((position.1 - drag.grab.1).abs())
+                >= 3.0
+        {
+            drag.moved = true;
+        }
+        let drag = *drag;
         let (px, py, pw, ph) = drag.geometry;
         let origin = match self.coordinates {
             PointerCoordinates::Grab => (px, py),
@@ -619,6 +956,45 @@ impl SeatHandler for Pin {
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinShortcut {
+    Close,
+    Copy,
+    QuickSave,
+    SaveAs,
+    Edit,
+    RotateCw,
+    RotateCcw,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+}
+
+/// 贴图快捷键映射（Wayland 与 X11 共用）。
+pub fn shortcut_for(keysym: Keysym, ctrl: bool, shift: bool) -> Option<PinShortcut> {
+    match keysym {
+        Keysym::Escape | Keysym::q | Keysym::Q => Some(PinShortcut::Close),
+        Keysym::c | Keysym::C => Some(PinShortcut::Copy),
+        Keysym::s | Keysym::S => {
+            if shift {
+                Some(PinShortcut::SaveAs)
+            } else {
+                let _ = ctrl;
+                Some(PinShortcut::QuickSave)
+            }
+        }
+        Keysym::e | Keysym::E | Keysym::Return | Keysym::KP_Enter => Some(PinShortcut::Edit),
+        Keysym::a | Keysym::A | Keysym::Left => Some(PinShortcut::RotateCcw),
+        Keysym::d | Keysym::D | Keysym::r | Keysym::R | Keysym::Right => {
+            Some(PinShortcut::RotateCw)
+        }
+        Keysym::plus | Keysym::equal | Keysym::KP_Add => Some(PinShortcut::ZoomIn),
+        Keysym::minus | Keysym::KP_Subtract => Some(PinShortcut::ZoomOut),
+        Keysym::_0 | Keysym::KP_0 => Some(PinShortcut::ResetZoom),
+        _ => None,
+    }
+}
+
 impl KeyboardHandler for Pin {
     fn enter(
         &mut self,
@@ -648,9 +1024,21 @@ impl KeyboardHandler for Pin {
         _: u32,
         event: KeyEvent,
     ) {
-        // Esc 先收起菜单，没有菜单时关闭贴图。
-        if event.keysym == Keysym::Escape && self.menu.take().is_none() {
-            self.exit = true;
+        if event.keysym == Keysym::Escape && self.menu.take().is_some() {
+            return;
+        }
+        match shortcut_for(event.keysym, self.ctrl, self.shift) {
+            Some(PinShortcut::Close) => self.exit = true,
+            Some(PinShortcut::Copy) => self.trigger_copy(),
+            Some(PinShortcut::QuickSave) => self.trigger_quick_save(),
+            Some(PinShortcut::SaveAs) => self.trigger_save_as(),
+            Some(PinShortcut::Edit) => self.trigger_edit(),
+            Some(PinShortcut::RotateCw) => self.rotate(1),
+            Some(PinShortcut::RotateCcw) => self.rotate(3),
+            Some(PinShortcut::ZoomIn) => self.zoom_by(1.1),
+            Some(PinShortcut::ZoomOut) => self.zoom_by(1.0 / 1.1),
+            Some(PinShortcut::ResetZoom) => self.reset_zoom(),
+            None => {}
         }
     }
     fn repeat_key(
@@ -677,10 +1065,12 @@ impl KeyboardHandler for Pin {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: Modifiers,
+        modifiers: Modifiers,
         _: RawModifiers,
         _: u32,
     ) {
+        self.ctrl = modifiers.ctrl;
+        self.shift = modifiers.shift;
     }
 }
 
@@ -757,17 +1147,37 @@ impl PointerHandler for Pin {
                         grab: event.position,
                         geometry: (self.x, self.y, self.width, self.height),
                         edges: edges_at(event.position, self.width, self.height),
+                        moved: false,
                     });
                 }
                 PointerEventKind::Release { button: LEFT, .. } => {
                     if let Some(position) = last_motion.take() {
                         self.motion(position);
                     }
-                    self.drag = None;
+                    if let Some(drag) = self.drag.take()
+                        && !drag.moved
+                        && drag.edges == (false, false, false, false)
+                    {
+                        let now = Instant::now();
+                        if let Some((prev_time, prev_pos)) = self.last_click
+                            && now.duration_since(prev_time)
+                                <= Duration::from_millis(DOUBLE_CLICK_MS)
+                            && (event.position.0 - prev_pos.0).hypot(event.position.1 - prev_pos.1)
+                                <= 6.0
+                        {
+                            self.last_click = None;
+                            self.exit = true;
+                        } else {
+                            self.last_click = Some((now, event.position));
+                        }
+                    } else {
+                        self.last_click = None;
+                    }
                 }
-                // 右键打开菜单；关闭贴图改为菜单项，避免误触。
+                // 右键打开菜单；关闭贴图改为菜单项或双击/Esc，避免误触。
                 PointerEventKind::Press { button: RIGHT, .. } => {
                     self.drag = None;
+                    self.last_click = None;
                     self.open_menu(event.position, qh);
                 }
                 PointerEventKind::Motion { .. } => last_motion = Some(event.position),
@@ -817,10 +1227,11 @@ impl LayerShellHandler for Pin {
             return;
         }
         if !self.configured {
-            // 贴图内容只提交一次；后续拉伸由视口完成。
+            // 贴图内容只提交一次（旋转时替换缓冲）；后续拉伸由视口完成。
             let surface = self.layer.wl_surface();
             surface.attach(Some(&self.buffer), 0, 0);
             surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            self.sync_border();
             self.layer.commit();
             self.configured = true;
         }
@@ -834,6 +1245,7 @@ impl ShmHandler for Pin {
 }
 
 delegate_compositor!(Pin);
+delegate_subcompositor!(Pin);
 delegate_output!(Pin);
 delegate_shm!(Pin);
 delegate_noop!(Pin: ignore wp_viewporter::WpViewporter);
@@ -869,5 +1281,45 @@ mod tests {
         );
         // 30 像素宽的贴图：边缘区域缩到 10 像素，中心仍可移动。
         assert_eq!(edges_at((15.0, 15.0), 30, 30), (false, false, false, false));
+    }
+
+    #[test]
+    fn pin_shortcuts_map_cleanly() {
+        assert_eq!(
+            shortcut_for(Keysym::Escape, false, false),
+            Some(PinShortcut::Close)
+        );
+        assert_eq!(
+            shortcut_for(Keysym::q, false, false),
+            Some(PinShortcut::Close)
+        );
+        assert_eq!(
+            shortcut_for(Keysym::c, true, false),
+            Some(PinShortcut::Copy)
+        );
+        assert_eq!(
+            shortcut_for(Keysym::s, false, false),
+            Some(PinShortcut::QuickSave)
+        );
+        assert_eq!(
+            shortcut_for(Keysym::S, false, true),
+            Some(PinShortcut::SaveAs)
+        );
+        assert_eq!(
+            shortcut_for(Keysym::e, false, false),
+            Some(PinShortcut::Edit)
+        );
+        assert_eq!(
+            shortcut_for(Keysym::d, false, false),
+            Some(PinShortcut::RotateCw)
+        );
+        assert_eq!(
+            shortcut_for(Keysym::a, false, false),
+            Some(PinShortcut::RotateCcw)
+        );
+        assert_eq!(
+            shortcut_for(Keysym::_0, false, false),
+            Some(PinShortcut::ResetZoom)
+        );
     }
 }

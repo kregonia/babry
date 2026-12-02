@@ -61,7 +61,7 @@ impl Mark {
                 Vec::new()
             },
             color,
-            width: width.clamp(1, 256),
+            width: width.clamp(1, 4096),
             number: 1,
             font_size: 24.0,
             text: String::new(),
@@ -87,7 +87,7 @@ impl Mark {
 
     fn stroke_width(&self) -> f32 {
         if self.kind == HIGHLIGHTER {
-            self.width.saturating_mul(3).clamp(6, 192) as f32
+            self.width.saturating_mul(3).clamp(6, 4096) as f32
         } else {
             self.width.max(1) as f32
         }
@@ -399,7 +399,7 @@ pub fn is_brush(kind: u8) -> bool {
 }
 
 fn number_radius(mark: &Mark) -> f32 {
-    let size = mark.font_size.max(12.0);
+    let size = mark.font_size.max(1.0);
     let digits = mark.number.to_string().len() as f32;
     (size * 0.7).max(size * (digits * 0.32 + 0.25))
 }
@@ -662,7 +662,7 @@ fn draw_number(target: &mut PixmapMut<'_>, mark: &Mark, transform: Transform, fo
         [255, 255, 255, 255]
     };
     let text = mark.number.to_string();
-    let size = mark.font_size.max(12.0);
+    let size = mark.font_size.max(1.0);
     // 先测量真实墨迹边界，再按圆心居中，避免字体升部造成偏移。
     let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     fonts.text(&text, 0.0, 0.0, size, f32::INFINITY, |path| {

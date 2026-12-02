@@ -61,7 +61,17 @@ pub fn encode_png<W: Write>(
                 None,
             );
         }
-        // 截图不透明，叠加后仍为 alpha=255，预乘值即直通值。
+        // 有 alpha 通道的 PNG（例如透明贴图）写回文件时还原为直通 RGBA。
+        if source.has_alpha() {
+            for pixel in base.data_mut().chunks_exact_mut(4) {
+                let a = u16::from(pixel[3]);
+                if a > 0 && a < 255 {
+                    pixel[0] = ((u16::from(pixel[0]) * 255 + a / 2) / a).min(255) as u8;
+                    pixel[1] = ((u16::from(pixel[1]) * 255 + a / 2) / a).min(255) as u8;
+                    pixel[2] = ((u16::from(pixel[2]) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
         writer
             .write_all(base.data())
             .map_err(|error| format!("写入 PNG 像素失败: {error}"))?;

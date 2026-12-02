@@ -71,6 +71,7 @@ const RIGHT: u32 = 0x111;
 pub struct Session {
     pub source: Arc<ShmImage>,
     pub direct_edit: bool,
+    pub canvas: bool,
     pub save_dir: PathBuf,
     pub output: Option<String>,
     pub logical: (u32, u32),
@@ -81,6 +82,8 @@ pub struct Session {
     pub output_info: Option<compositor::OutputInfo>,
     /// 可选外部 OCR 配置；未配置时工具栏隐藏 OCR 按钮。
     pub ocr_config: config::OcrConfig,
+    /// 各标注工具像素范围与默认值配置。
+    pub tools_config: config::ToolsConfig,
 }
 
 /// 长图画布的整帧缓冲区：两块屏幕大小的 wl_shm 轮换，每次重绘整帧。
@@ -219,19 +222,47 @@ impl NativeEditor {
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.set_size(0, 0);
         layer.commit();
-        let physical = (session.source.width(), session.source.height());
-        let core = Core::new(CoreInit {
+        let scale = session
+            .output_info
+            .as_ref()
+            .map_or(1.0, |info| info.scale.max(1.0));
+        let physical = if session.canvas {
+            (
+                (f64::from(session.logical.0) * f64::from(scale))
+                    .round()
+                    .max(1.0) as u32,
+                (f64::from(session.logical.1) * f64::from(scale))
+                    .round()
+                    .max(1.0) as u32,
+            )
+        } else {
+            (session.source.width(), session.source.height())
+        };
+        let mut core = Core::new(CoreInit {
             source: session.source,
             physical,
             logical: session.logical,
             selection: session.selection,
             direct_edit: session.direct_edit,
-            canvas: false,
+            canvas: session.canvas,
             save_dir: session.save_dir,
             output: session.output,
             candidates: session.candidates,
             ocr_config: session.ocr_config,
+            tools_config: session.tools_config,
         });
+        let soft = if session.canvas {
+            core.ui.grid = if scale > 1.0 { 1.0 / scale } else { 1.0 };
+            let pool = SlotPool::new(physical.0 as usize * physical.1 as usize * 8, &shm)
+                .map_err(|e| format!("无法创建画布共享内存: {e}"))?;
+            Some(SoftSurface {
+                pool,
+                buffers: Vec::new(),
+                cache: SoftCache::default(),
+            })
+        } else {
+            None
+        };
         let mut editor = Self {
             registry_state,
             seat_state,
@@ -239,9 +270,13 @@ impl NativeEditor {
             shm,
             layer,
             viewport,
-            parts: Some((compositor, subcompositor, viewporter)),
+            parts: if soft.is_some() {
+                None
+            } else {
+                Some((compositor, subcompositor, viewporter))
+            },
             scene: None,
-            soft: None,
+            soft,
             compositor: None,
             viewporter: None,
             shell,

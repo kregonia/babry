@@ -108,7 +108,15 @@ impl ShmImage {
     /// 逐行解码 PNG 到共享内存，避免完整 RGBA 中间副本。
     pub fn read_png(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|error| format!("无法读取 PNG: {error}"))?;
-        let mut decoder = png::Decoder::new(BufReader::new(file));
+        Self::read_png_reader(BufReader::new(file))
+    }
+
+    pub fn read_png_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::read_png_reader(std::io::Cursor::new(bytes))
+    }
+
+    fn read_png_reader<R: std::io::BufRead + std::io::Seek>(input: R) -> Result<Self, String> {
+        let mut decoder = png::Decoder::new(input);
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = decoder
             .read_info()

@@ -39,9 +39,11 @@ pub struct Session {
     pub output: OutputInfo,
     pub selection: RectPx,
     pub direct_edit: bool,
+    pub canvas: bool,
     pub save_dir: PathBuf,
     pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
     pub ocr_config: config::OcrConfig,
+    pub tools_config: config::ToolsConfig,
 }
 
 /// 光标字体中的字形编号（X11 cursorfont.h）。
@@ -326,18 +328,23 @@ pub fn run(session: Session) -> Result<(), String> {
     let cursor_font = conn.generate_id().map_err(|e| e.to_string())?;
     conn.open_font(cursor_font, b"cursor")
         .map_err(|e| e.to_string())?;
-    let physical = (session.source.width(), session.source.height());
+    let physical = if session.canvas {
+        (output.width, output.height)
+    } else {
+        (session.source.width(), session.source.height())
+    };
     let core = Core::new(CoreInit {
         source: session.source,
         physical,
         logical: (output.width, output.height),
         selection: session.selection,
         direct_edit: session.direct_edit,
-        canvas: false,
+        canvas: session.canvas,
         save_dir: session.save_dir,
         output: Some(output.name.clone()),
         candidates: session.candidates,
         ocr_config: session.ocr_config,
+        tools_config: session.tools_config,
     });
     let keymap = Keymap::load(&conn)?;
     let mut editor = Editor {

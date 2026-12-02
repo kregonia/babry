@@ -43,7 +43,8 @@ fn pin_context_menu_copies_and_closes() {
         pause(700);
         Editor(child)
     };
-    let (menu_w, _) = native_ui::context_menu_size(3);
+    let menu_items = babry::native_pin::MENU_ITEMS.len();
+    let (menu_w, _) = native_ui::context_menu_size(menu_items);
     let item = |at: (f64, f64), index: usize| {
         let b = native_ui::context_item_box(index);
         (
@@ -99,7 +100,7 @@ fn pin_context_menu_copies_and_closes() {
     input.button(0x111, true);
     input.button(0x111, false);
     pause(400);
-    let close = item(at, 2);
+    let close = item(at, menu_items - 1);
     input.move_to(at.0 + 20., at.1 + 10.);
     pause(60);
     input.click(close.0, close.1);

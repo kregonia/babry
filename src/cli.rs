@@ -6,6 +6,9 @@ pub enum Command {
     Screen,
     Pin(PathBuf),
     PinSurface(PathBuf),
+    PinClipboard,
+    Edit(PathBuf),
+    EditTemp(PathBuf),
     DebugSelection {
         source: PathBuf,
         directory: PathBuf,
@@ -40,6 +43,16 @@ impl Command {
             _ => false,
         }
     }
+
+    fn allows_save_dir(&self) -> bool {
+        match self {
+            Self::Region | Self::Screen | Self::Edit(_) | Self::EditTemp(_) => true,
+            Self::OnOutput { command, .. }
+            | Self::WithSaveDir { command, .. }
+            | Self::Standalone(command) => command.allows_save_dir(),
+            _ => false,
+        }
+    }
 }
 
 pub fn parse<I>(args: I) -> Result<Command, String>
@@ -60,8 +73,8 @@ where
             return Err("--save-dir 需要唯一且有效的目录路径".into());
         }
         let command = parse(values)?;
-        if !command.is_capture() {
-            return Err("--save-dir 仅用于截图".into());
+        if !command.allows_save_dir() {
+            return Err("--save-dir 仅用于截图或编辑图片".into());
         }
         return Ok(Command::WithSaveDir {
             command: Box::new(command),
@@ -91,9 +104,15 @@ where
         let command = parse(values)?;
         if !matches!(
             command,
-            Command::Region | Command::Screen | Command::Pin(_) | Command::PinSurface(_)
+            Command::Region
+                | Command::Screen
+                | Command::Pin(_)
+                | Command::PinSurface(_)
+                | Command::PinClipboard
+                | Command::Edit(_)
+                | Command::EditTemp(_)
         ) {
-            return Err("--output 仅用于截图或贴图".into());
+            return Err("--output 仅用于截图、编辑或贴图".into());
         }
         return Ok(Command::OnOutput {
             command: Box::new(command),
@@ -120,6 +139,19 @@ where
                 .next()
                 .ok_or_else(|| "--pin-surface 需要图片路径".to_string())?;
             ensure_no_extra(args, Command::PinSurface(PathBuf::from(path)))
+        }
+        "--pin-clipboard" => ensure_no_extra(args, Command::PinClipboard),
+        "--edit" => {
+            let path = args
+                .next()
+                .ok_or_else(|| "--edit 需要图片路径".to_string())?;
+            ensure_no_extra(args, Command::Edit(PathBuf::from(path)))
+        }
+        "--edit-temp" => {
+            let path = args
+                .next()
+                .ok_or_else(|| "--edit-temp 需要图片路径".to_string())?;
+            ensure_no_extra(args, Command::EditTemp(PathBuf::from(path)))
         }
         "--debug-selection" => {
             let source = args
@@ -169,7 +201,7 @@ where
 }
 
 pub fn usage() -> &'static str {
-    "用法:\n  babry                    CV 智能区域截图\n  babry --region           CV 智能区域截图\n  babry --smart            CV 智能区域截图\n  babry --screen           全屏截图后进入编辑\n  babry --pin PATH         将 PNG 作为屏幕贴图显示\n  babry --debug-selection IMAGE DIR\n                           输出 CV 候选图和评分 JSON\n  babry --output NAME      在指定显示器截图（可与 --screen 或 --pin 组合）\n  babry --list-outputs     列出显示器及逻辑尺寸、位置、缩放\n  babry --daemon           常驻后台，现有截图命令自动通过 IPC 唤起\n  babry --daemon-status    查询当前会话的后台状态\n  babry --stop-daemon      退出当前会话的后台\n  babry --standalone       跳过后台，单次截图后退出（可与 --screen/--output 组合）\n  babry --save-dir PATH    覆盖当前截图的保存目录\n  babry --help             显示帮助"
+    "用法:\n  babry                    CV 智能区域截图\n  babry --region           CV 智能区域截图\n  babry --smart            CV 智能区域截图\n  babry --screen           全屏截图后进入编辑\n  babry --pin PATH         将图片作为屏幕贴图显示\n  babry --pin-clipboard    将剪贴板中的图片或文本作为屏幕贴图显示\n  babry --edit PATH        在编辑器中打开并标注已有图片\n  babry --debug-selection IMAGE DIR\n                           输出 CV 候选图和评分 JSON\n  babry --output NAME      在指定显示器截图、编辑或贴图\n  babry --list-outputs     列出显示器及逻辑尺寸、位置、缩放\n  babry --daemon           常驻后台，现有截图命令自动通过 IPC 唤起\n  babry --daemon-status    查询当前会话的后台状态\n  babry --stop-daemon      退出当前会话的后台\n  babry --standalone       跳过后台，单次截图后退出（可与 --screen/--output 组合）\n  babry --save-dir PATH    覆盖当前截图或编辑的保存目录\n  babry --help             显示帮助"
 }
 
 #[cfg(test)]
@@ -310,5 +342,44 @@ mod tests {
             parse_args(&["babry", "--pin-surface", "image.png"]),
             Ok(Command::PinSurface(PathBuf::from("image.png")))
         );
+    }
+
+    #[test]
+    fn parses_pin_clipboard_and_edit_commands() {
+        assert_eq!(
+            parse_args(&["babry", "--pin-clipboard"]),
+            Ok(Command::PinClipboard)
+        );
+        assert_eq!(
+            parse_args(&["babry", "--output", "DP-1", "--pin-clipboard"]),
+            Ok(Command::OnOutput {
+                command: Box::new(Command::PinClipboard),
+                name: "DP-1".into(),
+            })
+        );
+        assert_eq!(
+            parse_args(&["babry", "--edit", "shot.png"]),
+            Ok(Command::Edit(PathBuf::from("shot.png")))
+        );
+        assert_eq!(
+            parse_args(&[
+                "babry",
+                "--save-dir",
+                "/tmp/out",
+                "--output",
+                "HDMI-A-1",
+                "--edit",
+                "shot.png"
+            ]),
+            Ok(Command::WithSaveDir {
+                directory: "/tmp/out".into(),
+                command: Box::new(Command::OnOutput {
+                    command: Box::new(Command::Edit(PathBuf::from("shot.png"))),
+                    name: "HDMI-A-1".into(),
+                }),
+            })
+        );
+        assert!(parse_args(&["babry", "--edit"]).is_err());
+        assert!(parse_args(&["babry", "--pin-clipboard", "extra"]).is_err());
     }
 }

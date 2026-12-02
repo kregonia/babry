@@ -79,6 +79,9 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
         cli::Command::StopDaemon => stop_daemon(),
         cli::Command::Pin(path) => native_pin(&path, None),
         cli::Command::PinSurface(path) => native_pin(&path, None),
+        cli::Command::PinClipboard => pin_clipboard(None),
+        cli::Command::Edit(path) => edit_image_session(&path, None, None, false),
+        cli::Command::EditTemp(path) => edit_image_session(&path, None, None, true),
         cli::Command::Region => capture_or_forward(false, None, None),
         cli::Command::Screen => capture_or_forward(true, None, None),
         cli::Command::OnOutput { command, name } => match *command {
@@ -86,6 +89,9 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
             cli::Command::Screen => capture_or_forward(true, Some(name), None),
             cli::Command::Pin(path) => native_pin(&path, Some(name)),
             cli::Command::PinSurface(path) => native_pin(&path, Some(name)),
+            cli::Command::PinClipboard => pin_clipboard(Some(name)),
+            cli::Command::Edit(path) => edit_image_session(&path, Some(name), None, false),
+            cli::Command::EditTemp(path) => edit_image_session(&path, Some(name), None, true),
             _ => Err("--output 组合无效".into()),
         },
         cli::Command::Standalone(command) => dispatch_standalone(*command, None),
@@ -103,12 +109,16 @@ fn dispatch_wrapped(command: cli::Command, save_dir: Option<PathBuf>) -> Result<
         cli::Command::Standalone(command) => dispatch_standalone(*command, save_dir),
         cli::Command::Region => capture_or_forward(false, None, save_dir),
         cli::Command::Screen => capture_or_forward(true, None, save_dir),
+        cli::Command::Edit(path) => edit_image_session(&path, None, save_dir, false),
+        cli::Command::EditTemp(path) => edit_image_session(&path, None, save_dir, true),
         cli::Command::OnOutput { command, name } => match *command {
             cli::Command::Region => capture_or_forward(false, Some(name), save_dir),
             cli::Command::Screen => capture_or_forward(true, Some(name), save_dir),
+            cli::Command::Edit(path) => edit_image_session(&path, Some(name), save_dir, false),
+            cli::Command::EditTemp(path) => edit_image_session(&path, Some(name), save_dir, true),
             _ => Err("--save-dir 组合无效".into()),
         },
-        _ => Err("--save-dir 仅用于截图".into()),
+        _ => Err("--save-dir 仅用于截图或编辑图片".into()),
     }
 }
 
@@ -175,6 +185,7 @@ fn capture_session(
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
     let niri_config = config::resolve_niri_config()?;
     let ocr_config = config::resolve_ocr_config()?;
+    let tools_config = config::resolve_tools_config()?;
     let full = babry::core::RectPx::new(0, 0, source.width(), source.height());
     let source = Arc::new(source);
     let (candidates, selection) = if direct_edit {
@@ -210,27 +221,89 @@ fn capture_session(
         let selection = seeds.first().map(|seed| seed.preferred).unwrap_or(full);
         (Some(receiver), selection)
     };
-    if x11 {
+    launch_editor(EditorLaunch {
+        source,
+        selected,
+        selection,
+        direct_edit,
+        canvas: false,
+        save_dir: directory,
+        candidates,
+        ocr_config,
+        tools_config,
+        x11,
+    })
+}
+
+struct EditorLaunch {
+    source: Arc<babry::shm_image::ShmImage>,
+    selected: compositor::OutputInfo,
+    selection: babry::core::RectPx,
+    direct_edit: bool,
+    canvas: bool,
+    save_dir: PathBuf,
+    candidates: Option<std::sync::mpsc::Receiver<Vec<smart_select::Candidate>>>,
+    ocr_config: config::OcrConfig,
+    tools_config: config::ToolsConfig,
+    x11: bool,
+}
+
+fn launch_editor(launch: EditorLaunch) -> Result<(), String> {
+    if launch.x11 {
         return x11_editor::run(x11_editor::Session {
-            source,
-            output: selected,
-            selection,
-            direct_edit,
-            save_dir: directory,
-            candidates,
-            ocr_config,
+            source: launch.source,
+            output: launch.selected,
+            selection: launch.selection,
+            direct_edit: launch.direct_edit,
+            canvas: launch.canvas,
+            save_dir: launch.save_dir,
+            candidates: launch.candidates,
+            ocr_config: launch.ocr_config,
+            tools_config: launch.tools_config,
         });
     }
     editor::NativeEditor::run(editor::Session {
+        source: launch.source,
+        direct_edit: launch.direct_edit,
+        canvas: launch.canvas,
+        save_dir: launch.save_dir,
+        output: Some(launch.selected.name.clone()),
+        logical: (launch.selected.width, launch.selected.height),
+        selection: launch.selection,
+        candidates: launch.candidates,
+        output_info: Some(launch.selected),
+        ocr_config: launch.ocr_config,
+        tools_config: launch.tools_config,
+    })
+}
+
+fn edit_image_session(
+    path: &Path,
+    output: Option<String>,
+    save_dir: Option<PathBuf>,
+    delete_source: bool,
+) -> Result<(), String> {
+    let source = Arc::new(babry::clip_pin::load_image(path)?);
+    if delete_source {
+        let _ = std::fs::remove_file(path);
+    }
+    let outputs = compositor::outputs()?;
+    let selected = compositor::select_output(&outputs, output.as_deref())?;
+    let directory = config::resolve_save_dir(save_dir.as_deref())?;
+    let ocr_config = config::resolve_ocr_config()?;
+    let tools_config = config::resolve_tools_config()?;
+    let selection = babry::core::RectPx::new(0, 0, source.width(), source.height());
+    launch_editor(EditorLaunch {
         source,
-        direct_edit,
-        save_dir: directory,
-        output: Some(selected.name.clone()),
-        logical: (selected.width, selected.height),
+        selected,
         selection,
-        candidates,
-        output_info: Some(selected),
+        direct_edit: true,
+        canvas: true,
+        save_dir: directory,
+        candidates: None,
         ocr_config,
+        tools_config,
+        x11: babry::clipboard::x11_session(),
     })
 }
 
@@ -350,10 +423,26 @@ fn list_outputs() -> Result<(), String> {
 }
 
 fn native_pin(path: &Path, output: Option<String>) -> Result<(), String> {
+    native_pin_with_cleanup(path, output, false)
+}
+
+fn native_pin_with_cleanup(
+    path: &Path,
+    output: Option<String>,
+    cleanup_on_exit: bool,
+) -> Result<(), String> {
     if babry::clipboard::x11_session() {
-        return x11_pin::run(path, output);
+        return x11_pin::run_with_cleanup(path, output, cleanup_on_exit);
     }
-    native_pin::run_surface(path, output)
+    native_pin::run_surface_with_cleanup(path, output, cleanup_on_exit)
+}
+
+fn pin_clipboard(output: Option<String>) -> Result<(), String> {
+    let outputs = compositor::outputs()?;
+    let selected = compositor::select_output(&outputs, output.as_deref())?;
+    let prepared =
+        babry::clip_pin::prepare_clipboard_pin((selected.width, selected.height), selected.scale)?;
+    native_pin_with_cleanup(&prepared.path, Some(selected.name), prepared.delete_on_exit)
 }
 
 /// X11：截取所选显示器在根窗口中的范围。

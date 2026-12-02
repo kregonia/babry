@@ -170,7 +170,9 @@ yay -S wl-clipboard libnotify
 babry                  # CV 智能区域截图：悬停吸附，单击确认
 babry --smart          # 同上，显式使用智能选区
 babry --screen         # 截取全屏并直接进入编辑
-babry --pin image.png  # 将已有 PNG 作为屏幕贴图
+babry --pin image.png  # 将已有图片作为屏幕贴图
+babry --pin-clipboard  # 将剪贴板中的图片或文本直接贴图到桌面（不依赖 Qt）
+babry --edit image.png # 在编辑器中打开并重新标注已有图片
 babry --output DP-1 --screen # 指定显示器截图
 babry --list-outputs   # 列出当前会话的显示器信息
 babry --help           # 查看完整帮助
@@ -199,6 +201,12 @@ include_border = true   # true 默认含完整边框；false 默认纯窗口内�
 # format = "auto"       # "auto"（默认，优先尝试 JSON） / "json" / "text"
 # timeout_ms = 15000
 # after_copy = "keep"   # "keep"（复制后留在编辑器并高亮 blocks） / "close"
+
+# 各工具独立像素范围与默认值（支持 rectangle/square/circle/line/arrow/shape/pen/text/number/mosaic/blur/eraser/highlighter）：
+# [tools.eraser]
+# min = 4
+# max = 160
+# default = 24
 ```
 
 单次指定或通过环境变量覆盖：
@@ -278,7 +286,7 @@ niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只�
 - **调整大小**：四个角点和四条边始终可以拖动调整选区，任何工具状态均有效；悬停显示横向、纵向或对角缩放光标。
 - **移动工具栏**：按住最左侧点阵并拖动，只改变工具栏位置，不改变选区或当前工具。
 - **形状**：矩形右侧下拉可切换矩形、圆形和方形；圆形/方形保持像素宽高一致。
-- **粗细**：画笔等工具下方的滑块和数字输入框共用 1～64px 粗细值。选用画笔、荧光笔、马赛克/模糊或橡皮擦时，选区内的指针变成黑白双层圆环，直径与实际落笔宽度一致。
+- **粗细**：各标注工具独立记忆当前像素值；默认图形/画笔/马赛克/橡皮擦为 1～64px（默认 4px）、文字/数字为 12～72px（默认 24px），可在配置文件 `[tools.*]` 中为每个工具自定义 `min`、`max` 与 `default`（支持 1～1024px，高斯模糊还可用 `strength_min` / `strength_max` / `strength_default` 调整模糊度范围）。选用画笔、荧光笔、马赛克/模糊或橡皮擦时，选区内的指针变成黑白双层圆环，直径与实际落笔宽度一致。
 - **数字标注**：点击选区添加圈 1、圈 2……；撤销和重做同步恢复编号。
 - **橡皮擦**：沿笔迹还原原截图像素，擦除也支持撤销/重做。
 - **隐私效果**：马赛克右侧下拉可切换高斯模糊。
@@ -300,13 +308,16 @@ niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只�
 
 ### 贴图阶段
 
-通过工具栏的贴图按钮，Babry 会把当前选区导出后在独立进程中以 Wayland layer-shell Top layer 显示，编辑器随即退出并释放整张截图。贴图图像逐行解码进共享内存，缩放只改变 `wp_viewport` 目标尺寸，不在 CPU 上重采样：
+通过工具栏的贴图按钮、`babry --pin <图片>` 或 `babry --pin-clipboard`（读取剪贴板中的图片、`file://` 图片文件或纯文本/HTML，无需 Qt），Babry 会以置顶无装饰窗口显示贴图，并沿边缘绘有 **1px 中性灰细边框**（Wayland 使用独立 1px `wl_subsurface` 边框，任意缩放下保持 1px 清晰且不修改原图）。贴图支持以下操作：
 
 - 左键拖动：移动贴图
 - 拖动四边或四角：调整贴图尺寸（最小 64px）
-- 滚轮：以中心为锚点缩放贴图
-- 右键：打开菜单——复制图片、另存为…（使用 `zenity` 或 `kdialog` 保存对话框）、关闭贴图。关闭只移除悬浮窗口，不删除磁盘上的图片；指针移出菜单即收起。
-- `Esc`：收起菜单；没有菜单时关闭获得焦点的贴图
+- 滚轮或 `+` / `-` / `0`：以中心为锚点缩放或还原 1:1 尺寸
+- `a` / `d`（或 `←` / `→` / `r`）：逆/顺时针旋转 90°（复制、保存、重编辑均保留旋转角度）
+- `c` / `Ctrl+C`：复制当前图片到剪贴板
+- `s` / `Ctrl+S`：快速保存到配置目录；`Shift+S` 或右键菜单「另存为…」弹出保存对话框（`zenity` 或 `kdialog`）
+- `e` / `Enter` 或右键菜单「编辑」：启动 `babry --edit` 重新进入完整编辑器标注，并支持再度保存、复制或贴图
+- 左键双击、`q` 或 `Esc`：关闭贴图（右键先打开菜单；`Esc` 优先收起菜单，关闭贴图不删除原图片，剪贴板生成的临时贴图自动清理）
 
 ## 合成器与多显示器
 
@@ -339,15 +350,24 @@ babry --output DP-1 --pin image.png
 - Plasma 6.8 之前的 ScreenShot2 需要桌面文件声明 `X-KDE-DBUS-Restricted-Interfaces`，Babry 暂不支持这些版本。
 - KWin 在锁屏/熄屏期间返回黑帧，属安全行为，与 XDG Portal 一致。
 
-## niri 配置
+## 合成器快捷键配置
 
-编辑器和贴图都是 layer-shell 表面，不需要窗口规则。推荐快捷键：
+编辑器和贴图都是 layer-shell 表面，不需要窗口规则。在 niri 中推荐配置：
 
 ```kdl
 binds {
     Mod+Shift+S { spawn "babry"; }
     Mod+Shift+F { spawn "babry" "--screen"; }
+    Mod+Shift+V { spawn "babry" "--pin-clipboard"; }
 }
+```
+
+在 Hyprland 中可配置：
+
+```ini
+bind = SUPER SHIFT, S, exec, babry
+bind = SUPER SHIFT, F, exec, babry --screen
+bind = SUPER SHIFT, V, exec, babry --pin-clipboard
 ```
 
 ## 字体配置
@@ -389,6 +409,7 @@ layer-shell 主表面直接显示截图  导出时按 64 行条带合成标注
 ```text
 src/
 ├── cli.rs              # 命令解析与帮助文本
+├── clip_pin.rs         # 剪贴板读取（Wayland/X11）、无 Qt 文本卡片渲染与多格式图片加载
 ├── compositor.rs       # 合成器检测、输出元数据与窗口锚点
 ├── config.rs           # 保存目录配置、路径展开与导出文件名
 ├── daemon.rs           # 会话 Unix socket、实例锁和后台子进程

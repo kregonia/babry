@@ -374,3 +374,140 @@ fn serve_clipboard_bytes(data: Vec<u8>, mime_names: &[&str]) -> Result<(), Strin
         }
     }
 }
+
+/// 读取当前 X11 `CLIPBOARD` 提供的 MIME 目标列表。
+pub fn read_clipboard_targets() -> Result<Vec<String>, String> {
+    let Some((conn, _type_atom, raw)) = request_clipboard("TARGETS")? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for chunk in raw.chunks_exact(4) {
+        let atom = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        if atom == x11rb::NONE {
+            continue;
+        }
+        if let Ok(cookie) = conn.get_atom_name(atom)
+            && let Ok(reply) = cookie.reply()
+        {
+            out.push(String::from_utf8_lossy(&reply.name).into_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// 读取当前 X11 `CLIPBOARD` 指定 MIME 类型的原始字节（支持普通属性与 INCR 分块）。
+pub fn read_clipboard_bytes(mime: &str) -> Result<Option<Vec<u8>>, String> {
+    Ok(request_clipboard(mime)?.map(|(_, _, bytes)| bytes))
+}
+
+fn request_clipboard(target_name: &str) -> Result<Option<(RustConnection, u32, Vec<u8>)>, String> {
+    use std::time::{Duration, Instant};
+    use x11rb::protocol::{
+        Event,
+        xproto::{AtomEnum, EventMask, Property, WindowClass},
+    };
+    let (conn, screen) = connect()?;
+    let root = conn.setup().roots[screen].root;
+    let atom = |name: &str| -> Result<u32, String> {
+        Ok(conn
+            .intern_atom(false, name.as_bytes())
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?
+            .atom)
+    };
+    let (clipboard, target, prop, incr) = (
+        atom("CLIPBOARD")?,
+        atom(target_name)?,
+        atom("BABRY_CLIP_DATA")?,
+        atom("INCR")?,
+    );
+    let owner = conn
+        .get_selection_owner(clipboard)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?
+        .owner;
+    if owner == x11rb::NONE {
+        return Ok(None);
+    }
+    let window = conn.generate_id().map_err(|e| e.to_string())?;
+    conn.create_window(
+        0,
+        window,
+        root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &xproto::CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )
+    .map_err(|e| e.to_string())?;
+    conn.delete_property(window, prop)
+        .map_err(|e| e.to_string())?;
+    conn.convert_selection(window, clipboard, target, prop, x11rb::CURRENT_TIME)
+        .map_err(|e| e.to_string())?;
+    conn.flush().map_err(|e| e.to_string())?;
+
+    let fd = conn.stream().as_raw_fd();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut incr_mode = false;
+    let mut buf = Vec::new();
+    let result = loop {
+        while let Some(event) = conn.poll_for_event().map_err(|e| e.to_string())? {
+            match event {
+                Event::SelectionNotify(notify) if !incr_mode && notify.requestor == window => {
+                    if notify.property == x11rb::NONE {
+                        break;
+                    }
+                    let reply = conn
+                        .get_property(true, window, prop, AtomEnum::ANY, 0, u32::MAX / 4)
+                        .map_err(|e| e.to_string())?
+                        .reply()
+                        .map_err(|e| e.to_string())?;
+                    if reply.type_ == incr {
+                        incr_mode = true;
+                        conn.flush().map_err(|e| e.to_string())?;
+                    } else {
+                        let _ = conn.destroy_window(window);
+                        return Ok(Some((conn, reply.type_, reply.value)));
+                    }
+                }
+                Event::PropertyNotify(ev)
+                    if incr_mode
+                        && ev.window == window
+                        && ev.atom == prop
+                        && ev.state == Property::NEW_VALUE =>
+                {
+                    let reply = conn
+                        .get_property(true, window, prop, AtomEnum::ANY, 0, u32::MAX / 4)
+                        .map_err(|e| e.to_string())?
+                        .reply()
+                        .map_err(|e| e.to_string())?;
+                    if reply.value.is_empty() {
+                        let _ = conn.destroy_window(window);
+                        return Ok(Some((conn, reply.type_, buf)));
+                    }
+                    buf.extend_from_slice(&reply.value);
+                    conn.flush().map_err(|e| e.to_string())?;
+                }
+                _ => {}
+            }
+        }
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            break None;
+        };
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: pfd 指向有效的栈变量。
+        unsafe { libc::poll(&mut pfd, 1, left.as_millis().min(50) as i32) };
+    };
+    let _ = conn.destroy_window(window);
+    Ok(result)
+}

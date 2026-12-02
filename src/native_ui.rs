@@ -1,5 +1,10 @@
 //! 原生编辑器的逻辑像素布局、Apple 风格磨砂玻璃绘制与控件命中测试。
-use crate::{core::RectPx, font::Fonts, shm_image::ShmImage};
+use crate::{
+    config::{ToolSizeConfig, ToolsConfig},
+    core::RectPx,
+    font::Fonts,
+    shm_image::ShmImage,
+};
 use std::{sync::OnceLock, time::Instant};
 use svgtypes::{SimplePathSegment, SimplifyingPathParser};
 use tiny_skia::{
@@ -134,14 +139,84 @@ pub enum Backdrop<'a> {
     LiveFrame,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolSlot {
+    Rectangle = 0,
+    Square = 1,
+    Circle = 2,
+    Line = 3,
+    Arrow = 4,
+    Pen = 5,
+    Text = 6,
+    Number = 7,
+    Mosaic = 8,
+    Blur = 9,
+    Eraser = 10,
+    Highlighter = 11,
+}
+
+impl ToolSlot {
+    pub fn from_ui(tool: u8, effect: u8) -> Option<Self> {
+        match (tool, effect) {
+            (2, _) => Some(Self::Rectangle),
+            (13, _) => Some(Self::Square),
+            (14, _) => Some(Self::Circle),
+            (4, _) => Some(Self::Line),
+            (5, _) => Some(Self::Arrow),
+            (1, _) => Some(Self::Pen),
+            (10, _) => Some(Self::Text),
+            (11, _) => Some(Self::Number),
+            (8, 1) | (9, _) => Some(Self::Blur),
+            (8, _) => Some(Self::Mosaic),
+            (12, _) => Some(Self::Eraser),
+            (7, _) => Some(Self::Highlighter),
+            _ => None,
+        }
+    }
+
+    pub fn range(self, config: &ToolsConfig) -> ToolSizeConfig {
+        match self {
+            Self::Rectangle => config.rectangle,
+            Self::Square => config.square,
+            Self::Circle => config.circle,
+            Self::Line => config.line,
+            Self::Arrow => config.arrow,
+            Self::Pen => config.pen,
+            Self::Text => config.text,
+            Self::Number => config.number,
+            Self::Mosaic => config.mosaic,
+            Self::Blur => config.blur,
+            Self::Eraser => config.eraser,
+            Self::Highlighter => config.highlighter,
+        }
+    }
+}
+
+fn default_tool_values(config: &ToolsConfig) -> [u32; 12] {
+    [
+        config.rectangle.default,
+        config.square.default,
+        config.circle.default,
+        config.line.default,
+        config.arrow.default,
+        config.pen.default,
+        config.text.default,
+        config.number.default,
+        config.mosaic.default,
+        config.blur.default,
+        config.eraser.default,
+        config.highlighter.default,
+    ]
+}
+
 pub struct EditorUi {
     pub editing: bool,
     pub tool: u8,
     pub shape: u8,
     pub effect: u8,
     pub color: ColorValue,
-    pub width: u32,
-    pub font_size: u32,
+    pub tools: ToolsConfig,
+    pub tool_values: [u32; 12],
     pub strength: u32,
     pub next_number: u32,
     pub toolbar_position: Option<(f32, f32)>,
@@ -161,15 +236,21 @@ pub struct EditorUi {
 }
 impl Default for EditorUi {
     fn default() -> Self {
+        Self::with_tools(ToolsConfig::default())
+    }
+}
+
+impl EditorUi {
+    pub fn with_tools(tools: ToolsConfig) -> Self {
         Self {
             editing: false,
             tool: 0,
             shape: 2,
             effect: 0,
             color: SWATCHES[0],
-            width: 4,
-            font_size: 24,
-            strength: 8,
+            tools,
+            tool_values: default_tool_values(&tools),
+            strength: tools.blur_strength.default,
             next_number: 1,
             toolbar_position: None,
             menu: None,
@@ -205,20 +286,39 @@ struct ToolbarLayout {
 }
 
 impl EditorUi {
+    pub fn active_slot(&self) -> Option<ToolSlot> {
+        ToolSlot::from_ui(self.tool, self.effect)
+    }
+
+    pub fn tool_value(&self, slot: ToolSlot) -> u32 {
+        self.tool_values[slot as usize]
+    }
+
+    pub fn value_range(&self) -> ToolSizeConfig {
+        self.active_slot()
+            .map_or(self.tools.rectangle, |slot| slot.range(&self.tools))
+    }
+
     pub fn value(&self) -> u32 {
-        if matches!(self.tool, 10 | 11) {
-            self.font_size
-        } else {
-            self.width
-        }
+        self.active_slot()
+            .map_or(self.tools.rectangle.default, |slot| {
+                self.tool_values[slot as usize]
+            })
     }
 
     pub fn set_value(&mut self, value: u32) {
-        if matches!(self.tool, 10 | 11) {
-            self.font_size = value.clamp(12, 72);
-        } else {
-            self.width = value.clamp(1, 64);
+        if let Some(slot) = self.active_slot() {
+            let range = slot.range(&self.tools);
+            self.tool_values[slot as usize] = range.clamp(value);
         }
+    }
+
+    pub fn strength_range(&self) -> ToolSizeConfig {
+        self.tools.blur_strength
+    }
+
+    pub fn set_strength(&mut self, value: u32) {
+        self.strength = self.tools.blur_strength.clamp(value);
     }
 
     pub fn set_notice(
@@ -632,16 +732,25 @@ impl EditorUi {
 
     pub fn slider(&mut self, screen: (u32, u32), selection: BoxF, p: (f64, f64), strength: bool) {
         let b = self.toolbar(screen, selection);
-        let (x, w, min, max) = if strength {
-            (b.x + 65.0, b.width - 140.0, 1.0, 20.0)
-        } else if matches!(self.tool, 10 | 11) {
-            (b.x + 48.0, 132.0, 12.0, 72.0)
+        let range = if strength {
+            self.strength_range()
         } else {
-            (b.x + 48.0, 132.0, 1.0, 64.0)
+            self.value_range()
         };
-        let value = (min + ((p.0 as f32 - x) / w).clamp(0.0, 1.0) * (max - min)).round() as u32;
+        let (x, w) = if strength {
+            (b.x + 65.0, b.width - 140.0)
+        } else {
+            (b.x + 48.0, 132.0)
+        };
+        let (min, max) = (range.min as f32, range.max as f32);
+        let fraction = ((p.0 as f32 - x) / w).clamp(0.0, 1.0);
+        let value = if max <= min {
+            range.min
+        } else {
+            (min + fraction * (max - min)).round() as u32
+        };
         if strength {
-            self.strength = value;
+            self.set_strength(value);
         } else {
             self.set_value(value);
         }
@@ -1608,11 +1717,7 @@ pub fn draw_toolbar(
             11.5,
             [184, 198, 218, 255],
         );
-        let (min, max) = if matches!(ui.tool, 10 | 11) {
-            (12.0, 72.0)
-        } else {
-            (1.0, 64.0)
-        };
+        let range = ui.value_range();
         draw_slider(
             &mut p,
             BoxF {
@@ -1622,8 +1727,8 @@ pub fn draw_toolbar(
                 height: 28.0,
             },
             ui.value() as f32,
-            min,
-            max,
+            range.min as f32,
+            range.max as f32,
         );
         let value = ui
             .number_input
@@ -1712,6 +1817,7 @@ pub fn draw_toolbar(
                 11.5,
                 [184, 198, 218, 255],
             );
+            let s_range = ui.strength_range();
             draw_slider(
                 &mut p,
                 BoxF {
@@ -1721,8 +1827,8 @@ pub fn draw_toolbar(
                     height: 28.0,
                 },
                 ui.strength as f32,
-                1.0,
-                20.0,
+                s_range.min as f32,
+                s_range.max as f32,
             );
             let value = ui
                 .number_input
@@ -1858,7 +1964,11 @@ pub fn draw_menu(
 }
 
 fn draw_slider(p: &mut Painter<'_>, b: BoxF, value: f32, min: f32, max: f32) {
-    let fraction = ((value - min) / (max - min)).clamp(0.0, 1.0);
+    let fraction = if max <= min {
+        0.5
+    } else {
+        ((value - min) / (max - min)).clamp(0.0, 1.0)
+    };
     let y = b.y + 14.0;
     let x = b.x + fraction * b.width;
     p.line((b.x, y), (b.x + b.width, y), [255, 255, 255, 42], 3.5);
@@ -2067,5 +2177,43 @@ mod shape_menu_tests {
         let right_px = &out[(44 * pw as usize + (pw as usize - 30)) * 4..];
         assert!(left_px[0] > right_px[0]);
         assert!(right_px[2] > left_px[2]);
+    }
+
+    #[test]
+    fn per_tool_size_config_preserves_independent_defaults_and_bounds() {
+        let tools = ToolsConfig {
+            rectangle: ToolSizeConfig::new(2, 24, 3),
+            eraser: ToolSizeConfig::new(8, 128, 32),
+            text: ToolSizeConfig::new(10, 96, 30),
+            blur_strength: ToolSizeConfig::new(2, 40, 14),
+            ..ToolsConfig::default()
+        };
+
+        let mut ui = EditorUi::with_tools(tools);
+        ui.editing = true;
+
+        ui.tool = 2;
+        assert_eq!(ui.value(), 3);
+        ui.set_value(99);
+        assert_eq!(ui.value(), 24);
+
+        ui.tool = 12;
+        assert_eq!(ui.value(), 32);
+        ui.set_value(4);
+        assert_eq!(ui.value(), 8);
+        ui.set_value(100);
+        assert_eq!(ui.value(), 100);
+
+        ui.tool = 2;
+        assert_eq!(ui.value(), 24);
+
+        ui.tool = 10;
+        assert_eq!(ui.value(), 30);
+
+        assert_eq!(ui.strength, 14);
+        ui.set_strength(99);
+        assert_eq!(ui.strength, 40);
+        ui.set_strength(1);
+        assert_eq!(ui.strength, 2);
     }
 }

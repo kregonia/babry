@@ -314,8 +314,9 @@ struct ToolbarKey {
     shape: u8,
     effect: u8,
     color: [u8; 4],
-    width: u32,
-    font_size: u32,
+    value: u32,
+    min: u32,
+    max: u32,
     strength: u32,
     next_number: u32,
     ocr_enabled: bool,
@@ -653,13 +654,15 @@ impl Scene {
 
 impl ToolbarKey {
     fn new(ui: &EditorUi, logical: (u32, u32), s: BoxF, rect: IRect, selection: RectPx) -> Self {
+        let range = ui.value_range();
         Self {
             tool: ui.tool,
             shape: ui.shape,
             effect: ui.effect,
             color: ui.color,
-            width: ui.width,
-            font_size: ui.font_size,
+            value: ui.value(),
+            min: range.min,
+            max: range.max,
             strength: ui.strength,
             next_number: ui.next_number,
             ocr_enabled: ui.ocr_enabled,
