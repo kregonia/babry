@@ -1,4 +1,7 @@
 //! Babry 分支工作台：GPUI 只在前台存在；关闭最后一个窗口即退出进程。
+mod artwork;
+mod design;
+mod icons;
 mod settings;
 mod view;
 use babry::presentation;
@@ -29,7 +32,7 @@ fn initial_size(cx: &App) -> gpui::Size<gpui::Pixels> {
     .unwrap_or(1.)
     .max(1.);
     let factor = (1.45 / scale).min(1.);
-    let preferred = size(px((770. * factor).max(560.)), px((590. * factor).max(390.)));
+    let preferred = size(px((666. * factor).max(520.)), px((430. * factor).max(350.)));
     display.map_or(preferred, |screen| preferred.min(&screen))
 }
 
@@ -67,7 +70,7 @@ fn run() -> Result<(), String> {
     let listener = UnixListener::try_from(listener).map_err(|e| e.to_string())?;
     let launch = Rc::new(RefCell::new(None::<Vec<OsString>>));
     let error = Rc::new(RefCell::new(None));
-    Application::new().run({
+    Application::new().with_assets(icons::Assets).run({
         let launch = launch.clone();
         let error = error.clone();
         move |cx: &mut App| {
@@ -82,7 +85,7 @@ fn run() -> Result<(), String> {
                 WindowOptions {
                     app_id: Some("io.github.kregonia.BabryPreview".into()),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Babry · 截图工作台".into()),
+                        title: Some("Babry".into()),
                         ..Default::default()
                     }),
                     window_bounds: Some(WindowBounds::centered(initial_size(cx), cx)),

@@ -29,6 +29,12 @@
   <img src="docs/images/selection-editor.png" alt="Babry 编辑器与智能选区预览" width="92%">
 </div>
 
+## GPUI 工作台预览分支
+
+本分支给 Babry 加上可选的图形入口；**不替换原生截图编辑器，也不改动正式版快捷键**。已安装预览版时，在应用菜单打开「Babry 工作台（预览）」即可。工作台、设置和工具的[实机截图、安装及验收方法](gui/README.md)见分支说明。
+
+![GPUI 工作台实机截图](docs/images/gpui-preview/home.png)
+
 ## 为什么是 Babry
 
 传统截图工具通常让你在“手动框选”和“调用桌面环境原生选择器”之间二选一。Babry 走第三条路：**截取整屏后，用本地 CV 结合边缘、色差和布局分析候选区域，在鼠标悬停时给出选区。**

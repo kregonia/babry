@@ -32,8 +32,38 @@ tools!(
     (eraser, "橡皮擦")
 );
 
+/// 仅影响工作台；截图编辑器和后台不初始化 GPUI。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Appearance {
+    System,
+    Light,
+    Dark,
+}
+impl Appearance {
+    fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+    fn read(doc: &DocumentMut) -> Result<Self, String> {
+        let Some(gui) = doc.get("gui") else {
+            return Ok(Self::System);
+        };
+        let table = gui.as_table_like().ok_or("[gui] 必须是配置表")?;
+        match table.get("appearance").map(Item::as_str) {
+            None | Some(Some("system")) => Ok(Self::System),
+            Some(Some("light")) => Ok(Self::Light),
+            Some(Some("dark")) => Ok(Self::Dark),
+            _ => Err("gui.appearance 必须为 system、light 或 dark".into()),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Values {
+    pub appearance: Appearance,
     pub dir: Option<String>,
     pub niri: NiriConfig,
     pub tools: ToolsConfig,
@@ -66,6 +96,7 @@ impl Settings {
             .map_err(|e| e.to_string())?;
         let (niri, tools, ocr) = config::validate_file(&path)?;
         let original = Values {
+            appearance: Appearance::read(&doc)?,
             dir: doc
                 .get("save_dir")
                 .and_then(Item::as_str)
@@ -112,6 +143,14 @@ impl Settings {
             .map_err(|e| e.to_string())?;
         let a = &self.original;
         let b = &self.draft;
+        if b.appearance != a.appearance {
+            set(
+                &mut doc,
+                &["gui"],
+                "appearance",
+                Value::from(b.appearance.key()),
+            )?;
+        }
         if b.dir != a.dir {
             match &b.dir {
                 Some(dir) => set(&mut doc, &[], "save_dir", Value::from(dir.as_str()))?,
@@ -233,6 +272,21 @@ mod tests {
         assert_eq!(again.draft.tools.arrow.default, 8);
         assert_eq!(again.draft.tools.pen.default, 12);
         assert!(!again.draft.niri.include_border);
+    }
+    #[test]
+    fn appearance_is_optional_and_only_patched_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut s = Settings::load(path.clone()).unwrap();
+        assert!(s.draft.appearance == Appearance::System);
+        s.draft.appearance = Appearance::Light;
+        s.revert();
+        assert!(!path.exists());
+        s.draft.appearance = Appearance::Dark;
+        s.save().unwrap();
+        assert!(Settings::load(path.clone()).unwrap().draft.appearance == Appearance::Dark);
+        std::fs::write(&path, "[gui]\nappearance = 7\n").unwrap();
+        assert!(Settings::load(path).is_err());
     }
     #[test]
     fn validation_conflicts_and_cancel_leave_original_intact() {

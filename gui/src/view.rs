@@ -1,20 +1,23 @@
-//! 截图工作台。中央按钮只选择操作；退出 GPUI 后交给同目录的原生 Babry。
-use crate::settings::{self, NAMES, Settings};
+//! 工作台使用固定侧栏和一个可滚动的内容区。业务状态不依赖主题、窗口尺寸或页面布局。
+use crate::{
+    artwork,
+    design::*,
+    icons::Icon,
+    settings::{self, Appearance, NAMES, Settings},
+};
 use babry::{
-    config::{self, NiriBorderWidth},
+    config::{self, NiriBorderWidth, ToolSizeConfig},
     daemon,
 };
 use gpui::{
-    App, ClickEvent, Context, Div, FocusHandle, KeyBinding, MouseButton, PathPromptOptions,
-    SharedString, Stateful, Window, actions, div, prelude::*, px, rgb,
+    App, Bounds, Context, Div, FocusHandle, KeyBinding, MouseButton, PathPromptOptions, Pixels,
+    Stateful, Window, actions, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
-use std::{cell::RefCell, ffi::OsString, rc::Rc};
-
-const BG: u32 = 0xf4f6fb;
-const INK: u32 = 0x18223a;
-const MUTED: u32 = 0x516078;
-const ACCENT: u32 = 0x594acd;
-const EDGE: u32 = 0xd7ddec;
+use std::{
+    cell::{Cell, RefCell},
+    ffi::OsString,
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -22,18 +25,64 @@ pub enum Page {
     General,
     Brushes,
 }
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Home => "截图",
+            Self::General => "常规设置",
+            Self::Brushes => "标注工具",
+        }
+    }
+    fn icon(self) -> Icon {
+        match self {
+            Self::Home => Icon::Capture,
+            Self::General => Icon::Settings,
+            Self::Brushes => Icon::Pencil,
+        }
+    }
+    fn id(self) -> &'static str {
+        match self {
+            Self::Home => "nav-capture",
+            Self::General => "nav-general",
+            Self::Brushes => "nav-tools",
+        }
+    }
+}
 pub type Launch = Rc<RefCell<Option<Vec<OsString>>>>;
-
+#[derive(Clone, Copy)]
+enum Field {
+    Default,
+    Min,
+    Max,
+}
+impl Field {
+    fn apply(self, r: &mut ToolSizeConfig, step: i32, ceiling: u32) {
+        match self {
+            Self::Default => r.default = r.clamp(r.default.saturating_add_signed(step)),
+            Self::Min => {
+                r.min = r.min.saturating_add_signed(step).clamp(1, r.max);
+                r.default = r.clamp(r.default);
+            }
+            Self::Max => {
+                r.max = r.max.saturating_add_signed(step).clamp(r.min, ceiling);
+                r.default = r.clamp(r.default);
+            }
+        }
+    }
+}
 pub struct Center {
-    pub page: Page,
+    page: Page,
     model: Result<Settings, String>,
     focus: FocusHandle,
     launch: Launch,
     status: String,
+    error: bool,
     tool: usize,
-    daemon: String,
+    choosing_tool: bool,
+    slider_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    sliding: bool,
+    daemon: (String, bool),
 }
-
 actions!(babry_center, [Next, Prev, Close, Save, Preferences]);
 pub fn bindings(cx: &mut App) {
     cx.bind_keys([
@@ -45,137 +94,77 @@ pub fn bindings(cx: &mut App) {
         KeyBinding::new("ctrl-,", Preferences, None),
     ]);
 }
-
 fn load() -> Result<Settings, String> {
     Settings::load(config::default_config_path().ok_or("没有 XDG_CONFIG_HOME 或 HOME")?)
 }
-fn daemon_state() -> String {
+fn daemon_state() -> (String, bool) {
     match daemon::send(&daemon::Request::Status) {
-        Ok(Some(r)) => r.message,
-        Ok(None) => "后台未运行 · 使用时启动截图进程".into(),
-        Err(e) => e,
+        Ok(Some(r)) => (r.message, r.ok),
+        Ok(None) => ("按需运行".into(), false),
+        Err(e) => (e, false),
     }
 }
-fn label(s: impl Into<SharedString>, size: f32, color: u32) -> Div {
-    div()
-        .text_size(px(size))
-        .text_color(rgb(color))
-        .child(s.into())
-}
-fn row() -> Div {
-    div().flex().flex_row().items_center().gap_2()
-}
-fn col() -> Div {
-    div().flex().flex_col().gap_2()
-}
-fn card() -> Div {
-    col()
-        .flex_none()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(EDGE))
-        .bg(rgb(0xffffff))
-        .p_4()
-}
-fn interactive(id: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .tab_index(0)
-        .cursor_pointer()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(EDGE))
-        .focus(|s| s.border_color(rgb(0x9a80fa)))
-        .active(|s| s.opacity(0.83))
-}
-fn button(
-    title: impl Into<SharedString>,
-    id: impl Into<SharedString>,
-    primary: bool,
-    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    interactive(id)
-        .flex_none()
-        .flex()
-        .justify_center()
-        .items_center()
-        .px_3()
-        .py_1()
-        .min_h(px(32.))
-        .text_size(px(13.))
-        .map(|s| {
-            if primary {
-                s.bg(rgb(ACCENT))
-                    .text_color(rgb(0xffffff))
-                    .hover(|s| s.bg(rgb(0x4739af)))
-            } else {
-                s.bg(rgb(0xf7f8fc))
-                    .text_color(rgb(INK))
-                    .hover(|s| s.bg(rgb(0xecebf8)))
-            }
-        })
-        .child(title.into())
-        .on_click(click)
-}
-fn title(kicker: &'static str, name: &'static str, sub: &'static str) -> Div {
-    col()
-        .flex_none()
-        .gap_1()
-        .child(label(kicker, 12., ACCENT))
-        .child(label(name, 27., INK))
-        .child(label(sub, 14., MUTED))
-}
-fn entry(name: &'static str, help: impl Into<SharedString>) -> Div {
-    col()
-        .gap_1()
-        .min_w_0()
-        .flex_1()
-        .child(label(name, 16., INK))
-        .child(label(help, 13., MUTED))
-}
-
 impl Center {
     pub fn new(page: Page, launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
         Self {
             page,
-            model: load(),
-            focus,
             launch,
+            focus,
+            model: load(),
             status: String::new(),
+            error: false,
             tool: 0,
+            choosing_tool: false,
+            slider_bounds: Rc::default(),
+            sliding: false,
             daemon: daemon_state(),
         }
     }
     pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.model.as_ref().is_ok_and(|s| s.dirty()) {
+        if self.model.as_ref().is_ok_and(Settings::dirty) {
             if self.page == Page::Home {
                 self.page = Page::General;
             }
-            self.status = "设置尚未保存。请保存，或点「撤销更改」后再离开。".into();
+            self.status = "请先保存或撤销更改。".into();
+            self.error = true;
             cx.notify();
-            return false;
+            false
+        } else {
+            true
         }
-        true
     }
     pub fn switch(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.status.clear();
+        self.choosing_tool = false;
+        self.sliding = false;
         if page == Page::Home {
             self.daemon = daemon_state();
         }
+        self.changed(cx);
+    }
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.error = false;
+        self.status.clear();
         cx.notify();
     }
-    fn save(&mut self, cx: &mut Context<Self>) {
-        self.status = match self.model.as_mut() {
-            Ok(s) => s
-                .save()
-                .map(|()| "已保存，下次截图生效。".into())
-                .unwrap_or_else(|e| e),
-            Err(e) => e.clone(),
+    fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let result = match &mut self.model {
+            Ok(p) => p.save(),
+            Err(e) => Err(e.clone()),
         };
+        self.error = result.is_err();
+        self.status = result.map_or_else(|e| e, |()| "已保存".into());
+        w.focus(&self.focus);
         cx.notify();
+    }
+    fn theme(&self, w: &Window) -> Theme {
+        match self.model.as_ref().map(|p| p.draft.appearance) {
+            Ok(Appearance::Light) => Theme::LIGHT,
+            Ok(Appearance::Dark) => Theme::DARK,
+            _ => Theme::system(w.appearance()),
+        }
     }
     fn launch(&mut self, args: Vec<OsString>, cx: &mut Context<Self>) {
         if self.can_leave(cx) {
@@ -198,423 +187,686 @@ impl Center {
             ),
         });
         cx.spawn(async move |this, cx| {
-            let answer = match paths.await {
-                Ok(Ok(Some(mut paths))) => Ok(paths.pop()),
+            let result = match paths.await {
+                Ok(Ok(Some(mut p))) => Ok(p.pop()),
                 Ok(Ok(None)) => Ok(None),
                 Ok(Err(e)) => Err(e.to_string()),
                 Err(e) => Err(e.to_string()),
             };
             let _ = this.update(cx, |s, cx| {
-                match answer {
-                    Ok(Some(path)) if dir => {
-                        if let Ok(model) = &mut s.model {
-                            match path.into_os_string().into_string() {
-                                Ok(v) => model.draft.dir = Some(v),
-                                Err(_) => s.status = "配置目录必须是 UTF-8 路径".into(),
+                match result {
+                    Ok(Some(path)) if dir => match path.into_os_string().into_string() {
+                        Ok(dir) => {
+                            if let Ok(p) = &mut s.model {
+                                p.draft.dir = Some(dir);
                             }
+                            s.changed(cx);
                         }
-                    }
+                        Err(_) => {
+                            s.status = "保存路径必须是 UTF-8 字符串".into();
+                            s.error = true;
+                        }
+                    },
                     Ok(Some(path)) => s.launch(vec!["--edit".into(), path.into_os_string()], cx),
                     Ok(None) => (),
-                    Err(e) => s.status = format!("文件选择器不可用：{e}"),
+                    Err(e) => {
+                        s.status = format!("无法打开文件选择器：{e}");
+                        s.error = true;
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
     }
-    fn nav(
-        &self,
-        page: Page,
-        id: &'static str,
-        text: &'static str,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let active = self.page == page;
-        interactive(id)
-            .flex()
-            .items_center()
-            .h(px(38.))
-            .px_3()
-            .bg(rgb(if active { 0x444064 } else { 0x252e42 }))
-            .border_color(rgb(if active { 0x9f92df } else { 0x36425b }))
-            .text_color(rgb(0xf1f1ff))
-            .text_size(px(14.))
-            .hover(|s| s.bg(rgb(0x3e4963)))
-            .child(text)
-            .on_click(cx.listener(move |s, _, _, cx| s.switch(page, cx)))
-    }
-    fn home(&self, cx: &Context<Self>) -> Div {
-        let capture = |id: &'static str,
-                       tag: &'static str,
-                       name: &'static str,
-                       help: &'static str,
-                       primary: bool,
-                       arg: &'static str| {
-            interactive(id)
-                .flex_1()
+    fn sidebar(&self, l: Layout, t: Theme, cx: &Context<Self>) -> Div {
+        let nav = |page: Page| {
+            let on = self.page == page;
+            hot(page.id(), t)
                 .flex()
-                .flex_col()
-                .justify_between()
-                .min_w_0()
-                .h(px(130.))
-                .p_4()
-                .bg(rgb(if primary { ACCENT } else { 0xffffff }))
-                .hover(move |s| s.bg(rgb(if primary { 0x4d40b7 } else { 0xefeffc })))
-                .child(label(tag, 12., if primary { 0xe4ddff } else { ACCENT }))
-                .child(
-                    col()
-                        .gap_1()
-                        .child(label(name, 23., if primary { 0xffffff } else { INK }))
-                        .child(label(help, 13., if primary { 0xf0eaff } else { MUTED })),
-                )
-                .on_click(cx.listener(move |s, _, _, cx| s.launch(vec![arg.into()], cx)))
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h(px(32.))
+                .px(px(9.))
+                .rounded(px(6.))
+                .when(on, |s| s.bg(rgb(t.tint)))
+                .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
+                .child(page.icon().draw(16., if on { t.accent } else { t.muted }))
+                .child(if on {
+                    strong(page.title(), 13., t.ink)
+                } else {
+                    text(page.title(), 13., t.ink)
+                })
+                .on_click(cx.listener(move |s, _, _, cx| s.switch(page, cx)))
         };
-        col()
-            .gap_4()
-            .child(title(
-                "CAPTURE  /  01",
-                "截图工作台",
-                "选一种方式开始，进入熟悉的原生标注编辑器。",
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .child(capture(
-                        "region",
-                        "01   /   REGION",
-                        "区域截图",
-                        "智能吸附，也可以手动框选",
-                        true,
-                        "--region",
-                    ))
-                    .child(capture(
-                        "screen",
-                        "02   /   SCREEN",
-                        "全屏截图",
-                        "捕获当前输出的完整画面",
-                        false,
-                        "--screen",
-                    )),
-            )
-            .child(
-                card()
-                    .child(row().child(entry(
-                        "已有内容",
-                        "继续编辑本地图片，或将剪贴板内容贴在屏幕上。",
-                    )))
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .child(button(
-                                "打开图片…",
-                                "edit",
-                                false,
-                                cx.listener(|s, _, _, cx| s.choose(false, cx)),
-                            ))
-                            .child(button(
-                                "剪贴板贴图",
-                                "pin",
-                                false,
-                                cx.listener(|s, _, _, cx| {
-                                    s.launch(vec!["--pin-clipboard".into()], cx)
-                                }),
-                            )),
-                    ),
-            )
-            .child(
-                card()
-                    .child(
-                        row()
-                            .child(entry("本次会话", self.daemon.clone()))
-                            .child(button(
-                                "刷新",
-                                "status",
-                                false,
-                                cx.listener(|s, _, _, cx| {
-                                    s.daemon = daemon_state();
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(label(
-                        "关闭工作台即释放图形资源；后台不会保留设置窗口。",
-                        13.,
-                        MUTED,
-                    )),
-            )
-    }
-    fn general(&self, model: &Settings, cx: &Context<Self>) -> Div {
-        let width = model.draft.niri.border_width;
-        let shown = match width {
-            NiriBorderWidth::Auto => "自动".into(),
-            NiriBorderWidth::LogicalPx(v) => format!("{v} px"),
-        };
-        let dir = model
-            .draft
-            .dir
-            .clone()
-            .unwrap_or_else(|| "跟随系统图片目录".into());
-        let bw = |id, text, delta| {
-            button(
-                text,
-                id,
-                false,
-                cx.listener(move |s, _, _, cx| {
-                    if let Ok(p) = &mut s.model {
-                        p.draft.niri.border_width = match delta {
-                            0 => NiriBorderWidth::Auto,
-                            step => {
-                                let v = match p.draft.niri.border_width {
-                                    NiriBorderWidth::Auto => 0.,
-                                    NiriBorderWidth::LogicalPx(v) => v,
-                                };
-                                NiriBorderWidth::LogicalPx((v + f64::from(step) * 0.5).max(0.))
-                            }
-                        };
-                    }
-                    cx.notify();
-                }),
-            )
-        };
-        col()
-            .gap_3()
-            .child(title(
-                "SETTINGS  /  02",
-                "常规设置",
-                "修改后点保存。更改不需要重启后台。",
-            ))
-            .child(
-                card()
-                    .child(entry("截图保存目录", dir))
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .child(button(
-                                "选择目录…",
-                                "pick-dir",
-                                true,
-                                cx.listener(|s, _, _, cx| s.choose(true, cx)),
-                            ))
-                            .child(button(
-                                "使用系统默认",
-                                "default-dir",
-                                false,
-                                cx.listener(|s, _, _, cx| {
-                                    if let Ok(p) = &mut s.model {
-                                        p.draft.dir = None;
-                                    }
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .when(std::env::var_os("BABRY_SAVE_DIR").is_some(), |s| {
-                        s.child(label(
-                            "当前设置了 BABRY_SAVE_DIR，环境变量优先于此处。",
-                            12.,
-                            MUTED,
-                        ))
-                    }),
-            )
-            .child(
-                card()
-                    .child(
-                        row()
-                            .child(entry("niri 窗口边框", "窗口吸附时，是否优先包含边框。"))
-                            .child(button(
-                                if model.draft.niri.include_border {
-                                    "已包含边框"
-                                } else {
-                                    "仅窗口内容"
-                                },
-                                "border",
-                                model.draft.niri.include_border,
-                                cx.listener(|s, _, _, cx| {
-                                    if let Ok(p) = &mut s.model {
-                                        p.draft.niri.include_border = !p.draft.niri.include_border;
-                                    }
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(
-                        row()
-                            .child(label(format!("外扩宽度   {shown}"), 13., MUTED))
-                            .child(bw("bw-minus", "−", -1))
-                            .child(bw("bw-plus", "+", 1))
-                            .child(bw("bw-auto", "自动", 0)),
-                    ),
-            )
-            .child(
-                card().child(
-                    row()
-                        .child(entry(
-                            "文字识别 OCR",
-                            if model.has_ocr {
-                                "使用配置文件中的命令或 socket。"
-                            } else {
-                                "未配置识别后端；保留手写的命令与 socket 配置。"
-                            },
-                        ))
-                        .when(model.has_ocr, |d| {
-                            d.child(button(
-                                if model.draft.ocr_enabled.unwrap_or(true) {
-                                    "已启用"
-                                } else {
-                                    "已停用"
-                                },
-                                "ocr",
-                                false,
-                                cx.listener(|s, _, _, cx| {
-                                    if let Ok(p) = &mut s.model {
-                                        p.draft.ocr_enabled =
-                                            Some(!p.draft.ocr_enabled.unwrap_or(true));
-                                    }
-                                    cx.notify();
-                                }),
-                            ))
-                        }),
-                ),
-            )
-    }
-    fn brushes(&self, model: &Settings, cx: &Context<Self>) -> Div {
-        let (key, name) = NAMES[self.tool];
-        let mut tools = model.draft.tools;
-        let r = *settings::range(&mut tools, key);
-        let stepper = |field: &'static str, title: &'static str, value: u32| {
-            let adjust = |id: String, amount: i32| {
-                button(
-                    if amount < 0 { "−" } else { "+" },
-                    id,
-                    false,
-                    cx.listener(move |s, _, _, cx| {
-                        if let Ok(p) = &mut s.model {
-                            let r = settings::range(&mut p.draft.tools, key);
-                            let ceiling = if key == "blur_strength" { 64 } else { 1024 };
-                            match field {
-                                "min" => {
-                                    r.min = r.min.saturating_add_signed(amount).clamp(1, r.max);
-                                    r.default = r.clamp(r.default);
-                                }
-                                "max" => {
-                                    r.max =
-                                        r.max.saturating_add_signed(amount).clamp(r.min, ceiling);
-                                    r.default = r.clamp(r.default);
-                                }
-                                _ => r.default = r.clamp(r.default.saturating_add_signed(amount)),
-                            }
-                        }
-                        cx.notify();
-                    }),
-                )
-            };
-            row().justify_between().child(label(title, 15., INK)).child(
-                row()
-                    .child(adjust(format!("{field}-minus"), -1))
-                    .child(
-                        label(value.to_string(), 16., INK)
-                            .min_w(px(36.))
-                            .text_center(),
-                    )
-                    .child(adjust(format!("{field}-plus"), 1)),
-            )
-        };
-        col()
-            .gap_3()
-            .child(title(
-                "TOOLS  /  03",
-                "标注工具",
-                "每种工具独立设置；未修改的工具保留原有继承关系。",
-            ))
-            .child(
-                card()
-                    .child(label("选择工具", 15., INK))
-                    .child(row().flex_wrap().children(NAMES.iter().enumerate().map(
-                        |(index, &(id, title))| {
-                            button(
-                                title,
-                                id,
-                                index == self.tool,
-                                cx.listener(move |s, _, _, cx| {
-                                    s.tool = index;
-                                    cx.notify();
-                                }),
-                            )
-                        },
-                    ))),
-            )
-            .child(
-                card()
-                    .child(label(
-                        format!(
-                            "{name}   /   {}",
-                            if key == "blur_strength" {
-                                "强度"
-                            } else {
-                                "px"
-                            }
-                        ),
-                        16.,
-                        ACCENT,
-                    ))
-                    .child(stepper("default", "默认值", r.default))
-                    .child(stepper("min", "最小值", r.min))
-                    .child(stepper("max", "最大值", r.max)),
-            )
-    }
-}
-
-impl Render for Center {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dirty = self.model.as_ref().is_ok_and(|m| m.dirty());
-        let body = match (self.page, &self.model) {
-            (Page::Home, _) => self.home(cx),
-            (Page::General, Ok(m)) => self.general(m, cx),
-            (Page::Brushes, Ok(m)) => self.brushes(m, cx),
-            (_, Err(e)) => card()
-                .child(label("配置无法载入", 19., INK))
-                .child(label(e.clone(), 13., MUTED))
-                .child(label("原文件未修改。修复后可点「重新载入」。", 13., MUTED)),
-        };
-        let side = col()
+        let brand = row()
             .flex_none()
-            .w(px(156.))
-            .bg(rgb(0x1a2234))
-            .px_3()
-            .py_5()
+            .h(px(54.))
+            .gap(px(8.))
+            .px(px(8.))
             .child(
                 row()
+                    .size(px(25.))
+                    .justify_center()
+                    .rounded(px(6.))
+                    .bg(rgb(t.accent))
+                    .child(Icon::Mark.draw(17., t.on_accent)),
+            )
+            .child(strong("Babry", 16., t.ink))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move());
+        let group_name = |s| caption(s, t).px(px(9.)).mb(px(4.));
+        col()
+            .flex_none()
+            .h_full()
+            .w(px(l.rail))
+            .bg(rgb(t.rail))
+            .border_r_1()
+            .border_color(rgb(t.line))
+            .px(px(8.))
+            .child(brand)
+            .child(group_name("工作区"))
+            .child(nav(Page::Home))
+            .child(div().h(px(16.)).flex_none())
+            .child(group_name("偏好设置"))
+            .child(nav(Page::General))
+            .child(nav(Page::Brushes))
+            .child(div().flex_1())
+            .child(div().h(px(1.)).bg(rgb(t.line)))
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(36.))
+                    .gap(px(6.))
+                    .px(px(5.))
                     .child(
                         div()
-                            .size(px(34.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_lg()
-                            .bg(rgb(ACCENT))
-                            .child(
-                                div()
-                                    .size(px(19.))
-                                    .border_2()
-                                    .rounded_sm()
-                                    .border_color(rgb(0xffffff))
-                                    .flex()
-                                    .items_end()
-                                    .justify_end()
-                                    .child(div().size(px(6.)).rounded_full().bg(rgb(0xffd166))),
-                            ),
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(rgb(if self.daemon.1 { t.accent } else { t.muted })),
                     )
-                    .child(label("Babry", 23., 0xffffff)),
+                    .child(
+                        text(self.daemon.0.clone(), 11., t.muted)
+                            .min_w_0()
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(icon_button(
+                        "refresh",
+                        Icon::Reload,
+                        t,
+                        cx.listener(|s, _, _, cx| {
+                            s.daemon = daemon_state();
+                            cx.notify();
+                        }),
+                    )),
             )
-            .child(label("截图与标注", 13., 0xc3cce1))
-            .child(div().h(px(22.)))
-            .child(self.nav(Page::Home, "home", "截图工作台", cx))
-            .child(self.nav(Page::General, "general", "常规设置", cx))
-            .child(self.nav(Page::Brushes, "brushes", "标注工具", cx))
-            .child(div().flex_1())
-            .child(label("GPUI  ·  分支预览", 12., 0xbfc4df));
+    }
+    fn header(&self, l: Layout, t: Theme, cx: &Context<Self>) -> Div {
+        row()
+            .flex_none()
+            .h(px(51.))
+            .px(px(l.inset))
+            .justify_between()
+            .child(
+                strong(self.page.title(), 18., t.ink)
+                    .flex_1()
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
+            )
+            .child(icon_button(
+                "close",
+                Icon::Close,
+                t,
+                cx.listener(|s, _, _, cx| {
+                    if s.can_leave(cx) {
+                        cx.quit();
+                    }
+                }),
+            ))
+    }
+    fn home(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let action = |id: &'static str,
+                      icon: Icon,
+                      title: &'static str,
+                      hint: &'static str,
+                      f: fn(&mut Self, &mut Context<Self>)| {
+            hot(id, t)
+                .flex()
+                .flex_none()
+                .items_center()
+                .min_h(px(45.))
+                .gap(px(10.))
+                .px(px(11.))
+                .hover(move |s| s.bg(rgb(t.hover)))
+                .child(icon.draw(17., t.accent))
+                .child(desc(title, hint, t))
+                .child(Icon::Chevron.draw(13., t.muted))
+                .on_click(cx.listener(move |s, _, _, cx| f(s, cx)))
+        };
+        col()
+            .gap(px(14.))
+            .child(section(
+                "新建截图",
+                group(t)
+                    .child(action(
+                        "region",
+                        Icon::Capture,
+                        "区域截图",
+                        "吸附窗口或手动框选",
+                        |s, cx| s.launch(vec!["--region".into()], cx),
+                    ))
+                    .child(divider(t))
+                    .child(action(
+                        "screen",
+                        Icon::Display,
+                        "全屏截图",
+                        "截取当前显示器",
+                        |s, cx| s.launch(vec!["--screen".into()], cx),
+                    )),
+                t,
+            ))
+            .child(section(
+                "已有内容",
+                group(t)
+                    .child(action(
+                        "edit",
+                        Icon::Picture,
+                        "打开图片…",
+                        "从文件开始标注",
+                        |s, cx| s.choose(false, cx),
+                    ))
+                    .child(divider(t))
+                    .child(action(
+                        "pin",
+                        Icon::Paste,
+                        "剪贴板贴图",
+                        "将剪贴板内容贴在桌面",
+                        |s, cx| s.launch(vec!["--pin-clipboard".into()], cx),
+                    )),
+                t,
+            ))
+    }
+    fn general(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        let options = [
+            ("theme-system", "系统", Appearance::System),
+            ("theme-light", "浅色", Appearance::Light),
+            ("theme-dark", "深色", Appearance::Dark),
+        ];
+        let appearance = list_row()
+            .child(label("界面外观", t))
+            .child(
+                cluster(t).children(options.into_iter().map(|(id, name, a)| {
+                    segment(
+                        id,
+                        name,
+                        p.draft.appearance == a,
+                        t,
+                        cx.listener(move |s, _, _, cx| {
+                            if let Ok(p) = &mut s.model {
+                                p.draft.appearance = a;
+                            }
+                            s.changed(cx);
+                        }),
+                    )
+                })),
+            );
+        let folder = list_row()
+            .child(
+                col()
+                    .min_w_0()
+                    .flex_1()
+                    .child(text("保存位置", 13., t.ink))
+                    .child(
+                        text(
+                            p.draft.dir.clone().unwrap_or_else(|| "系统图片目录".into()),
+                            11.5,
+                            t.muted,
+                        )
+                        .truncate(),
+                    ),
+            )
+            .when(p.draft.dir.is_some(), |r| {
+                r.child(button(
+                    "dir-reset",
+                    "还原",
+                    false,
+                    t,
+                    cx.listener(|s, _, _, cx| {
+                        if let Ok(p) = &mut s.model {
+                            p.draft.dir = None;
+                        }
+                        s.changed(cx);
+                    }),
+                ))
+            })
+            .child(button(
+                "dir-pick",
+                "选择…",
+                false,
+                t,
+                cx.listener(|s, _, _, cx| s.choose(true, cx)),
+            ));
+        let (auto, width) = match p.draft.niri.border_width {
+            NiriBorderWidth::Auto => (true, 0.),
+            NiriBorderWidth::LogicalPx(v) => (false, v),
+        };
+        let bw = |s: &mut Self, v, cx: &mut Context<Self>| {
+            if let Ok(p) = &mut s.model {
+                p.draft.niri.border_width = v;
+            }
+            s.changed(cx);
+        };
+        let border = group(t)
+            .child(list_row().child(label("吸附时包含边框", t)).child(toggle(
+                "border",
+                p.draft.niri.include_border,
+                t,
+                cx.listener(|s, _, _, cx| {
+                    if let Ok(p) = &mut s.model {
+                        p.draft.niri.include_border = !p.draft.niri.include_border;
+                    }
+                    s.changed(cx);
+                }),
+            )))
+            .child(divider(t))
+            .child(
+                list_row()
+                    .child(label("外扩宽度", t))
+                    .when(!auto, |r| {
+                        r.child(icon_button(
+                            "bw-less",
+                            Icon::Minus,
+                            t,
+                            cx.listener(move |s, _, _, cx| {
+                                bw(s, NiriBorderWidth::LogicalPx((width - 0.5).max(0.)), cx)
+                            }),
+                        ))
+                        .child(text(format!("{width} px"), 12., t.ink))
+                        .child(icon_button(
+                            "bw-more",
+                            Icon::Plus,
+                            t,
+                            cx.listener(move |s, _, _, cx| {
+                                bw(s, NiriBorderWidth::LogicalPx(width + 0.5), cx)
+                            }),
+                        ))
+                    })
+                    .child(
+                        cluster(t)
+                            .child(segment(
+                                "bw-auto",
+                                "自动",
+                                auto,
+                                t,
+                                cx.listener(move |s, _, _, cx| bw(s, NiriBorderWidth::Auto, cx)),
+                            ))
+                            .child(segment(
+                                "bw-custom",
+                                "自定",
+                                !auto,
+                                t,
+                                cx.listener(move |s, _, _, cx| {
+                                    bw(s, NiriBorderWidth::LogicalPx(width), cx)
+                                }),
+                            )),
+                    ),
+            );
+        let ocr = list_row().child(label("文字识别", t)).map(|r| {
+            if p.has_ocr {
+                r.child(toggle(
+                    "ocr",
+                    p.draft.ocr_enabled.unwrap_or(true),
+                    t,
+                    cx.listener(|s, _, _, cx| {
+                        if let Ok(p) = &mut s.model {
+                            p.draft.ocr_enabled = Some(!p.draft.ocr_enabled.unwrap_or(true));
+                        }
+                        s.changed(cx);
+                    }),
+                ))
+            } else {
+                r.child(text("未配置 OCR 后端", 12., t.muted))
+            }
+        });
+        col()
+            .gap(px(14.))
+            .child(section(
+                "应用",
+                group(t).child(appearance).child(divider(t)).child(folder),
+                t,
+            ))
+            .when(std::env::var_os("BABRY_SAVE_DIR").is_some(), |d| {
+                d.child(text("保存位置正在使用 BABRY_SAVE_DIR 的值。", 11.5, t.warn))
+            })
+            .child(section("窗口选取 · niri", border, t))
+            .child(section("识别", group(t).child(ocr), t))
+    }
+    fn adjust(&mut self, field: Field, step: i32, cx: &mut Context<Self>) {
+        let key = NAMES[self.tool].0;
+        if let Ok(p) = &mut self.model {
+            field.apply(
+                settings::range(&mut p.draft.tools, key),
+                step,
+                if key == "blur_strength" { 64 } else { 1024 },
+            );
+        }
+        self.changed(cx);
+    }
+    fn slide(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        if let (Some(b), Ok(p)) = (self.slider_bounds.get(), &mut self.model) {
+            let r = settings::range(&mut p.draft.tools, NAMES[self.tool].0);
+            let f = ((f32::from(x - b.left()) - 8.) / (f32::from(b.size.width) - 16.).max(1.))
+                .clamp(0., 1.);
+            let n = r.min + ((r.max - r.min) as f32 * f).round() as u32;
+            if n != r.default {
+                r.default = n;
+                self.changed(cx);
+            }
+        }
+    }
+    fn slider(&self, r: ToolSizeConfig, t: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let bounds = self.slider_bounds.clone();
+        let f = (r.default - r.min) as f32 / (r.max - r.min).max(1) as f32;
+        let track = canvas(
+            move |b, _, _| bounds.set(Some(b)),
+            move |b, _, w, _| {
+                let width = (f32::from(b.size.width) - 16.).max(1.);
+                let y = b.center().y;
+                let start = b.left() + px(8.);
+                let rect = |x, y, w, h| Bounds::new(point(x, y), size(px(w), px(h)));
+                w.paint_quad(
+                    fill(rect(start, y - px(1.5), width, 3.), rgb(t.control)).corner_radii(px(2.)),
+                );
+                if f > 0. {
+                    w.paint_quad(
+                        fill(rect(start, y - px(1.5), width * f, 3.), rgb(t.accent))
+                            .corner_radii(px(2.)),
+                    );
+                }
+                w.paint_quad(
+                    fill(
+                        rect(start + px(width * f - 5.5), y - px(5.5), 11., 11.),
+                        rgb(t.surface),
+                    )
+                    .corner_radii(px(6.))
+                    .border_widths(px(2.))
+                    .border_color(rgb(t.accent)),
+                );
+            },
+        )
+        .size_full();
+        hot("default-slider", t)
+            .h(px(22.))
+            .w_full()
+            .rounded(px(5.))
+            .child(track)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &gpui::MouseDownEvent, _, cx| {
+                    s.sliding = true;
+                    s.slide(e.position.x, cx);
+                }),
+            )
+            .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                let step = match e.keystroke.key.as_str() {
+                    "left" | "down" => -1,
+                    "right" | "up" => 1,
+                    _ => return,
+                };
+                s.adjust(Field::Default, step, cx);
+                cx.stop_propagation();
+            }))
+    }
+    fn stepper(
+        &self,
+        id: &'static str,
+        field: Field,
+        value: u32,
+        t: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let part = |d, icon: Icon| {
+            hot(format!("{id}-{d}"), t)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(24.))
+                .h(px(22.))
+                .rounded(px(4.))
+                .hover(move |s| s.bg(rgb(t.hover)))
+                .child(icon.draw(12., t.ink))
+                .on_click(cx.listener(move |s, _, _, cx| s.adjust(field, d, cx)))
+        };
+        cluster(t)
+            .child(part(-1, Icon::Minus))
+            .child(
+                text(value.to_string(), 12., t.ink)
+                    .min_w(px(32.))
+                    .text_center(),
+            )
+            .child(part(1, Icon::Plus))
+    }
+    fn picker(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let sections: [(&str, &[usize]); 4] = [
+            ("笔迹", &[0, 1, 12]),
+            ("形状", &[2, 3, 4, 5, 6]),
+            ("文字", &[7, 8]),
+            ("效果", &[9, 10, 11]),
+        ];
+        col()
+            .py(px(5.))
+            .gap(px(3.))
+            .children(sections.into_iter().map(|(name, items)| {
+                row()
+                    .px(px(11.))
+                    .gap(px(6.))
+                    .child(text(name.to_owned(), 11.5, t.muted).w(px(29.)))
+                    .child(
+                        row()
+                            .flex_1()
+                            .flex_wrap()
+                            .gap(px(2.))
+                            .children(items.iter().map(|&i| {
+                                let (key, name) = NAMES[i];
+                                hot(key, t)
+                                    .flex()
+                                    .h(px(25.))
+                                    .items_center()
+                                    .px(px(6.))
+                                    .rounded(px(4.))
+                                    .when(i == self.tool, |s| s.bg(rgb(t.tint)))
+                                    .hover(move |s| s.bg(rgb(t.hover)))
+                                    .child(text(name, 12., t.ink))
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.tool = i;
+                                        s.choosing_tool = false;
+                                        w.focus(&s.focus);
+                                        s.changed(cx);
+                                    }))
+                            })),
+                    )
+            }))
+    }
+    fn brushes(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        let (key, name) = NAMES[self.tool];
+        let mut tools = p.draft.tools;
+        let r = *settings::range(&mut tools, key);
+        let selector = hot("choose-tool", t)
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .px(px(8.))
+            .gap(px(7.))
+            .rounded(px(5.))
+            .bg(rgb(t.control))
+            .hover(move |s| s.bg(rgb(t.hover)))
+            .child(text(name, 12., t.ink))
+            .child(
+                (if self.choosing_tool {
+                    Icon::Up
+                } else {
+                    Icon::Down
+                })
+                .draw(12., t.muted),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.choosing_tool = !s.choosing_tool;
+                cx.notify();
+            }));
+        let name = match key {
+            "text" | "number" => "默认字号",
+            "blur_strength" => "默认强度",
+            _ => "默认粗细",
+        };
+        let params = group(t)
+            .child(list_row().child(label("工具", t)).child(selector))
+            .when(self.choosing_tool, |d| {
+                d.child(divider(t)).child(self.picker(t, cx))
+            })
+            .child(divider(t))
+            .child(list_row().child(label(name, t)).child(self.stepper(
+                "default",
+                Field::Default,
+                r.default,
+                t,
+                cx,
+            )))
+            .child(
+                col()
+                    .px(px(11.))
+                    .pb(px(9.))
+                    .child(self.slider(r, t, cx))
+                    .child(artwork::tool_sample(key, r.default, t)),
+            );
+        col()
+            .gap(px(14.))
+            .child(section("工具预设", params, t))
+            .child(section(
+                if key == "blur_strength" {
+                    "可用范围 · 强度"
+                } else {
+                    "可用范围 · px"
+                },
+                group(t)
+                    .child(list_row().child(label("最小值", t)).child(self.stepper(
+                        "min",
+                        Field::Min,
+                        r.min,
+                        t,
+                        cx,
+                    )))
+                    .child(divider(t))
+                    .child(list_row().child(label("最大值", t)).child(self.stepper(
+                        "max",
+                        Field::Max,
+                        r.max,
+                        t,
+                        cx,
+                    ))),
+                t,
+            ))
+    }
+    fn footer(&self, l: Layout, t: Theme, dirty: bool, cx: &Context<Self>) -> Div {
+        let (msg, c) = if !self.status.is_empty() {
+            (
+                self.status.as_str(),
+                if self.error { t.warn } else { t.muted },
+            )
+        } else if self.model.is_err() {
+            ("配置未载入", t.warn)
+        } else if dirty {
+            ("尚未保存", t.warn)
+        } else {
+            ("没有待保存的更改", t.muted)
+        };
+        row()
+            .min_h(px(35.))
+            .flex_none()
+            .px(px(l.inset))
+            .py(px(4.))
+            .gap(px(6.))
+            .border_t_1()
+            .border_color(rgb(t.line))
+            .child(text(msg.to_owned(), 11.5, c).min_w_0().flex_1())
+            .child(button(
+                "revert",
+                if dirty {
+                    "撤销更改"
+                } else {
+                    "重新载入"
+                },
+                false,
+                t,
+                cx.listener(|s, _, w, cx| {
+                    if let Ok(p) = &mut s.model
+                        && p.dirty()
+                    {
+                        p.revert();
+                        s.status = "已撤销更改".into();
+                    } else {
+                        s.model = load();
+                        s.status.clear();
+                    }
+                    s.error = false;
+                    w.focus(&s.focus);
+                    cx.notify();
+                }),
+            ))
+            .when(dirty, |r| {
+                r.child(button(
+                    "save",
+                    "保存更改",
+                    true,
+                    t,
+                    cx.listener(|s, _, w, cx| s.save(w, cx)),
+                ))
+            })
+    }
+}
+impl Render for Center {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme(w);
+        let l = Layout::new(f32::from(w.viewport_size().width));
+        let dirty = self.model.as_ref().is_ok_and(Settings::dirty);
+        let body = match (self.page, &self.model) {
+            (Page::Home, _) => self.home(t, cx),
+            (Page::General, Ok(p)) => self.general(p, t, cx),
+            (Page::Brushes, Ok(p)) => self.brushes(p, t, cx),
+            (_, Err(e)) => group(t)
+                .p(px(11.))
+                .gap_1()
+                .child(strong("配置无法载入", 13., t.ink))
+                .child(text(e.clone(), 12., t.warn))
+                .child(text("原文件未修改。修复后请重新载入。", 12., t.muted)),
+        };
+        let content = col()
+            .min_w_0()
+            .flex_1()
+            .h_full()
+            .child(self.header(l, t, cx))
+            .child(
+                div()
+                    .id(match self.page {
+                        Page::Home => "home-body",
+                        Page::General => "general-body",
+                        Page::Brushes => "tools-body",
+                    })
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(col().w_full().px(px(l.inset)).pb(px(14.)).child(body)),
+            )
+            .when(self.page != Page::Home, |d| {
+                d.child(self.footer(l, t, dirty, cx))
+            })
+            .when(self.page == Page::Home && !self.status.is_empty(), |d| {
+                d.child(
+                    text(self.status.clone(), 12., t.warn)
+                        .px(px(l.inset))
+                        .py_1(),
+                )
+            });
         div()
             .flex()
             .flex_row()
@@ -623,121 +875,32 @@ impl Render for Center {
             .track_focus(&self.focus)
             .font_family("sans-serif")
             .size_full()
-            .gap_0()
-            .bg(rgb(BG))
-            .text_color(rgb(INK))
+            .bg(rgb(t.paper))
+            .text_color(rgb(t.ink))
             .on_action(|_: &Next, w, _| w.focus_next())
             .on_action(|_: &Prev, w, _| w.focus_prev())
             .on_action(cx.listener(|s, _: &Preferences, _, cx| s.switch(Page::General, cx)))
-            .on_action(cx.listener(|s, _: &Close, _, cx| {
-                if s.can_leave(cx) {
+            .on_action(cx.listener(|s, _: &Close, w, cx| {
+                if s.choosing_tool {
+                    s.choosing_tool = false;
+                    w.focus(&s.focus);
+                    cx.notify();
+                } else if s.can_leave(cx) {
                     cx.quit();
                 }
             }))
-            .on_action(cx.listener(|s, _: &Save, _, cx| s.save(cx)))
-            .child(side)
-            .child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0()
-                    .child(
-                        row()
-                            .justify_between()
-                            .px_4()
-                            .py_1()
-                            .flex_none()
-                            .child(
-                                label("BABRY    /    DESKTOP", 11., MUTED)
-                                    .flex_1()
-                                    .on_mouse_down(MouseButton::Left, |_, w, _| {
-                                        w.start_window_move()
-                                    }),
-                            )
-                            .child(button(
-                                "关闭",
-                                "close",
-                                false,
-                                cx.listener(|s, _, _, cx| {
-                                    if s.can_leave(cx) {
-                                        cx.quit();
-                                    }
-                                }),
-                            )),
-                    )
-                    .child(
-                        div()
-                            // 切页后不能沿用上一页滚动条，否则首页截图按钮可能已滚出视口。
-                            .id(match self.page {
-                                Page::Home => "home-body",
-                                Page::General => "general-body",
-                                Page::Brushes => "tools-body",
-                            })
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px_5()
-                            .py_2()
-                            .child(body),
-                    )
-                    .child(
-                        row()
-                            .flex_none()
-                            .flex_wrap()
-                            .bg(rgb(0xffffff))
-                            .border_t_1()
-                            .border_color(rgb(EDGE))
-                            .px_4()
-                            .py_2()
-                            .child(
-                                label(
-                                    if !self.status.is_empty() {
-                                        self.status.clone()
-                                    } else if dirty {
-                                        "有未保存的更改".into()
-                                    } else if self.page == Page::Home {
-                                        "截图前会关闭此窗口。".into()
-                                    } else {
-                                        "设置与 CLI 共用 config.toml".into()
-                                    },
-                                    12.,
-                                    if dirty { ACCENT } else { MUTED },
-                                )
-                                .flex_1()
-                                .min_w(px(100.)),
-                            )
-                            .when(self.page != Page::Home, |d| {
-                                d.child(button(
-                                    if dirty {
-                                        "撤销更改"
-                                    } else {
-                                        "重新载入"
-                                    },
-                                    "revert",
-                                    false,
-                                    cx.listener(|s, _, _, cx| {
-                                        if let Ok(p) = &mut s.model
-                                            && p.dirty()
-                                        {
-                                            p.revert();
-                                            s.status = "已撤销未保存的更改。".into();
-                                        } else {
-                                            s.model = load();
-                                            s.status.clear();
-                                        }
-                                        cx.notify();
-                                    }),
-                                ))
-                                .when(self.model.is_ok(), |d| {
-                                    d.child(button(
-                                        "保存设置",
-                                        "save",
-                                        true,
-                                        cx.listener(|s, _, _, cx| s.save(cx)),
-                                    ))
-                                })
-                            }),
-                    ),
-            )
+            .on_action(cx.listener(|s, _: &Save, w, cx| s.save(w, cx)))
+            .on_mouse_move(cx.listener(|s, e: &gpui::MouseMoveEvent, _, cx| {
+                if s.sliding {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        s.slide(e.position.x, cx);
+                    } else {
+                        s.sliding = false;
+                    }
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|s, _, _, _| s.sliding = false))
+            .child(self.sidebar(l, t, cx))
+            .child(content)
     }
 }
