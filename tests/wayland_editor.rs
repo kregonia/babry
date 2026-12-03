@@ -199,6 +199,27 @@ impl Input {
 fn pause(ms: u64) {
     thread::sleep(Duration::from_millis(ms));
 }
+/// 根据布局命中拖动把手，将整个底栏放到固定位置后再操作工具。
+fn park_toolbar(input: &Input, screen: (u32, u32)) -> (f64, f64) {
+    let ui = native_ui::EditorUi {
+        editing: true,
+        ..Default::default()
+    };
+    let selection = native_ui::BoxF {
+        width: screen.0 as f32,
+        height: screen.1 as f32,
+        ..Default::default()
+    };
+    let bar = ui.toolbar(screen, selection);
+    let from = (f64::from(bar.x) + 18., f64::from(bar.y) + 24.);
+    assert_eq!(
+        ui.hit(screen, selection, from),
+        Some(native_ui::Action::Grip)
+    );
+    let pos = (80., f64::from(screen.1) - 185.);
+    input.drag(from, (pos.0 + 18., pos.1 + 24.), 15);
+    pos
+}
 fn binary() -> std::ffi::OsString {
     std::env::var_os("BABRY_TEST_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_babry").into())
 }
@@ -316,8 +337,7 @@ fn preview_survives_buffer_retirement_and_rectangle_remapping() {
             .join("; ")
     };
     println!("before marks: {}", memory(editor.0.id()));
-    input.drag((20., h - 33.), (100., h - 160.), 15);
-    let (tx, ty) = (80., h - 185.);
+    let (tx, ty) = park_toolbar(&input, (output.width, output.height));
     input.click(tx + 105., ty + 25.);
     for cycle in 0..3 {
         for y in [h * 0.17, h * 0.32, h * 0.47] {

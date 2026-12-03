@@ -6,7 +6,7 @@ use crate::{
     settings::{self, Appearance, NAMES, Settings},
 };
 use babry::{
-    config::{self, NiriBorderWidth, ToolSizeConfig},
+    config::{self, NiriBorderWidth, OcrAfterCopy, ToolSizeConfig},
     daemon,
 };
 use gpui::{
@@ -24,6 +24,7 @@ pub enum Page {
     Home,
     General,
     Brushes,
+    Ocr,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -31,6 +32,7 @@ impl Page {
             Self::Home => "截图",
             Self::General => "常规设置",
             Self::Brushes => "标注工具",
+            Self::Ocr => "OCR 识别",
         }
     }
     fn icon(self) -> Icon {
@@ -38,6 +40,7 @@ impl Page {
             Self::Home => Icon::Capture,
             Self::General => Icon::Settings,
             Self::Brushes => Icon::Pencil,
+            Self::Ocr => Icon::Ocr,
         }
     }
     fn id(self) -> &'static str {
@@ -45,6 +48,7 @@ impl Page {
             Self::Home => "nav-capture",
             Self::General => "nav-general",
             Self::Brushes => "nav-tools",
+            Self::Ocr => "nav-ocr",
         }
     }
 }
@@ -78,7 +82,6 @@ pub struct Center {
     status: String,
     error: bool,
     tool: usize,
-    choosing_tool: bool,
     slider_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     sliding: bool,
     daemon: (String, bool),
@@ -116,7 +119,6 @@ impl Center {
             status: String::new(),
             error: false,
             tool: 0,
-            choosing_tool: false,
             slider_bounds: Rc::default(),
             sliding: false,
             daemon: daemon_state(),
@@ -137,7 +139,6 @@ impl Center {
     }
     pub fn switch(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.choosing_tool = false;
         self.sliding = false;
         if page == Page::Home {
             self.daemon = daemon_state();
@@ -240,22 +241,7 @@ impl Center {
                 })
                 .on_click(cx.listener(move |s, _, _, cx| s.switch(page, cx)))
         };
-        let brand = row()
-            .flex_none()
-            .h(px(54.))
-            .gap(px(8.))
-            .px(px(8.))
-            .child(
-                row()
-                    .size(px(25.))
-                    .justify_center()
-                    .rounded(px(6.))
-                    .bg(rgb(t.accent))
-                    .child(Icon::Mark.draw(17., t.on_accent)),
-            )
-            .child(strong("Babry", 16., t.ink))
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move());
-        let group_name = |s| caption(s, t).px(px(9.)).mb(px(4.));
+        let group_name = |s| text(s, 11.5, t.muted).px(px(9.)).mb(px(4.));
         col()
             .flex_none()
             .h_full()
@@ -264,13 +250,14 @@ impl Center {
             .border_r_1()
             .border_color(rgb(t.line))
             .px(px(8.))
-            .child(brand)
+            .pt(px(18.))
             .child(group_name("工作区"))
             .child(nav(Page::Home))
             .child(div().h(px(16.)).flex_none())
             .child(group_name("偏好设置"))
             .child(nav(Page::General))
             .child(nav(Page::Brushes))
+            .child(nav(Page::Ocr))
             .child(div().flex_1())
             .child(div().h(px(1.)).bg(rgb(t.line)))
             .child(
@@ -279,13 +266,13 @@ impl Center {
                     .h(px(36.))
                     .gap(px(6.))
                     .px(px(5.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(rgb(if self.daemon.1 { t.accent } else { t.muted })),
-                    )
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(
+                        if self.daemon.1 {
+                            t.hue(0x2a9480, 0x64c7b2)
+                        } else {
+                            t.muted
+                        },
+                    )))
                     .child(
                         text(self.daemon.0.clone(), 11., t.muted)
                             .min_w_0()
@@ -306,24 +293,39 @@ impl Center {
     fn header(&self, l: Layout, t: Theme, cx: &Context<Self>) -> Div {
         row()
             .flex_none()
-            .h(px(51.))
+            .h(px(62.))
             .px(px(l.inset))
             .justify_between()
             .child(
-                strong(self.page.title(), 18., t.ink)
+                col()
                     .flex_1()
+                    .child(strong(self.page.title(), 20., t.ink))
+                    .child(text(
+                        match self.page {
+                            Page::Home => "新建截图，或继续标注已有图片",
+                            Page::General => "保存后于下次截图生效，无需重启后台",
+                            Page::Brushes => "配置工具的默认值与可用范围",
+                            Page::Ocr => "管理文字识别入口与复制后的行为",
+                        },
+                        12.,
+                        t.muted,
+                    ))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             )
-            .child(icon_button(
-                "close",
-                Icon::Close,
-                t,
-                cx.listener(|s, _, _, cx| {
-                    if s.can_leave(cx) {
-                        cx.quit();
-                    }
-                }),
-            ))
+            .child(
+                icon_button(
+                    "close",
+                    Icon::Close,
+                    t,
+                    cx.listener(|s, _, _, cx| {
+                        if s.can_leave(cx) {
+                            cx.quit();
+                        }
+                    }),
+                )
+                .rounded_full()
+                .bg(rgb(t.control)),
+            )
     }
     fn home(&self, t: Theme, cx: &Context<Self>) -> Div {
         let action = |id: &'static str,
@@ -389,12 +391,13 @@ impl Center {
     }
     fn general(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let options = [
-            ("theme-system", "系统", Appearance::System),
+            ("theme-system", "跟随系统", Appearance::System),
             ("theme-light", "浅色", Appearance::Light),
             ("theme-dark", "深色", Appearance::Dark),
         ];
         let appearance = list_row()
-            .child(label("界面外观", t))
+            .child(tile(Icon::Sun, t))
+            .child(desc("界面外观", "仅影响截图工作台", t))
             .child(
                 cluster(t).children(options.into_iter().map(|(id, name, a)| {
                     segment(
@@ -412,6 +415,7 @@ impl Center {
                 })),
             );
         let folder = list_row()
+            .child(tile(Icon::Folder, t))
             .child(
                 col()
                     .min_w_0()
@@ -442,7 +446,7 @@ impl Center {
             })
             .child(button(
                 "dir-pick",
-                "选择…",
+                "选择目录…",
                 false,
                 t,
                 cx.listener(|s, _, _, cx| s.choose(true, cx)),
@@ -458,21 +462,25 @@ impl Center {
             s.changed(cx);
         };
         let border = group(t)
-            .child(list_row().child(label("吸附时包含边框", t)).child(toggle(
-                "border",
-                p.draft.niri.include_border,
-                t,
-                cx.listener(|s, _, _, cx| {
-                    if let Ok(p) = &mut s.model {
-                        p.draft.niri.include_border = !p.draft.niri.include_border;
-                    }
-                    s.changed(cx);
-                }),
-            )))
+            .child(
+                list_row()
+                    .child(desc("吸附时包含窗口边框", "使用滚轮可切换到窗口内容", t))
+                    .child(toggle(
+                        "border",
+                        p.draft.niri.include_border,
+                        t,
+                        cx.listener(|s, _, _, cx| {
+                            if let Ok(p) = &mut s.model {
+                                p.draft.niri.include_border = !p.draft.niri.include_border;
+                            }
+                            s.changed(cx);
+                        }),
+                    )),
+            )
             .child(divider(t))
             .child(
                 list_row()
-                    .child(label("外扩宽度", t))
+                    .child(label("外扩边框宽度", t))
                     .when(!auto, |r| {
                         r.child(icon_button(
                             "bw-less",
@@ -512,35 +520,76 @@ impl Center {
                             )),
                     ),
             );
-        let ocr = list_row().child(label("文字识别", t)).map(|r| {
-            if p.has_ocr {
-                r.child(toggle(
-                    "ocr",
-                    p.draft.ocr_enabled.unwrap_or(true),
-                    t,
-                    cx.listener(|s, _, _, cx| {
-                        if let Ok(p) = &mut s.model {
-                            p.draft.ocr_enabled = Some(!p.draft.ocr_enabled.unwrap_or(true));
-                        }
-                        s.changed(cx);
-                    }),
-                ))
-            } else {
-                r.child(text("未配置 OCR 后端", 12., t.muted))
-            }
-        });
         col()
-            .gap(px(14.))
+            .gap(px(13.))
             .child(section(
-                "应用",
+                "外观与存储",
                 group(t).child(appearance).child(divider(t)).child(folder),
                 t,
             ))
             .when(std::env::var_os("BABRY_SAVE_DIR").is_some(), |d| {
                 d.child(text("保存位置正在使用 BABRY_SAVE_DIR 的值。", 11.5, t.warn))
             })
-            .child(section("窗口选取 · niri", border, t))
-            .child(section("识别", group(t).child(ocr), t))
+            .child(section("智能选区 · Wayland / niri", border, t))
+            .child(section(
+                "OCR 文字识别",
+                group(t).child(self.ocr_rows(p, t, cx)),
+                t,
+            ))
+    }
+    fn ocr_rows(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        let ocr = list_row()
+            .child(tile(Icon::Ocr, t))
+            .child(desc(
+                "工具栏显示 OCR 按钮",
+                p.ocr_backend.unwrap_or("未配置识别后端"),
+                t,
+            ))
+            .map(|r| {
+                if p.ocr_backend.is_some() {
+                    r.child(toggle(
+                        "ocr",
+                        p.draft.ocr_enabled.unwrap_or(true),
+                        t,
+                        cx.listener(|s, _, _, cx| {
+                            if let Ok(p) = &mut s.model {
+                                p.draft.ocr_enabled = Some(!p.draft.ocr_enabled.unwrap_or(true));
+                            }
+                            s.changed(cx);
+                        }),
+                    ))
+                } else {
+                    r.child(text("未启用", 12., t.muted))
+                }
+            });
+        col().child(ocr).child(divider(t)).child(
+            list_row().child(label("复制后行为", t)).child(
+                cluster(t).children(
+                    [
+                        ("keep", "保留高亮块", OcrAfterCopy::Keep),
+                        ("close-ocr", "自动关闭", OcrAfterCopy::Close),
+                    ]
+                    .into_iter()
+                    .map(|(id, name, v)| {
+                        segment(
+                            id,
+                            name,
+                            p.draft.after_copy == v,
+                            t,
+                            cx.listener(move |s, _, _, cx| {
+                                if let Ok(p) = &mut s.model {
+                                    p.draft.after_copy = v;
+                                }
+                                s.changed(cx);
+                            }),
+                        )
+                    }),
+                ),
+            ),
+        )
+    }
+    fn ocr(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        col().gap(px(13.)).child(section("OCR 文字识别",group(t).child(self.ocr_rows(p,t,cx)),t)).child(card("识别后端",list_row().child(desc("外部命令或 Unix Socket","在 config.toml 的 [ocr] 中设置 command 或 socket 后，重新载入即可启用识别按钮。",t)),t))
     }
     fn adjust(&mut self, field: Field, step: i32, cx: &mut Context<Self>) {
         let key = NAMES[self.tool].0;
@@ -651,12 +700,26 @@ impl Center {
         let sections: [(&str, &[usize]); 4] = [
             ("笔迹", &[0, 1, 12]),
             ("形状", &[2, 3, 4, 5, 6]),
-            ("文字", &[7, 8]),
-            ("效果", &[9, 10, 11]),
+            ("标注", &[7, 8]),
+            ("隐私", &[9, 10, 11]),
+        ];
+        let icons = [
+            Icon::Pencil,
+            Icon::Highlighter,
+            Icon::Rectangle,
+            Icon::Square,
+            Icon::Circle,
+            Icon::Line,
+            Icon::Arrow,
+            Icon::Type,
+            Icon::Number,
+            Icon::Mosaic,
+            Icon::Blur,
+            Icon::Level,
+            Icon::Eraser,
         ];
         col()
-            .py(px(5.))
-            .gap(px(3.))
+            .gap(px(4.))
             .children(sections.into_iter().map(|(name, items)| {
                 row()
                     .px(px(11.))
@@ -666,22 +729,33 @@ impl Center {
                         row()
                             .flex_1()
                             .flex_wrap()
-                            .gap(px(2.))
+                            .gap(px(4.))
                             .children(items.iter().map(|&i| {
                                 let (key, name) = NAMES[i];
                                 hot(key, t)
                                     .flex()
-                                    .h(px(25.))
+                                    .h(px(23.))
+                                    .gap(px(4.))
                                     .items_center()
+                                    .flex_none()
                                     .px(px(6.))
-                                    .rounded(px(4.))
-                                    .when(i == self.tool, |s| s.bg(rgb(t.tint)))
-                                    .hover(move |s| s.bg(rgb(t.hover)))
-                                    .child(text(name, 12., t.ink))
-                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                    .rounded_full()
+                                    .bg(rgb(if i == self.tool { t.accent } else { t.control }))
+                                    .when(i != self.tool, |s| s.hover(move |s| s.bg(rgb(t.hover))))
+                                    .child(icons[i].draw(
+                                        13.,
+                                        if i == self.tool { t.on_accent } else { t.ink },
+                                    ))
+                                    .child(
+                                        text(
+                                            name,
+                                            12.,
+                                            if i == self.tool { t.on_accent } else { t.ink },
+                                        )
+                                        .whitespace_nowrap(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, _, cx| {
                                         s.tool = i;
-                                        s.choosing_tool = false;
-                                        w.focus(&s.focus);
                                         s.changed(cx);
                                     }))
                             })),
@@ -689,42 +763,15 @@ impl Center {
             }))
     }
     fn brushes(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
-        let (key, name) = NAMES[self.tool];
+        let (key, _) = NAMES[self.tool];
         let mut tools = p.draft.tools;
         let r = *settings::range(&mut tools, key);
-        let selector = hot("choose-tool", t)
-            .flex()
-            .items_center()
-            .h(px(26.))
-            .px(px(8.))
-            .gap(px(7.))
-            .rounded(px(5.))
-            .bg(rgb(t.control))
-            .hover(move |s| s.bg(rgb(t.hover)))
-            .child(text(name, 12., t.ink))
-            .child(
-                (if self.choosing_tool {
-                    Icon::Up
-                } else {
-                    Icon::Down
-                })
-                .draw(12., t.muted),
-            )
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.choosing_tool = !s.choosing_tool;
-                cx.notify();
-            }));
         let name = match key {
             "text" | "number" => "默认字号",
             "blur_strength" => "默认强度",
             _ => "默认粗细",
         };
-        let params = group(t)
-            .child(list_row().child(label("工具", t)).child(selector))
-            .when(self.choosing_tool, |d| {
-                d.child(divider(t)).child(self.picker(t, cx))
-            })
-            .child(divider(t))
+        let params = col()
             .child(list_row().child(label(name, t)).child(self.stepper(
                 "default",
                 Field::Default,
@@ -735,20 +782,21 @@ impl Center {
             .child(
                 col()
                     .px(px(11.))
-                    .pb(px(9.))
+                    .gap(px(3.))
                     .child(self.slider(r, t, cx))
                     .child(artwork::tool_sample(key, r.default, t)),
             );
         col()
-            .gap(px(14.))
-            .child(section("工具预设", params, t))
-            .child(section(
+            .gap(px(9.))
+            .child(card("选择工具", self.picker(t, cx), t))
+            .child(card("默认参数与实时预览", params, t))
+            .child(card(
                 if key == "blur_strength" {
                     "可用范围 · 强度"
                 } else {
                     "可用范围 · px"
                 },
-                group(t)
+                col()
                     .child(list_row().child(label("最小值", t)).child(self.stepper(
                         "min",
                         Field::Min,
@@ -813,14 +861,26 @@ impl Center {
                     cx.notify();
                 }),
             ))
-            .when(dirty, |r| {
-                r.child(button(
-                    "save",
-                    "保存更改",
-                    true,
-                    t,
-                    cx.listener(|s, _, w, cx| s.save(w, cx)),
-                ))
+            .map(|r| {
+                if dirty {
+                    r.child(button(
+                        "save",
+                        "保存更改",
+                        true,
+                        t,
+                        cx.listener(|s, _, w, cx| s.save(w, cx)),
+                    ))
+                } else {
+                    r.child(
+                        row()
+                            .flex_none()
+                            .h(px(26.))
+                            .px(px(10.))
+                            .rounded(px(5.))
+                            .bg(rgb(t.control))
+                            .child(text("保存更改", 12., t.muted)),
+                    )
+                }
             })
     }
 }
@@ -833,6 +893,7 @@ impl Render for Center {
             (Page::Home, _) => self.home(t, cx),
             (Page::General, Ok(p)) => self.general(p, t, cx),
             (Page::Brushes, Ok(p)) => self.brushes(p, t, cx),
+            (Page::Ocr, Ok(p)) => self.ocr(p, t, cx),
             (_, Err(e)) => group(t)
                 .p(px(11.))
                 .gap_1()
@@ -851,6 +912,7 @@ impl Render for Center {
                         Page::Home => "home-body",
                         Page::General => "general-body",
                         Page::Brushes => "tools-body",
+                        Page::Ocr => "ocr-body",
                     })
                     .flex_1()
                     .min_h_0()
@@ -880,12 +942,8 @@ impl Render for Center {
             .on_action(|_: &Next, w, _| w.focus_next())
             .on_action(|_: &Prev, w, _| w.focus_prev())
             .on_action(cx.listener(|s, _: &Preferences, _, cx| s.switch(Page::General, cx)))
-            .on_action(cx.listener(|s, _: &Close, w, cx| {
-                if s.choosing_tool {
-                    s.choosing_tool = false;
-                    w.focus(&s.focus);
-                    cx.notify();
-                } else if s.can_leave(cx) {
+            .on_action(cx.listener(|s, _: &Close, _, cx| {
+                if s.can_leave(cx) {
                     cx.quit();
                 }
             }))

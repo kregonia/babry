@@ -1,6 +1,6 @@
 # Babry 工作台（预览）
 
-分支 `experimental/gpui-center`，基于 Babry 0.3.1。固定左栏把「截图」和「偏好设置」分开；右栏用同一套标题、列表和控件。窗口较窄时只缩小侧栏和内边距，不隐藏导航文字。常规设置和工具页下方的保存栏独立于滚动内容。
+分支 `experimental/gpui-center`，基于 Babry 0.3.1。左上角不显示 Logo，固定左栏直接从「工作区」开始。常规设置按「外观与存储」「智能选区」「OCR 文字识别」分组，标注工具按笔迹、形状、标注、隐私排列为可直接点选的标签。窗口较窄时只缩小侧栏和内边距，不隐藏导航文字。常规设置和工具页下方的保存栏独立于滚动内容。
 
 | 页面 | 浅色 | 深色 |
 | --- | --- | --- |
@@ -8,7 +8,7 @@
 | 常规设置 | [设置列表](../docs/images/gpui-preview/general.png) | [设置列表](../docs/images/gpui-preview/general-dark.png) |
 | 标注工具 | [画笔设置](../docs/images/gpui-preview/tools-light.png) | [保存后的 10 px 画笔](../docs/images/gpui-preview/saved-settings.png) |
 
-以上为 KWin Wayland 交互测试中的桌面截图，仅裁去窗口外的背景。
+另见 [OCR 设置](../docs/images/gpui-preview/ocr.png) 和 [原生截图底栏与形状菜单](../docs/images/gpui-preview/toolbar.png)。截图均裁自 KWin Wayland 交互测试中的实际桌面。底栏沿用原生矢量图标、把手和独立子菜单；宽屏时快捷色与工具同排，下一行显示粗细／字号，空间不足时色板回到参数行。
 
 ## 启动
 
@@ -30,9 +30,11 @@
 
 | 阶段 | KWin Wayland | X11（rootful Xwayland + Openbox） |
 | --- | ---: | ---: |
-| 空闲后台 | 5.96 | 5.99 |
-| 工作台／设置 | 55.42 | 54.47 |
-| 全屏编辑 | 43.70 | 69.08 |
-| 区域截图流程（含交接） | 59.60 | 69.17 |
+| 空闲后台 | 6.00 | 6.00 |
+| 工作台／设置 | 55.57 | 54.09 |
+| 全屏编辑 | 43.90 | 69.60 |
+| 区域截图流程（含交接） | 59.93 | 71.16 |
 
-两端均以真实指针拖动滑杆、键盘微调到 10 px，在导出 PNG 中测得笔迹宽度 **10 个物理像素**。真实交互回归 `gpui_settings_capture_and_memory` 会发送输入，请只在专用桌面运行。
+严格入口分两次独立验收：包含核显共享内存在内的 cgroup `memory.peak` 与 RSS 不同。Wayland 后台／工作台子组峰值 **61.03 MB**，全流程父组 **78.03 MB**；X11 分别为 **68.16 MB** 和 **70.68 MB**，两次 `oom_kill` 均为 0。
+
+两端均以真实指针拖动滑杆、键盘微调到 10 px，在导出 PNG 中测得笔迹宽度 **10 个物理像素**，并验证通过底栏形状菜单和快捷色绘制的蓝色矩形。真实交互回归 `gpui_settings_capture_and_memory` 会发送输入，请只在专用桌面运行。

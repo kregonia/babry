@@ -93,7 +93,7 @@ impl PreviewDesk {
     }
 }
 
-/// 用侧栏、内容底色和品牌图标测量实景窗口，不假设窗口位置或 X11 DPI。
+/// 从侧栏选中行和纸张底色测量窗口，不假设窗口位置、品牌图标或 X11 DPI。
 fn preview_geometry(image: &ShmImage) -> (f64, f64, f64, f64, f64) {
     fn bounds(image: &ShmImage, area: RectPx, color: [u8; 3]) -> RectPx {
         let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, 0, 0);
@@ -111,14 +111,10 @@ fn preview_geometry(image: &ShmImage) -> (f64, f64, f64, f64, f64) {
         RectPx::new(l, t, (r - l + 1) as u32, (b - t + 1) as u32)
     }
     let full = RectPx::new(0, 0, image.width(), image.height());
-    let rail = bounds(image, full, [240, 242, 245]);
-    let page = bounds(image, full, [250, 250, 251]);
-    let logo = bounds(
-        image,
-        RectPx::new(rail.x, rail.y, rail.width, rail.height / 7),
-        [49, 95, 157],
-    );
-    let scale = ((f64::from(logo.width) / 25.) * 12.).round() / 12.;
+    let rail = bounds(image, full, [238, 242, 248]);
+    let page = bounds(image, full, [249, 250, 252]);
+    let selected = bounds(image, rail, [217, 230, 250]);
+    let scale = ((f64::from(selected.height) / 32.) * 12.).round() / 12.;
     assert!((0.9..=4.).contains(&scale));
     let w = f64::from(page.right() - rail.x) / scale;
     assert!(
@@ -232,17 +228,24 @@ fn gpui_settings_capture_and_memory() {
     reopen.wait();
     pause(150);
     desk.shot(&dir.join("general.png"));
-    desk.click(nav(190.));
+    desk.click(nav(154.));
     pause(180);
     desk.shot(&dir.join("tools-light.png"));
     // 切换主题即时预览；实际点击保存后关闭并重新进入，验证不是只改了窗口配色。
-    desk.click(nav(157.));
-    desk.click(ui(w - inset - 32., 91.));
+    desk.click(nav(186.));
+    pause(120);
+    desk.shot(&dir.join("ocr.png"));
+    desk.click(ui(w - inset - 36., 148.));
+    desk.click(nav(122.));
+    desk.click(ui(w - inset - 32., 105.));
     pause(140);
     desk.click(ui(w - 53., h - 21.));
     pause(100);
     let saved = std::fs::read_to_string(&file).unwrap();
-    assert!(saved.contains("dark"), "外观未保存：{saved}");
+    assert!(
+        saved.contains("dark") && saved.contains("after_copy = \"close\""),
+        "外观或 OCR 设置未保存：{saved}"
+    );
     desk.key(1, "Escape", false);
     gui.wait();
     gui = launch("--settings");
@@ -255,28 +258,43 @@ fn gpui_settings_capture_and_memory() {
         )[..3],
         [25, 29, 34]
     );
-    desk.click(nav(90.));
+    desk.click(nav(54.));
     pause(160);
     desk.shot(&dir.join("home-dark.png"));
-    desk.click(nav(190.));
+    desk.click(nav(154.));
     pause(150);
-    desk.click(ui(w - inset - 36., 91.));
-    pause(100);
-    desk.shot(&dir.join("tool-picker.png"));
-    desk.key(1, "Escape", false);
+    // 直接点选常显标签，确认选中底色换到矩形，再返回画笔。
+    let chip_x = rail + inset + 64.;
+    desk.click(ui(chip_x, 130.));
+    let shapes = desk.shot(&dir.join("tool-rectangle.png"));
+    // 不取圆角边缘的单个像素，X11 高 DPI 的抗锯齿可能改变该像素。
+    let selected_pixels = |image: &ShmImage, y: u32| {
+        (0..36)
+            .flat_map(|dx| (y..y + 14).map(move |dy| (dx, dy)))
+            .filter(|&(dx, dy)| {
+                let [r, g, b, _] = image.rgba(
+                    (origin.0 + (chip_x - 12. + f64::from(dx)) * origin.2) as u32,
+                    (origin.1 + f64::from(dy) * origin.2) as u32,
+                );
+                // GPUI 在不同输入后端可能仍显示按下态，比较蓝色底的明度与色差。
+                r > 120 && b > 190 && b.saturating_sub(g) > 40 && g.saturating_sub(r) > 20
+            })
+            .count()
+    };
     assert!(
-        gui.0.try_wait().unwrap().is_none(),
-        "Esc 应先收起工具选择器"
+        selected_pixels(&shapes, 124) > 150 && selected_pixels(&shapes, 97) < 30,
+        "矩形标签应该取代画笔成为选中项"
     );
+    desk.click(ui(chip_x, 103.));
     let tools = desk.shot(&dir.join("tools.png"));
     let scale = f64::from(desk.output.scale);
     let (l, r, y) = preview_slider(
         &tools,
         RectPx::new(
             (origin.0 + (rail + inset) * origin.2) as i32,
-            (origin.1 + 130. * origin.2) as i32,
+            (origin.1 + 234. * origin.2) as i32,
             ((w - rail - 2. * inset) * origin.2) as u32,
-            (39. * origin.2) as u32,
+            ((h.min(355.) - 35. - 234.) * origin.2) as u32,
         ),
     );
     let at = |v: f64| {
@@ -301,10 +319,10 @@ fn gpui_settings_capture_and_memory() {
         "{text}"
     );
     desk.shot(&dir.join("saved-settings.png"));
-    desk.click(nav(90.));
+    desk.click(nav(54.));
     pause(160);
     meter.phase(gui_memory::HANDOFF);
-    desk.click(ui(rail + inset + 85., 140.));
+    desk.click(ui(rail + inset + 85., 151.));
     gui.wait();
     let busy = || {
         babry::daemon::send(&babry::daemon::Request::Status)
@@ -335,6 +353,27 @@ fn gpui_settings_capture_and_memory() {
     desk.drag((260., 280.), (620., 280.));
     pause(160);
     desk.shot(&dir.join("editor.png"));
+    let active = native_ui::EditorUi {
+        editing: true,
+        tool: 1,
+        ..Default::default()
+    };
+    let find = |action| {
+        let b = active.toolbar(screen, selection);
+        (0..b.width as u32)
+            .map(|i| (f64::from(b.x) + f64::from(i), f64::from(b.y) + 24.))
+            .find(|&p| active.hit(screen, selection, p) == Some(action))
+            .unwrap()
+    };
+    let more = find(native_ui::Action::Open(native_ui::Menu::Shapes));
+    desk.click((more.0 + 4., more.1));
+    pause(160);
+    desk.shot(&dir.join("toolbar-menu.png"));
+    let menu = active.menu_box(screen, selection, native_ui::Menu::Shapes);
+    desk.click((f64::from(menu.x) + 60., f64::from(menu.y) + 24.));
+    let blue = find(native_ui::Action::Color(native_ui::QUICK_COLORS[2]));
+    desk.click((blue.0 + 10., blue.1));
+    desk.drag((680., 340.), (820., 410.));
     desk.key(31, "s", true);
     let wait_idle = || {
         let until = Instant::now() + Duration::from_secs(8);
@@ -361,6 +400,13 @@ fn gpui_settings_capture_and_memory() {
     let thick = (px(240.)..px(320.))
         .filter(|&y| red(png.rgba(px(460.), y)) && !red(baseline.rgba(px(460.), y)))
         .count();
+    assert!(
+        (px(330.)..px(351.)).any(|y| {
+            let c = png.rgba(px(750.), y);
+            c[2] > 230 && c[0] < 45 && c[1] > 100 && c[1] < 160
+        }),
+        "选择快捷色后应导出蓝色矩形"
+    );
     println!("导出笔迹宽度 {thick} 物理像素");
     assert!((thick as f64 - 10. * scale).abs() <= 1.0);
     // 原工作台范围内逐点对比桌面背景，不能把 GPUI 窗口或标注工具栏导出。
@@ -372,7 +418,9 @@ fn gpui_settings_capture_and_memory() {
         for x in (origin.0 as u32..((origin.0 + origin.2 * (w - 25.)) as u32).min(png.width()))
             .step_by(6)
         {
-            if (px(250.)..=px(630.)).contains(&x) && (px(270.)..=px(290.)).contains(&y) {
+            if ((px(250.)..=px(630.)).contains(&x) && (px(270.)..=px(290.)).contains(&y))
+                || ((px(670.)..=px(830.)).contains(&x) && (px(330.)..=px(420.)).contains(&y))
+            {
                 continue;
             }
             let (a, b) = (baseline.rgba(x, y), png.rgba(x, y));

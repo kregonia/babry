@@ -37,8 +37,24 @@ fn selection_tools_clipboard_pin_and_shortcuts() {
     input.click(f64::from(menu.x) + 75., f64::from(menu.y) + 97.);
     input.drag((left + 155., top + 25.), (left + 255., top + 120.), 40);
     input.click(tx + 105., ty + 25.);
-    input.click(tx + 295., ty + 68.);
     ui.tool = 1;
+    let active_bar = ui.toolbar((output.width, output.height), selection);
+    let more = [24., 66.]
+        .into_iter()
+        .flat_map(|dy| {
+            (0..active_bar.width as u32).map(move |i| {
+                (
+                    f64::from(active_bar.x) + f64::from(i),
+                    f64::from(active_bar.y) + dy,
+                )
+            })
+        })
+        .find(|&p| {
+            ui.hit((output.width, output.height), selection, p)
+                == Some(native_ui::Action::Open(native_ui::Menu::Colors))
+        })
+        .unwrap();
+    input.click(more.0 + 5., more.1);
     let palette = ui.menu_box(
         (output.width, output.height),
         selection,

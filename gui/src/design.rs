@@ -24,16 +24,16 @@ pub struct Theme {
 impl Theme {
     pub const LIGHT: Self = Self {
         dark: false,
-        rail: 0xf0f2f5,
-        paper: 0xfafafb,
+        rail: 0xeef2f8,
+        paper: 0xf9fafc,
         surface: 0xffffff,
         ink: 0x232831,
         muted: 0x626b78,
         line: 0xdfe2e8,
         control: 0xeff1f5,
         hover: 0xe8ecf2,
-        accent: 0x315f9d,
-        tint: 0xdce6f4,
+        accent: 0x325c9d,
+        tint: 0xd9e6fa,
         on_accent: 0xffffff,
         warn: 0x875118,
     };
@@ -101,7 +101,7 @@ pub fn strong(s: impl Into<SharedString>, n: f32, color: u32) -> Div {
     text(s, n, color).font_weight(FontWeight::SEMIBOLD)
 }
 pub fn caption(s: &'static str, t: Theme) -> Div {
-    strong(s, 11.5, t.muted)
+    strong(s, 12., t.ink)
 }
 pub fn group(t: Theme) -> Div {
     col()
@@ -125,7 +125,7 @@ pub fn divider(t: Theme) -> Div {
 pub fn list_row() -> Div {
     row()
         .flex_none()
-        .min_h(px(36.))
+        .min_h(px(39.))
         .gap(px(8.))
         .px(px(11.))
         .py(px(4.))
@@ -136,6 +136,21 @@ pub fn desc(title: &'static str, help: impl Into<SharedString>, t: Theme) -> Div
         .flex_1()
         .child(strong(title, 13., t.ink))
         .child(text(help, 11.5, t.muted))
+}
+pub fn tile(icon: Icon, t: Theme) -> Div {
+    row()
+        .flex_none()
+        .justify_center()
+        .size(px(26.))
+        .rounded(px(6.))
+        .bg(rgb(t.control))
+        .child(icon.draw(15., t.ink))
+}
+pub fn card(title: &'static str, body: Div, t: Theme) -> Div {
+    group(t)
+        .py(px(8.))
+        .child(caption(title, t).px(px(11.)).mb(px(4.)))
+        .child(body)
 }
 pub fn label(title: &'static str, t: Theme) -> Div {
     text(title, 13., t.ink).flex_1().min_w_0()

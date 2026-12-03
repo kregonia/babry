@@ -282,7 +282,41 @@ struct ToolbarLayout {
     dividers: Vec<f32>,
     shapes_anchor: f32,
     effects_anchor: f32,
-    colors_anchor: f32,
+    /// 宽屏时色板并入主行；窄屏保留参数行上的紧凑色板。
+    top_colors: bool,
+}
+impl ToolbarLayout {
+    fn color_box(&self, index: usize) -> BoxF {
+        if self.top_colors {
+            let x = self.dividers[0] + 7.;
+            BoxF {
+                x: x + index as f32 * 25.,
+                y: self.bounds.y + 8.,
+                width: 24.,
+                height: 32.,
+            }
+        } else {
+            let offset = if index == QUICK_COLORS.len() {
+                280.
+            } else {
+                312. + index as f32 * 25.
+            };
+            BoxF {
+                x: self.bounds.x + offset,
+                y: self.bounds.y + 52.,
+                width: 24.,
+                height: 28.,
+            }
+        }
+    }
+    fn params_x(&self) -> f32 {
+        self.bounds.x
+            + if self.top_colors {
+                (self.bounds.width - 348.) / 2.
+            } else {
+                0.
+            }
+    }
 }
 
 impl EditorUi {
@@ -400,7 +434,11 @@ impl EditorUi {
         content_w += pad_x;
 
         let max_w = (screen.0 as f32 - 16.0).max(1.0);
-        let width = content_w.max(520.0).min(max_w);
+        let palette_w = 25. * (QUICK_COLORS.len() + 1) as f32 + div_space;
+        let top_colors = content_w + palette_w <= max_w;
+        let width = (content_w + if top_colors { palette_w } else { 0. })
+            .max(520.0)
+            .min(max_w);
         let height = if self.tool == 0 {
             48.0
         } else if self.tool == 8 && self.effect == 1 {
@@ -418,7 +456,7 @@ impl EditorUi {
             } else {
                 (selection.y + selection.height - height - 12.0).max(8.0)
             };
-            (selection.x, y)
+            (selection.x + (selection.width - width) * 0.5, y)
         });
         let bounds = BoxF {
             x: snap(
@@ -482,6 +520,10 @@ impl EditorUi {
                 None => {
                     dividers.push(cursor + div_space * 0.5);
                     cursor += div_space;
+                    if top_colors && dividers.len() == 1 {
+                        cursor += palette_w;
+                        dividers.push(cursor - div_space * 0.5);
+                    }
                 }
             }
         }
@@ -493,7 +535,7 @@ impl EditorUi {
             dividers,
             shapes_anchor,
             effects_anchor,
-            colors_anchor: bounds.x + 280.0,
+            top_colors,
         }
     }
 
@@ -507,7 +549,10 @@ impl EditorUi {
         let (anchor_x, anchor_y, width, height) = match menu {
             Menu::Shapes => (layout.shapes_anchor, toolbar.y + 8.0, 160.0, 194.0),
             Menu::Effects => (layout.effects_anchor, toolbar.y + 8.0, 160.0, 86.0),
-            Menu::Colors => (layout.colors_anchor, toolbar.y + 52.0, 278.0, 174.0),
+            Menu::Colors => {
+                let anchor = layout.color_box(QUICK_COLORS.len());
+                (anchor.x, anchor.y, 278., 174.)
+            }
         };
         let y = if anchor_y >= height + 8.0 {
             anchor_y - height - 8.0
@@ -587,12 +632,22 @@ impl EditorUi {
                 controls.push((chev_box, Action::Open(menu)));
             }
         }
+        if self.tool != 0 || layout.top_colors {
+            for (i, color) in QUICK_COLORS.into_iter().enumerate() {
+                controls.push((layout.color_box(i), Action::Color(color)));
+            }
+            controls.push((
+                layout.color_box(QUICK_COLORS.len()),
+                Action::Open(Menu::Colors),
+            ));
+        }
         if self.tool != 0 {
             let y = b.y + 52.0;
+            let x = layout.params_x();
             controls.extend([
                 (
                     BoxF {
-                        x: b.x + 48.0,
+                        x: x + 48.0,
                         y,
                         width: 132.0,
                         height: 28.0,
@@ -601,34 +656,14 @@ impl EditorUi {
                 ),
                 (
                     BoxF {
-                        x: b.x + 188.0,
+                        x: x + 188.0,
                         y,
                         width: 48.0,
                         height: 28.0,
                     },
                     Action::Number,
                 ),
-                (
-                    BoxF {
-                        x: b.x + 280.0,
-                        y,
-                        width: 24.0,
-                        height: 28.0,
-                    },
-                    Action::Open(Menu::Colors),
-                ),
             ]);
-            for (i, color) in QUICK_COLORS.into_iter().enumerate() {
-                controls.push((
-                    BoxF {
-                        x: b.x + 312.0 + i as f32 * 25.0,
-                        y,
-                        width: 24.0,
-                        height: 28.0,
-                    },
-                    Action::Color(color),
-                ));
-            }
             if self.tool == 8 && self.effect == 1 {
                 let sy = b.y + 92.0;
                 controls.push((
@@ -731,7 +766,8 @@ impl EditorUi {
     }
 
     pub fn slider(&mut self, screen: (u32, u32), selection: BoxF, p: (f64, f64), strength: bool) {
-        let b = self.toolbar(screen, selection);
+        let layout = self.layout_spec(screen, selection);
+        let b = layout.bounds;
         let range = if strength {
             self.strength_range()
         } else {
@@ -740,7 +776,7 @@ impl EditorUi {
         let (x, w) = if strength {
             (b.x + 65.0, b.width - 140.0)
         } else {
-            (b.x + 48.0, 132.0)
+            (layout.params_x() + 48.0, 132.0)
         };
         let (min, max) = (range.min as f32, range.max as f32);
         let fraction = ((p.0 as f32 - x) / w).clamp(0.0, 1.0);
@@ -1576,7 +1612,7 @@ pub fn draw_toolbar(
     let mut p = painter(bytes, size, transform)?;
     let layout = ui.layout_spec(logical, s);
     let b = layout.bounds;
-    p.panel(b, 14.0, backdrop);
+    p.panel_glass(b, 12., backdrop, [41, 46, 57, 213], [25, 29, 39, 218]);
     let hovered = ui.hit(logical, s, ui.pointer);
 
     if hovered == Some(Action::Grip) {
@@ -1652,15 +1688,21 @@ pub fn draw_toolbar(
             _ => slot.icon,
         };
         let color = if slot.action == Action::Cancel {
-            if hovered == Some(Action::Cancel) {
-                [255, 168, 168, 255]
-            } else {
-                [255, 132, 132, 255]
-            }
+            p.rect(
+                slot.rect.inset(5.),
+                11.,
+                if split_hovered {
+                    [255, 152, 145, 255]
+                } else {
+                    [238, 116, 112, 255]
+                },
+            );
+            [56, 29, 31, 255]
         } else if selected || hovered == Some(slot.action) {
             WHITE
         } else if slot.action == Action::Copy {
-            [140, 204, 255, 255]
+            p.rect(slot.rect, 8., [255, 255, 255, 22]);
+            WHITE
         } else {
             INK
         };
@@ -1697,7 +1739,35 @@ pub fn draw_toolbar(
         p.line((*x, b.y + 13.0), (*x, b.y + 35.0), [255, 255, 255, 34], 1.0);
     }
 
+    if ui.tool != 0 || layout.top_colors {
+        for (i, color) in QUICK_COLORS.into_iter().enumerate() {
+            let dot = layout.color_box(i);
+            p.swatch(dot, color, color == ui.color, dot.contains(ui.pointer));
+        }
+        let slot = layout.color_box(QUICK_COLORS.len());
+        let rainbow = BoxF {
+            x: slot.x + (slot.width - 17.) / 2.,
+            y: slot.y + (slot.height - 17.) / 2.,
+            width: 17.,
+            height: 17.,
+        };
+        p.gradient(
+            rainbow,
+            8.5,
+            &[
+                SWATCHES[0],
+                SWATCHES[1],
+                SWATCHES[2],
+                SWATCHES[3],
+                SWATCHES[6],
+                SWATCHES[7],
+                SWATCHES[8],
+            ],
+        );
+        p.border(rainbow, 8.5, [255, 255, 255, 185], 1.);
+    }
     if ui.tool != 0 {
+        let x = layout.params_x();
         p.line(
             (b.x + 12.0, b.y + 47.0),
             (b.x + b.width - 12.0, b.y + 47.0),
@@ -1712,7 +1782,7 @@ pub fn draw_toolbar(
             } else {
                 "粗细"
             },
-            b.x + 12.0,
+            x + 12.0,
             y + 6.0,
             11.5,
             [184, 198, 218, 255],
@@ -1721,7 +1791,7 @@ pub fn draw_toolbar(
         draw_slider(
             &mut p,
             BoxF {
-                x: b.x + 48.0,
+                x: x + 48.0,
                 y,
                 width: 132.0,
                 height: 28.0,
@@ -1740,7 +1810,7 @@ pub fn draw_toolbar(
             &mut p,
             fonts,
             BoxF {
-                x: b.x + 188.0,
+                x: x + 188.0,
                 y,
                 width: 48.0,
                 height: 28.0,
@@ -1748,52 +1818,18 @@ pub fn draw_toolbar(
             &value,
             ui.number_input.as_ref().is_some_and(|(s, _)| !*s),
         );
-        p.text(
-            fonts,
-            "px",
-            b.x + 242.0,
-            y + 7.0,
-            11.0,
-            [138, 154, 178, 255],
-        );
+        p.text(fonts, "px", x + 242.0, y + 7.0, 11.0, [138, 154, 178, 255]);
         p.line(
-            (b.x + 268.0, y + 4.0),
-            (b.x + 268.0, y + 24.0),
+            (x + 268.0, y + 4.0),
+            (x + 268.0, y + 24.0),
             [255, 255, 255, 28],
             1.0,
         );
-        let rainbow = BoxF {
-            x: b.x + 282.0,
-            y: y + 4.0,
-            width: 20.0,
-            height: 20.0,
-        };
-        p.gradient(
-            rainbow,
-            10.0,
-            &[
-                SWATCHES[0],
-                SWATCHES[1],
-                SWATCHES[2],
-                SWATCHES[3],
-                SWATCHES[6],
-                SWATCHES[7],
-                SWATCHES[8],
-            ],
-        );
-        p.border(rainbow, 10.0, [255, 255, 255, 200], 1.25);
-        for (i, color) in QUICK_COLORS.into_iter().enumerate() {
-            let boxf = BoxF {
-                x: b.x + 312.0 + i as f32 * 25.0,
-                y,
-                width: 24.0,
-                height: 28.0,
-            };
-            p.swatch(boxf, color, color == ui.color, boxf.contains(ui.pointer));
-        }
         let label = match ui.tool {
-            1 => "画笔".into(),
+            1 => "自由笔".into(),
             2 => "矩形".into(),
+            4 => "直线".into(),
+            5 => "箭头".into(),
             7 => "荧光笔".into(),
             8 if ui.effect == 1 => "高斯模糊".into(),
             8 => "马赛克".into(),
@@ -1805,7 +1841,11 @@ pub fn draw_toolbar(
             _ => String::new(),
         };
         let label_w = fonts.measure(&label, 11.5, 200.0).0;
-        let label_x = (b.x + b.width - 14.0 - label_w).max(b.x + 444.0);
+        let label_x = if layout.top_colors {
+            x + 279.
+        } else {
+            (b.x + b.width - 14.0 - label_w).max(b.x + 444.0)
+        };
         p.text(fonts, &label, label_x, y + 6.5, 11.5, [184, 198, 218, 255]);
         if ui.tool == 8 && ui.effect == 1 {
             let y = b.y + 92.0;
@@ -2124,6 +2164,56 @@ mod shape_menu_tests {
         );
     }
 
+    #[test]
+    fn palette_reflows_without_losing_hit_targets_or_slider_endpoints() {
+        let selection = BoxF {
+            x: 100.,
+            y: 80.,
+            width: 500.,
+            height: 300.,
+        };
+        for (screen, wide) in [((1920, 1080), true), ((720, 600), false)] {
+            let mut ui = EditorUi {
+                editing: true,
+                tool: 1,
+                ..Default::default()
+            };
+            let layout = ui.layout_spec(screen, selection);
+            assert_eq!(layout.top_colors, wide);
+            let center = |r: BoxF| {
+                (
+                    f64::from(r.x + r.width / 2.),
+                    f64::from(r.y + r.height / 2.),
+                )
+            };
+            for (i, expected) in QUICK_COLORS
+                .into_iter()
+                .map(Action::Color)
+                .chain([Action::Open(Menu::Colors)])
+                .enumerate()
+            {
+                let dot = layout.color_box(i);
+                assert_eq!(dot.y < layout.bounds.y + 48., wide);
+                assert_eq!(ui.hit(screen, selection, center(dot)), Some(expected));
+            }
+            let (track, _) = ui
+                .controls_from(&layout)
+                .into_iter()
+                .find(|(_, a)| *a == Action::Width)
+                .unwrap();
+            assert_eq!(
+                ui.hit(screen, selection, center(track)),
+                Some(Action::Width)
+            );
+            for (pos, value) in [
+                (track.x, ui.value_range().min),
+                (track.x + track.width, ui.value_range().max),
+            ] {
+                ui.slider(screen, selection, (f64::from(pos), center(track).1), false);
+                assert_eq!(ui.value(), value);
+            }
+        }
+    }
     #[test]
     fn frosted_glass_blurs_underlying_shm_colors_within_toolbar() {
         let (pw, ph) = (400u32, 200u32);

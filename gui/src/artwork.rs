@@ -24,11 +24,12 @@ pub fn tool_sample(key: &'static str, value: u32, t: Theme) -> Div {
             match key {
                 "pen" | "highlighter" | "eraser" => {
                     let mut a = PathBuilder::stroke(px(width));
-                    a.move_to(p(-46., 3.));
-                    a.cubic_bezier_to(p(-4., 0.), p(-25., -8.), p(-18., -7.));
-                    a.cubic_bezier_to(p(46., -3.), p(12., 8.), p(26., 6.));
+                    let x = (f32::from(b.size.width) * 0.31).min(150.);
+                    a.move_to(p(-x, 6.));
+                    a.cubic_bezier_to(p(-x * 0.1, 0.), p(-x * 0.45, -14.), p(-x * 0.25, -11.));
+                    a.cubic_bezier_to(p(x, -6.), p(x * 0.22, 15.), p(x * 0.60, 6.));
                     paint(w, a);
-                    for (x, y) in [(-46., 3.), (46., -3.)] {
+                    for (x, y) in [(-x, 6.), (x, -6.)] {
                         w.paint_quad(
                             fill(
                                 rect(x - width / 2., y - width / 2., width, width),
@@ -38,7 +39,21 @@ pub fn tool_sample(key: &'static str, value: u32, t: Theme) -> Div {
                         );
                     }
                     if key == "eraser" {
-                        w.paint_quad(fill(rect(-6., -11., 12., 22.), rgb(t.paper)));
+                        w.paint_quad(fill(
+                            rect(-6., -14., 12., 28.),
+                            rgb(t.hue(0xecf3fc, 0x273342)),
+                        ));
+                    } else {
+                        let ring = width + 8.;
+                        w.paint_quad(
+                            fill(
+                                rect(x - ring / 2., -6. - ring / 2., ring, ring),
+                                gpui::transparent_black(),
+                            )
+                            .corner_radii(px(ring / 2.))
+                            .border_widths(px(1.))
+                            .border_color(rgb(t.muted)),
+                        );
                     }
                 }
                 "square" | "rectangle" | "circle" => {
@@ -94,9 +109,9 @@ pub fn tool_sample(key: &'static str, value: u32, t: Theme) -> Div {
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .h(px(29.))
-        .rounded(px(5.))
-        .bg(rgb(t.paper))
+        .h(px(38.))
+        .rounded(px(7.))
+        .bg(rgb(t.hue(0xecf3fc, 0x273342)))
         .child(drawing)
         .when(matches!(key, "number" | "text"), |d| {
             d.child(strong(

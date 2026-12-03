@@ -1,5 +1,5 @@
 //! 只写 UI 实际改动的键。用编辑型 TOML 保留注释、未知配置及图形工具的继承规则。
-use babry::config::{self, NiriConfig, ToolSizeConfig, ToolsConfig};
+use babry::config::{self, NiriConfig, OcrAfterCopy, ToolSizeConfig, ToolsConfig};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -68,6 +68,7 @@ pub struct Values {
     pub niri: NiriConfig,
     pub tools: ToolsConfig,
     pub ocr_enabled: Option<bool>,
+    pub after_copy: OcrAfterCopy,
 }
 
 pub struct Settings {
@@ -75,7 +76,7 @@ pub struct Settings {
     source: Option<String>,
     original: Values,
     pub draft: Values,
-    pub has_ocr: bool,
+    pub ocr_backend: Option<&'static str>,
 }
 
 fn read(path: &Path) -> Result<Option<String>, String> {
@@ -104,14 +105,19 @@ impl Settings {
             niri,
             tools,
             ocr_enabled: ocr.enabled,
+            after_copy: ocr.after_copy,
         };
-        let has_ocr = ocr.command.is_some() || ocr.socket.is_some();
+        let ocr_backend = if ocr.socket.is_some() {
+            Some("Unix Socket")
+        } else {
+            ocr.command.as_ref().map(|_| "外部命令")
+        };
         Ok(Self {
             path,
             source,
             draft: original.clone(),
             original,
-            has_ocr,
+            ocr_backend,
         })
     }
     pub fn dirty(&self) -> bool {
@@ -184,6 +190,17 @@ impl Settings {
         {
             set(&mut doc, &["ocr"], "enabled", Value::from(on))?;
         }
+        if b.after_copy != a.after_copy {
+            set(
+                &mut doc,
+                &["ocr"],
+                "after_copy",
+                Value::from(match b.after_copy {
+                    OcrAfterCopy::Keep => "keep",
+                    OcrAfterCopy::Close => "close",
+                }),
+            )?;
+        }
         let (mut old, mut new) = (a.tools, b.tools);
         for &(key, _) in NAMES {
             let (before, after) = (range(&mut old, key), range(&mut new, key));
@@ -255,6 +272,7 @@ mod tests {
         fs::write(&path,"# 旧设置\nother = 7\n[ocr]\ncommand = ['example', '{image}']\n[tools.shape]\ndefault = 8\n[tools.pen]\ndefault = 6 # keep me\n").unwrap();
         let mut prefs = Settings::load(path.clone()).unwrap();
         prefs.draft.tools.pen.default = 12;
+        prefs.draft.after_copy = OcrAfterCopy::Close;
         prefs.draft.dir = Some("~/图片/Babry".into());
         prefs.draft.niri.include_border = false;
         prefs.save().unwrap();
@@ -272,6 +290,8 @@ mod tests {
         assert_eq!(again.draft.tools.arrow.default, 8);
         assert_eq!(again.draft.tools.pen.default, 12);
         assert!(!again.draft.niri.include_border);
+        assert_eq!(again.draft.after_copy, OcrAfterCopy::Close);
+        assert_eq!(again.ocr_backend, Some("外部命令"));
     }
     #[test]
     fn appearance_is_optional_and_only_patched_on_save() {

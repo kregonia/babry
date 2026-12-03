@@ -9,8 +9,7 @@ fn kde_pinyin_candidates_stay_visible_and_text_is_exported() {
     let input = Input::new((output.width, output.height));
     let mut editor = Editor::start(&dir, true);
     let (w, h) = (f64::from(output.width), f64::from(output.height));
-    input.drag((20., h - 33.), (100., h - 160.), 15);
-    let (tx, ty) = (80., h - 185.);
+    let (tx, ty) = park_toolbar(&input, (output.width, output.height));
     input.click(tx + 141., ty + 25.);
     let anchor = (w * 0.38, h * 0.3);
     input.click(anchor.0, anchor.1);
