@@ -1,4 +1,4 @@
-//! Babry 分支工作台：GPUI 只在前台存在；关闭最后一个窗口即退出进程。
+//! Babry 截图工作台：GPUI 只在前台存在；关闭最后一个窗口即退出进程。
 mod artwork;
 mod design;
 mod icons;
@@ -83,7 +83,7 @@ fn run() -> Result<(), String> {
             .detach();
             let window = cx.open_window(
                 WindowOptions {
-                    app_id: Some("io.github.kregonia.BabryPreview".into()),
+                    app_id: Some("io.github.kregonia.Babry".into()),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Babry".into()),
                         ..Default::default()

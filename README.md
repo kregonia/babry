@@ -3,7 +3,7 @@
 
   # Babry
 
-  **一款为 Linux Wayland 打造的、懂边界的截图工具。**
+  **适用于 Linux Wayland 和 X11 的截图与标注工具。**
 
   悬停吸附 · 单击确认 · 拖动精修 · 原位标注 · 一键复制
 
@@ -16,6 +16,7 @@
   </p>
 
   <p>
+    <a href="#截图工作台">截图工作台</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="#为什么是-babry">为什么是 Babry</a> ·
     <a href="#交互方式">交互方式</a> ·
@@ -23,17 +24,15 @@
   </p>
 </div>
 
-<br>
+## 截图工作台
 
-<div align="center">
-  <img src="docs/images/selection-editor.png" alt="Babry 编辑器与智能选区预览" width="92%">
-</div>
+从应用菜单打开 **Babry 工作台**，或运行 `babry --gui`。左栏「截图」可以开始区域或全屏截图，也可以打开已有图片、把剪贴板内容贴到桌面。只想立即截图？`babry` 和原有的截图快捷键仍直接进入原生编辑器，不经过工作台。
 
-## GPUI 工作台预览分支
+![Babry 截图工作台](docs/images/workbench/home.png)
 
-本分支给 Babry 加上可选的图形入口；**不替换原生截图编辑器，也不改动正式版快捷键**。已安装预览版时，在应用菜单打开「Babry 工作台（预览）」即可。工作台、设置和工具的[实机截图、安装及验收方法](gui/README.md)见分支说明。
+运行 `babry --settings` 可切换浅色／深色、选择保存目录、设置 niri 边框和 OCR 行为。在「标注工具」页直接点选工具，即可调整默认粗细、字号和范围，滑动时会更新样张。点击「保存更改」才写入与 CLI 共用的 `config.toml`。工作台按需启动 GPUI；进入截图时关闭，不会随后台常驻。
 
-![GPUI 工作台实机截图](docs/images/gpui-preview/home.png)
+[常规设置](docs/images/workbench/general.png) · [标注工具](docs/images/workbench/tools-light.png) · [深色外观](docs/images/workbench/general-dark.png) · [工作台使用说明](gui/README.md)
 
 ## 为什么是 Babry
 
@@ -71,7 +70,7 @@
 ### 工具栏细节
 
 <div align="center">
-  <img src="docs/images/toolbar-context.png" alt="Babry 工具栏细节" width="96%">
+  <img src="docs/images/workbench/toolbar.png" alt="原生截图底栏、快捷色和独立形状菜单" width="96%">
 </div>
 
 工具栏提供矩形/圆形/方形/直线/箭头、画笔、文字、递增数字标注、马赛克/高斯模糊、橡皮擦、荧光笔、撤销/重做、贴图、保存和复制。形状和效果可从右侧箭头打开菜单切换，左侧点阵用于拖动工具栏。
@@ -86,13 +85,25 @@
 | **隐私处理** | 局部马赛克与连续轨迹模糊，可调节模糊度 |
 | **原位文字** | 直接在画布输入，多行换行，支持 text-input-v3 输入法；字号、字体和颜色与导出同步 |
 | **工作流** | 实时预览、撤销/重做、保存 PNG、复制到剪贴板、Wayland 贴图 |
-| **轻依赖** | Rust + SCTK + wl_shm + tiny-skia；不需要 grim、Slint、系统 OpenCV、slurp 或 niri 选区命令 |
+| **图形工作台** | `--gui` 启动截图、打开图片；`--settings` 编辑配置、实时预览工具参数 |
+| **原生截图路径** | Rust + SCTK + wl_shm + tiny-skia；不需要 grim、Slint、系统 OpenCV、slurp 或 niri 选区命令 |
 
 ## 快速开始
 
 ### 1. 安装 Babry
 
-NixOS 用户可以通过 flake 直接运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.4.0 Release](https://github.com/kregonia/babry/releases/tag/v0.4.0) 下载 `babry-amd64-linux-v0.4.0.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf babry-amd64-linux-v0.4.0.tar.gz
+./babry-amd64-linux-v0.4.0/install.sh
+~/.local/bin/babry --gui
+```
+
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.4.0/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+
+NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 
 ```bash
 nix run github:kregonia/babry
@@ -149,20 +160,22 @@ sudo pacman -S babry-bin
 ```bash
 git clone https://github.com/kregonia/babry.git
 cd babry
-cargo build --release --locked
+# 首次联网准备两个项目的锁定依赖；已有缓存可跳过
+cargo fetch --locked
+cargo fetch --locked --manifest-path gui/Cargo.toml
+gui/build.sh                 # 离线构建 babry 与 babry-gui
+gui/install.sh               # 可选：用户级安装，生成桌面入口
 ```
 
-生成的二进制文件为 `target/release/babry`。将它放入 `PATH`：
-
-```bash
-install -Dm755 target/release/babry ~/.local/bin/babry
-```
+仅需原生编辑器时，只构建根项目：`cargo build --offline --locked --release`。
 
 </details>
 
 ### 2. 安装运行依赖
 
-截图由 Babry 直接通过 Wayland 协议完成：niri/Hyprland 使用 `zwlr_screencopy`，KDE Plasma 6.8+ 调用 KWin 自带的 `org.kde.KWin.ScreenShot2`，都不需要 `grim`。复制图片需要 `wl-clipboard`；可选的 `notify-send` 用于状态通知。AUR 包已声明 Fontconfig、xkbcommon 和 Wayland 系统库依赖。
+图形工作台需要可用的 Vulkan 驱动、Fontconfig、libxcb、libxkbcommon-x11，打开文件或选择目录还需要桌面 portal。原生编辑器和后台不加载 GPUI/Vulkan。
+
+在 Wayland 上，截图直接通过协议或合成器完成：niri/Hyprland 使用 `zwlr_screencopy`，KDE Plasma 6.8+ 调用 KWin 自带的 `org.kde.KWin.ScreenShot2`，都不需要 `grim`。复制图片需要 `wl-clipboard`；可选的 `notify-send` 用于状态通知。AUR 包已声明 Fontconfig、xkbcommon 和 Wayland 系统库依赖。
 
 Arch Linux：
 
@@ -173,6 +186,8 @@ yay -S wl-clipboard libnotify
 ### 3. 开始截图
 
 ```bash
+babry --gui            # 打开截图工作台（完整版）
+babry --settings       # 直接打开设置
 babry                  # CV 智能区域截图：悬停吸附，单击确认
 babry --smart          # 同上，显式使用智能选区
 babry --screen         # 截取全屏并直接进入编辑
@@ -226,7 +241,7 @@ BABRY_SAVE_DIR=~/Pictures/Babry babry
 
 优先级为 **`--save-dir` → `BABRY_SAVE_DIR` → 配置文件 `save_dir` → `XDG_PICTURES_DIR` → `~/Pictures`**。配置值支持 `~/`、`$HOME/`、`${HOME}/`；配置中的相对路径以配置文件所在目录为基准，命令行和环境变量中的相对路径以本次调用的工作目录为基准。目录只在实际导出时创建；创建或写入失败会报告错误并保留编辑窗口。
 
-后台模式每次截图由调用端重新读取配置并传递保存目录，修改配置无需重启后台，临时 `--save-dir` 不会改变后续截图的默认目录。配置文件不会自动创建或覆盖。
+后台模式每次截图由调用端重新读取配置并传递保存目录，修改配置无需重启后台，临时 `--save-dir` 不会改变后续截图的默认目录。截图命令本身不写配置；在图形设置中明确保存才会创建或更新文件。
 
 ### 常驻后台加速唤起
 
@@ -440,14 +455,14 @@ src/
 
 ## 开发者
 
-常用验证命令：
+原生编辑器使用根目录的 `Cargo.toml`；工作台位于 `gui/`，有独立的 manifest 和锁文件。常用验证命令：
 
 ```bash
 cargo fmt --all
-cargo check --locked
-cargo test --all-targets
-cargo clippy --all-targets -- -D warnings
-cargo build --release --locked
+cargo test --offline --locked --all-targets
+cargo clippy --offline --locked --all-targets -- -D warnings
+CARGO_TARGET_DIR="$PWD/target" cargo test --offline --locked --manifest-path gui/Cargo.toml --release
+gui/build.sh
 ```
 
 测试覆盖 CLI、保存目录配置、后台协议、memfd 图像的通道规范化与八种输出旋转/翻转、标注图层（橡皮擦顺序、图形内部透明、瓦片与整图渲染的效果一致性）、分数缩放瓦片边界、跨条带的流式 PNG 导出、智能选区的层级切换、窗口种子平移、无位置假设的焦点窗口定位与窗口内小控件检测，以及贴图边缘判定。

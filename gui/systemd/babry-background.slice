@@ -1,5 +1,5 @@
 [Unit]
-Description=Babry preview idle daemon and settings windows
+Description=Babry idle daemon and settings windows
 
 [Slice]
 MemoryAccounting=yes

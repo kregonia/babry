@@ -1,84 +1,41 @@
 name: release
-
-# 打版本标签时构建二进制并发布 GitHub Release。
+# 支持标签自动发布，也允许本地先完成发布。绝不覆盖已有校验和或资产。
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
-
 permissions:
   contents: write
-
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   release:
-    name: release
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
-      - name: Require a version tag
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          RELEASE_REF_TYPE: ${{ github.ref_type }}
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check release tag
         run: |
-          test "$RELEASE_REF_TYPE" = tag
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux build dependencies
+          test "$GITHUB_REF_TYPE" = tag
+          test "$GITHUB_REF_NAME" = "v$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libfontconfig-dev libxkbcommon-dev libwayland-dev
-
-      - name: Test and build release binary
+          sudo apt-get install -y build-essential pkg-config cmake libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libssl-dev libzstd-dev
+      - name: Fetch, test and build locked binaries
         run: |
-          cargo test --locked --all-targets
-          cargo build --locked --release
-
-      - name: Verify release binary
-        run: |
-          file target/release/babry
-          target/release/babry --help
-
-      - name: Stage release asset
-        run: |
-          mkdir -p dist
-          cp target/release/babry "dist/babry-amd64-linux-${GITHUB_REF_NAME}"
-          (cd dist && sha256sum "babry-amd64-linux-${GITHUB_REF_NAME}" > SHA256SUMS)
-
-      - name: Create or update GitHub Release
+          export CARGO_TARGET_DIR="$PWD/target"
+          cargo fetch --locked
+          cargo fetch --manifest-path gui/Cargo.toml --locked
+          cargo test --offline --locked --all-targets
+          cargo test --offline --locked --manifest-path gui/Cargo.toml --release
+          gui/build.sh
+          gui/package.sh dist
+      - name: Publish verified release (never overwrite an existing release)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="docs/releases/${GITHUB_REF_NAME}.md"
-          title="babry ${GITHUB_REF_NAME}"
-          if test -f "$notes"; then
-            notes_args=(--notes-file "$notes")
-          else
-            notes_args=(--generate-notes)
-          fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            # 标签推送可能已由 GitHub 自动创建空 Release，补齐标题和说明后再传资产。
-            if test -f "$notes"; then
-              gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$notes"
-            else
-              gh release edit "$GITHUB_REF_NAME" --title "$title"
-            fi
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            echo 'Release already exists; leaving its assets untouched.'
           else
-            gh release create "$GITHUB_REF_NAME" dist/* \
-              --title "$title" \
-              --verify-tag \
-              "${notes_args[@]}"
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Babry $GITHUB_REF_NAME" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
           fi

@@ -1,0 +1,5 @@
+#!/bin/sh
+# 安装入口；内部进程直接 exec 同目录的原生程序并继承预算模式。
+set -eu
+export BABRY_MEMORY_LIMITS="${BABRY_MEMORY_LIMITS:-1}"
+exec "$(dirname "$(readlink -f "$0")")/babry" "$@"

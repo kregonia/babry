@@ -1,5 +1,5 @@
 [Unit]
-Description=Babry preview (all UI, capture and child processes)
+Description=Babry (all UI, capture and child processes)
 
 [Slice]
 MemoryAccounting=yes

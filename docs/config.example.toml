@@ -9,7 +9,7 @@ save_dir = "~/Pictures/Babry"
 # 优先级：--save-dir > BABRY_SAVE_DIR > 本配置 > XDG_PICTURES_DIR > ~/Pictures。
 # 后台模式每次由调用端重新读取配置，无需重启后台。
 
-# 预览分支工作台外观：跟随系统、浅色或深色。在图形设置中也可以修改。
+# 工作台外观：跟随系统、浅色或深色。在图形设置中也可以修改。
 [gui]
 appearance = "system"    # system / light / dark；不影响原生编辑器
 

@@ -99,23 +99,24 @@ impl Reply {
     }
 }
 
-// 预览分支单独命名，不接管已安装的正式版后台。
-const SESSION_PREFIX: &str = "babry-gpui";
-
 /// 一个图形会话使用一套 socket 和文件锁；X11 会话按 `DISPLAY` 区分。
 pub fn socket_path() -> Result<PathBuf, String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("后台模式需要 XDG_RUNTIME_DIR")?;
     let mut hash = DefaultHasher::new();
     // 严格预算入口不能把截图转给不在限额内的开发后台。
-    (std::env::var_os("BABRY_PREVIEW_LIMITS").as_deref() == Some(std::ffi::OsStr::new("1")))
-        .hash(&mut hash);
+    let prefix =
+        if std::env::var_os("BABRY_MEMORY_LIMITS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            "babry-limited"
+        } else {
+            "babry"
+        };
     if crate::clipboard::x11_session() {
         "x11".hash(&mut hash);
         std::env::var_os("DISPLAY")
             .ok_or("后台模式需要 DISPLAY")?
             .hash(&mut hash);
         return Ok(PathBuf::from(runtime)
-            .join(format!("{SESSION_PREFIX}-{:x}", hash.finish()))
+            .join(format!("{prefix}-{:x}", hash.finish()))
             .join("control.sock"));
     }
     let display = std::env::var_os("WAYLAND_DISPLAY").ok_or("后台模式需要 Wayland 会话")?;
@@ -123,7 +124,7 @@ pub fn socket_path() -> Result<PathBuf, String> {
     std::env::var_os("NIRI_SOCKET").hash(&mut hash);
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").hash(&mut hash);
     Ok(PathBuf::from(runtime)
-        .join(format!("{SESSION_PREFIX}-{:x}", hash.finish()))
+        .join(format!("{prefix}-{:x}", hash.finish()))
         .join("control.sock"))
 }
 

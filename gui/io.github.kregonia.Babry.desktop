@@ -1,22 +1,22 @@
 [Desktop Entry]
 Type=Application
-Name=Babry Preview
-Name[zh_CN]=Babry 工作台（预览）
+Name=Babry
+Name[zh_CN]=Babry 工作台
 Comment=Capture, annotate and configure Babry
 Comment[zh_CN]=截图、标注和调整 Babry 设置
-Exec=babry-preview --gui
-Icon=io.github.kregonia.BabryPreview
+Exec=babry --gui
+Icon=io.github.kregonia.Babry
 Terminal=false
 Categories=Graphics;Photography;
-StartupWMClass=io.github.kregonia.BabryPreview
+StartupWMClass=io.github.kregonia.Babry
 Actions=Settings;Region;
 
 [Desktop Action Settings]
 Name=Settings
 Name[zh_CN]=设置
-Exec=babry-preview --settings
+Exec=babry --settings
 
 [Desktop Action Region]
 Name=Capture Region
 Name[zh_CN]=区域截图
-Exec=babry-preview --region
+Exec=babry --region

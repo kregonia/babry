@@ -170,7 +170,7 @@ fn gpui_settings_capture_and_memory() {
         babry::daemon::send(&babry::daemon::Request::Status)
             .unwrap()
             .is_none(),
-        "请使用没有运行预览后台的专用测试会话"
+        "请使用没有运行 Babry 后台的专用测试会话"
     );
     let native = std::fs::canonicalize(binary()).unwrap();
     assert!(

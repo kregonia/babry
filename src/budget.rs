@@ -1,4 +1,4 @@
-//! 安装后的预览入口：systemd 用户 slice 对所有 Babry 后代做**合计**记账。
+//! 安装后的工作台入口：systemd 用户 slice 对所有 Babry 后代做**合计**记账。
 //! 不在现有 shell/桌面的 cgroup 上设置限额。开发用的原始二进制也可不依赖 systemd。
 use babry::cli;
 use std::{
@@ -10,10 +10,10 @@ use std::{
     process::Command,
 };
 
-const TOTAL: &str = "babrypreview.slice";
-const BACKGROUND: &str = "babrypreview-background.slice";
-const LIMITS: &str = "BABRY_PREVIEW_LIMITS";
-const ENTERING: &str = "BABRY_PREVIEW_ENTERING_SLICE";
+const TOTAL: &str = "babry.slice";
+const BACKGROUND: &str = "babry-background.slice";
+const LIMITS: &str = "BABRY_MEMORY_LIMITS";
+const ENTERING: &str = "BABRY_ENTERING_SLICE";
 
 fn cap(path: &Path, limit: u64) -> Result<(), String> {
     let file = path.join("memory.max");
@@ -27,7 +27,7 @@ fn cap(path: &Path, limit: u64) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "内存限额未生效（{} = {}），请运行 gui/install-preview.sh 安装预览版单元",
+        "内存限额未生效（{} = {}），请安装发布包中的 systemd 用户单元并执行 systemctl --user daemon-reload",
         file.display(),
         actual.trim()
     ))
@@ -55,11 +55,8 @@ fn in_slice(path: &Path, mount: &Path, background: bool) -> Result<bool, String>
 }
 
 pub fn enter(command: &cli::Command) -> Result<(), String> {
-    let invoked = env::args_os().next();
-    if !invoked
-        .as_deref()
-        .is_some_and(|arg| Path::new(arg).file_name() == Some(OsStr::new("babry-preview")))
-        && env::var_os(LIMITS).as_deref() != Some(OsStr::new("1"))
+    if matches!(command, cli::Command::Help | cli::Command::Version)
+        || env::var_os(LIMITS).as_deref() != Some(OsStr::new("1"))
     {
         return Ok(());
     }
@@ -71,7 +68,7 @@ pub fn enter(command: &cli::Command) -> Result<(), String> {
     let path = text
         .lines()
         .find_map(|l| l.strip_prefix("0::"))
-        .ok_or("预览版严格内存模式需要 cgroup v2")?;
+        .ok_or("严格内存模式需要 cgroup v2")?;
     let scope = if background { BACKGROUND } else { TOTAL };
     if in_slice(Path::new(path), Path::new("/sys/fs/cgroup"), background)?
         && env::var_os(LIMITS).as_deref() == Some(OsStr::new("1"))
@@ -79,9 +76,7 @@ pub fn enter(command: &cli::Command) -> Result<(), String> {
         return Ok(());
     }
     if env::var_os(ENTERING).as_deref() == Some(OsStr::new(scope)) {
-        return Err(format!(
-            "未进入预览版内存控制组 {scope}；不在无限额模式下继续"
-        ));
+        return Err(format!("未进入内存控制组 {scope}；不在无限额模式下继续"));
     }
     // --scope 保留调用方的显示连接、XDG 配置和工作目录，不从用户服务管理器猜测。
     let program = env::current_exe().map_err(|e| e.to_string())?;
@@ -90,10 +85,7 @@ pub fn enter(command: &cli::Command) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_nanos();
-    let unit = format!(
-        "--unit=babry-preview-{}-{nonce:x}.scope",
-        std::process::id()
-    );
+    let unit = format!("--unit=babry-{}-{nonce:x}.scope", std::process::id());
     let error = Command::new("systemd-run")
         .arg(unit)
         .args([
@@ -124,8 +116,8 @@ mod tests {
         fs::create_dir_all(root.join(BACKGROUND)).unwrap();
         fs::write(root.join("memory.max"), "159997952").unwrap();
         fs::write(root.join(BACKGROUND).join("memory.max"), "79998976").unwrap();
-        let cap_scope = Path::new("/babrypreview.slice/capture.scope");
-        let bg_scope = Path::new("/babrypreview.slice/babrypreview-background.slice/window.scope");
+        let cap_scope = Path::new("/babry.slice/capture.scope");
+        let bg_scope = Path::new("/babry.slice/babry-background.slice/window.scope");
         assert!(in_slice(cap_scope, tmp.path(), false).unwrap());
         assert!(!in_slice(cap_scope, tmp.path(), true).unwrap());
         assert!(in_slice(bg_scope, tmp.path(), true).unwrap());

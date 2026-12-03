@@ -99,6 +99,10 @@ fn main() -> Result<(), String> {
 
 fn dispatch(command: cli::Command) -> Result<(), String> {
     match command {
+        cli::Command::Version => {
+            println!("babry {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         cli::Command::Help => {
             println!("{}", cli::usage());
             Ok(())
