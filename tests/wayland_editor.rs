@@ -13,6 +13,8 @@ include!("support/pin_menu.rs");
 include!("support/x11.rs");
 include!("support/brush_cursor.rs");
 include!("support/transform.rs");
+include!("support/gui_memory.rs");
+include!("support/gui_preview.rs");
 use babry::{
     compositor::{self, Backend},
     core::RectPx,

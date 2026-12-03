@@ -99,18 +99,23 @@ impl Reply {
     }
 }
 
-/// 一个图形会话使用一套 socket 和文件锁，支持同一用户的多个会话。
-/// X11 会话按 `DISPLAY` 区分，与同机的 Wayland 会话互不干扰。
+// 预览分支单独命名，不接管已安装的正式版后台。
+const SESSION_PREFIX: &str = "babry-gpui";
+
+/// 一个图形会话使用一套 socket 和文件锁；X11 会话按 `DISPLAY` 区分。
 pub fn socket_path() -> Result<PathBuf, String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("后台模式需要 XDG_RUNTIME_DIR")?;
     let mut hash = DefaultHasher::new();
-    if babry::clipboard::x11_session() {
+    // 严格预算入口不能把截图转给不在限额内的开发后台。
+    (std::env::var_os("BABRY_PREVIEW_LIMITS").as_deref() == Some(std::ffi::OsStr::new("1")))
+        .hash(&mut hash);
+    if crate::clipboard::x11_session() {
         "x11".hash(&mut hash);
         std::env::var_os("DISPLAY")
             .ok_or("后台模式需要 DISPLAY")?
             .hash(&mut hash);
         return Ok(PathBuf::from(runtime)
-            .join(format!("babry-{:x}", hash.finish()))
+            .join(format!("{SESSION_PREFIX}-{:x}", hash.finish()))
             .join("control.sock"));
     }
     let display = std::env::var_os("WAYLAND_DISPLAY").ok_or("后台模式需要 Wayland 会话")?;
@@ -118,7 +123,7 @@ pub fn socket_path() -> Result<PathBuf, String> {
     std::env::var_os("NIRI_SOCKET").hash(&mut hash);
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").hash(&mut hash);
     Ok(PathBuf::from(runtime)
-        .join(format!("babry-{:x}", hash.finish()))
+        .join(format!("{SESSION_PREFIX}-{:x}", hash.finish()))
         .join("control.sock"))
 }
 
@@ -160,7 +165,7 @@ fn send_to(path: &Path, request: &Request) -> Result<Option<Reply>, String> {
 
 pub struct Server {
     listener: UnixListener,
-    _lock: File,
+    lock: File,
     path: PathBuf,
     socket_identity: (u64, u64),
 }
@@ -172,22 +177,7 @@ impl Server {
 
     fn bind_at(path: PathBuf) -> Result<Self, String> {
         let directory = path.parent().ok_or("后台 socket 路径无效")?;
-        let mut builder = fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(directory) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(format!("无法创建后台目录: {error}")),
-        }
-        let metadata = fs::symlink_metadata(directory).map_err(|error| error.to_string())?;
-        let parent = fs::metadata(directory.parent().ok_or("后台目录缺少父目录")?)
-            .map_err(|error| error.to_string())?;
-        if !metadata.is_dir()
-            || metadata.uid() != parent.uid()
-            || metadata.permissions().mode() & 0o077 != 0
-        {
-            return Err("后台目录必须是当前会话用户拥有的私有目录（权限 0700）".into());
-        }
+        private_directory(directory)?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -210,7 +200,7 @@ impl Server {
         let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
         Ok(Self {
             listener,
-            _lock: lock,
+            lock,
             path,
             socket_identity: (metadata.dev(), metadata.ino()),
         })
@@ -251,7 +241,28 @@ impl Drop for Server {
         {
             let _ = fs::remove_file(&self.path);
         }
+        // 明确解锁：其他线程刚 fork、还没 exec 的子进程可能短暂持有同一描述符。
+        let _ = self.lock.unlock();
     }
+}
+
+/// 后台和图形工作台使用同一个私有会话目录，但协议和锁相互独立。
+pub(crate) fn private_directory(directory: &Path) -> Result<(), String> {
+    match fs::DirBuilder::new().mode(0o700).create(directory) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(format!("无法创建会话目录: {error}")),
+    }
+    let metadata = fs::symlink_metadata(directory).map_err(|error| error.to_string())?;
+    let parent = fs::metadata(directory.parent().ok_or("会话目录缺少父目录")?)
+        .map_err(|error| error.to_string())?;
+    if !metadata.is_dir()
+        || metadata.uid() != parent.uid()
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err("会话目录必须是当前会话用户拥有的私有目录（权限 0700）".into());
+    }
+    Ok(())
 }
 
 fn set_timeouts(stream: &UnixStream) -> Result<(), String> {

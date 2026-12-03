@@ -687,7 +687,8 @@ impl NativeEditor {
         let image =
             babry::native_ui::brush_cursor(logical * factor as f32, width as u32, factor as f32)
                 .ok_or("光标尺寸无效")?;
-        canvas.copy_from_slice(image.data());
+        // SCTK 会把槽长度向上对齐到 64 字节；padding 不属于 wl_buffer 图像。
+        canvas[..image.data().len()].copy_from_slice(image.data());
         let surface = &self.brush.surface;
         surface.set_buffer_scale(factor);
         buffer.attach_to(surface).map_err(|e| e.to_string())?;

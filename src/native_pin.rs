@@ -217,7 +217,8 @@ pub fn run_surface_with_cleanup(
     let (border_buffer, border_bytes) = border_pool
         .create_buffer(1, 1, 4, wl_shm::Format::Argb8888)
         .map_err(|e| e.to_string())?;
-    border_bytes.copy_from_slice(&BORDER_PIXEL);
+    // 1×1 像素只有 4 字节，其余是 SlotPool 给槽加的对齐填充。
+    border_bytes[..BORDER_PIXEL.len()].copy_from_slice(&BORDER_PIXEL);
 
     let bound_output = compositor::bind_output(&connection, &selected.name)?;
     let layer = shell.create_layer_surface(

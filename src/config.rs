@@ -290,7 +290,8 @@ fn read_ocr_config(path: Option<&Path>, home: Option<&Path>) -> Result<OcrConfig
     Ok(config)
 }
 
-fn default_config_path() -> Option<PathBuf> {
+/// CLI 与设置页共享同一套 XDG 路径规则。
+pub fn default_config_path() -> Option<PathBuf> {
     let home = nonempty_env_path("HOME");
     nonempty_env_path("XDG_CONFIG_HOME")
         .filter(|path| path.is_absolute())
@@ -311,6 +312,20 @@ fn read_config_table(path: Option<&Path>) -> Result<Option<toml::Table>, String>
         .parse()
         .map_err(|error| format!("解析配置失败 {}: {error}", path.display()))?;
     Ok(Some(table))
+}
+
+/// 由设置界面在同目录的临时文件上校验，成功后才原子替换真实配置。
+/// 不应用 CLI 或环境变量中的覆盖，以免遮住配置文件里的错误。
+pub fn validate_file(path: &Path) -> Result<(NiriConfig, ToolsConfig, OcrConfig), String> {
+    let mut paths = SavePaths::from_env()?;
+    paths.config = Some(path.to_path_buf());
+    paths.env_save_dir = None;
+    paths.resolve(None)?;
+    Ok((
+        read_niri_config(Some(path))?,
+        read_tools_config(Some(path))?,
+        read_ocr_config(Some(path), paths.home.as_deref())?,
+    ))
 }
 
 fn read_niri_config(path: Option<&Path>) -> Result<NiriConfig, String> {

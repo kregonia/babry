@@ -20,6 +20,12 @@ pub fn connect() -> Result<(RustConnection, usize), String> {
     x11rb::connect(None).map_err(|error| format!("无法连接 X11 显示: {error}"))
 }
 
+/// GPUI 的 X11 display 也是 X screen；与其逻辑宽度相除，得到窗口真正的 DPI 倍率。
+pub fn root_width() -> Result<u32, String> {
+    let (conn, index) = connect()?;
+    Ok(u32::from(conn.setup().roots[index].width_in_pixels))
+}
+
 /// 用 RandR 1.5 的显示器列表；不可用时把整个根窗口当作一个显示器。
 /// X11 没有逐显示器缩放，逻辑尺寸等于物理尺寸。指针所在的显示器标为焦点。
 pub fn outputs() -> Result<Vec<OutputInfo>, String> {

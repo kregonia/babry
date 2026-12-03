@@ -4,6 +4,8 @@ use std::path::PathBuf;
 pub enum Command {
     Region,
     Screen,
+    Gui,
+    Settings,
     Pin(PathBuf),
     PinSurface(PathBuf),
     PinClipboard,
@@ -180,6 +182,8 @@ where
                 .ok_or_else(|| "--x11-clipboard-text 需要文本路径".to_string())?;
             ensure_no_extra(args, Command::X11ClipboardText(PathBuf::from(path)))
         }
+        "--gui" => ensure_no_extra(args, Command::Gui),
+        "--settings" => ensure_no_extra(args, Command::Settings),
         "--daemon" => ensure_no_extra(args, Command::Daemon),
         "--daemon-status" => ensure_no_extra(args, Command::DaemonStatus),
         "--stop-daemon" => ensure_no_extra(args, Command::StopDaemon),
@@ -201,7 +205,7 @@ where
 }
 
 pub fn usage() -> &'static str {
-    "用法:\n  babry                    CV 智能区域截图\n  babry --region           CV 智能区域截图\n  babry --smart            CV 智能区域截图\n  babry --screen           全屏截图后进入编辑\n  babry --pin PATH         将图片作为屏幕贴图显示\n  babry --pin-clipboard    将剪贴板中的图片或文本作为屏幕贴图显示\n  babry --edit PATH        在编辑器中打开并标注已有图片\n  babry --debug-selection IMAGE DIR\n                           输出 CV 候选图和评分 JSON\n  babry --output NAME      在指定显示器截图、编辑或贴图\n  babry --list-outputs     列出显示器及逻辑尺寸、位置、缩放\n  babry --daemon           常驻后台，现有截图命令自动通过 IPC 唤起\n  babry --daemon-status    查询当前会话的后台状态\n  babry --stop-daemon      退出当前会话的后台\n  babry --standalone       跳过后台，单次截图后退出（可与 --screen/--output 组合）\n  babry --save-dir PATH    覆盖当前截图或编辑的保存目录\n  babry --help             显示帮助"
+    "用法:\n  babry                    CV 智能区域截图\n  babry --gui              打开 GPUI 截图工作台（分支可选组件）\n  babry --settings         直接打开图形设置页\n  babry --region           CV 智能区域截图\n  babry --smart            CV 智能区域截图\n  babry --screen           全屏截图后进入编辑\n  babry --pin PATH         将图片作为屏幕贴图显示\n  babry --pin-clipboard    将剪贴板中的图片或文本作为屏幕贴图显示\n  babry --edit PATH        在编辑器中打开并标注已有图片\n  babry --debug-selection IMAGE DIR\n                           输出 CV 候选图和评分 JSON\n  babry --output NAME      在指定显示器截图、编辑或贴图\n  babry --list-outputs     列出显示器及逻辑尺寸、位置、缩放\n  babry --daemon           常驻后台，现有截图命令自动通过 IPC 唤起\n  babry --daemon-status    查询当前会话的后台状态\n  babry --stop-daemon      退出当前会话的后台\n  babry --standalone       跳过后台，单次截图后退出（可与 --screen/--output 组合）\n  babry --save-dir PATH    覆盖当前截图或编辑的保存目录\n  babry --help             显示帮助"
 }
 
 #[cfg(test)]
@@ -229,6 +233,15 @@ mod tests {
         assert!(parse_args(&["babry", "--output"]).is_err());
         assert!(parse_args(&["babry", "--output", "DP-1", "--output", "DP-2"]).is_err());
         assert!(parse_args(&["babry", "--list-outputs", "--output", "DP-1"]).is_err());
+    }
+
+    #[test]
+    fn gui_flags_do_not_change_existing_shortcuts() {
+        assert_eq!(parse_args(&["babry", "--gui"]), Ok(Command::Gui));
+        assert_eq!(parse_args(&["babry", "--settings"]), Ok(Command::Settings));
+        for flag in ["--standalone", "--screen", "--gui"] {
+            assert!(parse_args(&["babry", "--settings", flag]).is_err());
+        }
     }
 
     #[test]

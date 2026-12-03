@@ -1,0 +1,172 @@
+//! Babry 分支工作台：GPUI 只在前台存在；关闭最后一个窗口即退出进程。
+mod settings;
+mod view;
+use babry::presentation;
+use gpui::{App, Application, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use smol::{Timer, future, net::unix::UnixListener, prelude::*};
+use std::{
+    cell::RefCell, ffi::OsString, io, os::unix::process::CommandExt, process::Command, rc::Rc,
+    time::Duration,
+};
+use view::{Center, Page};
+
+/// 保留系统字体/DPI，只缩小高 DPI 下工作台的初始视口。设置内容本身可滚动。
+/// Vulkan 的多张呈现图像随物理面积而非逻辑面积增长。
+fn initial_size(cx: &App) -> gpui::Size<gpui::Pixels> {
+    let display = cx.primary_display().map(|d| d.bounds().size);
+    let scale = if babry::clipboard::x11_session() {
+        display.and_then(|d| {
+            babry::x11::root_width()
+                .ok()
+                .map(|w| w as f32 / f32::from(d.width).max(1.))
+        })
+    } else {
+        babry::compositor::outputs()
+            .ok()
+            .and_then(|outputs| babry::compositor::select_output(&outputs, None).ok())
+            .map(|o| o.scale)
+    }
+    .unwrap_or(1.)
+    .max(1.);
+    let factor = (1.45 / scale).min(1.);
+    let preferred = size(px((770. * factor).max(560.)), px((590. * factor).max(390.)));
+    display.map_or(preferred, |screen| preferred.min(&screen))
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("Babry 工作台: {error}");
+        let _ = Command::new("notify-send")
+            .args(["--app-name=Babry", "Babry 工作台", &error])
+            .spawn();
+        std::process::exit(1);
+    }
+}
+fn run() -> Result<(), String> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let settings = match args.as_slice() {
+        [] => false,
+        [s] if s == "--settings" => true,
+        _ => return Err("用法：babry-gui [--settings]".into()),
+    };
+    if gpui::guess_compositor() == "Headless" {
+        return Err("找不到 Wayland 或 X11 显示会话".into());
+    }
+    let native = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("babry");
+    if !native.is_file() {
+        return Err(format!(
+            "请将 babry 和 babry-gui 放在同一目录：{}",
+            native.display()
+        ));
+    }
+    let Some((_lease, listener)) = presentation::open_panel(settings)? else {
+        return Ok(());
+    };
+    let listener = UnixListener::try_from(listener).map_err(|e| e.to_string())?;
+    let launch = Rc::new(RefCell::new(None::<Vec<OsString>>));
+    let error = Rc::new(RefCell::new(None));
+    Application::new().run({
+        let launch = launch.clone();
+        let error = error.clone();
+        move |cx: &mut App| {
+            view::bindings(cx);
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let window = cx.open_window(
+                WindowOptions {
+                    app_id: Some("io.github.kregonia.BabryPreview".into()),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Babry · 截图工作台".into()),
+                        ..Default::default()
+                    }),
+                    window_bounds: Some(WindowBounds::centered(initial_size(cx), cx)),
+                    window_min_size: Some(size(px(520.), px(350.))),
+                    is_minimizable: false,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let entity = cx.new(|cx| {
+                        Center::new(
+                            if settings { Page::General } else { Page::Home },
+                            launch,
+                            window,
+                            cx,
+                        )
+                    });
+                    window.on_window_should_close(cx, {
+                        let entity = entity.downgrade();
+                        move |_, cx| entity.update(cx, |s, cx| s.can_leave(cx)).unwrap_or(true)
+                    });
+                    entity
+                },
+            );
+            let window = match window {
+                Ok(w) => w,
+                Err(e) => {
+                    error.replace(Some(format!(
+                        "无法创建 GPUI 窗口（需要可用的 Vulkan 驱动）：{e}"
+                    )));
+                    cx.quit();
+                    return;
+                }
+            };
+            cx.activate(true);
+            // 等待 socket 可读，不为收消息安排空闲轮询；读写都限为一个字节。
+            cx.spawn(async move |cx| {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mut op = [0];
+                    let read = future::or(stream.read_exact(&mut op), async {
+                        Timer::after(Duration::from_secs(2)).await;
+                        Err(io::ErrorKind::TimedOut.into())
+                    })
+                    .await;
+                    if read.is_err() {
+                        continue;
+                    }
+                    let accepted = window
+                        .update(cx, |s, w, cx| match op[0] {
+                            presentation::YIELD => s.can_leave(cx),
+                            presentation::HOME | presentation::SETTINGS => {
+                                s.switch(
+                                    if op[0] == presentation::HOME {
+                                        Page::Home
+                                    } else {
+                                        Page::General
+                                    },
+                                    cx,
+                                );
+                                w.activate_window();
+                                true
+                            }
+                            _ => false,
+                        })
+                        .unwrap_or(false);
+                    let _ = stream.write_all(if accepted { b"+" } else { b"-" }).await;
+                    if accepted && op[0] == presentation::YIELD {
+                        let _ = cx.update(|cx| cx.quit());
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    });
+    if let Some(e) = error.take() {
+        return Err(e);
+    }
+    if let Some(args) = launch.take() {
+        // exec 释放整个地址空间、GPU 和字体缓存，不让工作台与截图进程叠加。
+        let e = Command::new(native)
+            .args(args)
+            .env("BABRY_PANEL_HANDOFF", "1")
+            .exec();
+        return Err(format!("无法启动原生 Babry: {e}"));
+    }
+    Ok(())
+}

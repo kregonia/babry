@@ -1,0 +1,8 @@
+[Unit]
+Description=Babry preview idle daemon and settings windows
+
+[Slice]
+MemoryAccounting=yes
+# 向下取整至 64 KiB 的倍数，不因内核按页取整而超过十进制 80 MB。
+MemoryMax=79953920
+MemorySwapMax=0

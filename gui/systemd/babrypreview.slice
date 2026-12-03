@@ -1,0 +1,8 @@
+[Unit]
+Description=Babry preview (all UI, capture and child processes)
+
+[Slice]
+MemoryAccounting=yes
+# 向下取整至 64 KiB 的倍数，不因内核按页取整而超过十进制 160 MB。
+MemoryMax=159973376
+MemorySwapMax=0

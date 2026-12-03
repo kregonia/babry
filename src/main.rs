@@ -3,7 +3,10 @@
 //! The GUI path is an SCTK layer-shell surface backed by wl_shm. The daemon is
 //! only a Unix-socket launcher: it does not initialize Wayland while idle.
 
-use babry::{cli, compositor, config, kde, native_pin, screencopy, smart_select};
+use babry::{
+    cli, compositor, config, daemon, kde, native_pin, presentation, screencopy, smart_select,
+};
+use std::os::unix::process::CommandExt;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -15,6 +18,7 @@ use std::{
     time::Instant,
 };
 
+mod budget;
 mod editor;
 mod longshot;
 mod scene;
@@ -49,11 +53,37 @@ extern "C" fn atan2f(y: f32, x: f32) -> f32 {
     f64::from(y).atan2(f64::from(x)) as f32
 }
 
-#[path = "daemon.rs"]
-mod daemon;
+/// GUI 是同目录的可选程序；exec 避免闲置一个 CLI 父进程。
+fn open_gui(settings: bool) -> Result<(), String> {
+    let path = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("babry-gui");
+    let mut command = Command::new(&path);
+    // 工作台只绘制文字和基础控件，不创建 GPUI 路径渲染的多采样目标。
+    command.env("ZED_PATH_SAMPLE_COUNT", "1");
+    if settings {
+        command.arg("--settings");
+    }
+    if babry::clipboard::x11_session() {
+        command.env_remove("WAYLAND_DISPLAY");
+    }
+    Err(format!(
+        "无法打开工作台 {}: {}（请一并构建并安装 babry-gui）",
+        path.display(),
+        command.exec()
+    ))
+}
 
 fn main() -> Result<(), String> {
-    if let Err(error) = dispatch(cli::parse(std::env::args())?) {
+    let command = cli::parse(std::env::args())?;
+    budget::enter(&command)?;
+    if matches!(command, cli::Command::Region | cli::Command::Screen)
+        && std::env::var_os("BABRY_PANEL_HANDOFF").is_some()
+    {
+        // exec 已关闭 GPU 客户端连接，再给合成器一帧以上的时间呈现下面的窗口。
+        presentation::settle();
+    }
+    if let Err(error) = dispatch(command) {
         let _ = Command::new("notify-send")
             .args(["--app-name", "babry", "Babry", &error])
             .stdin(Stdio::null())
@@ -73,6 +103,8 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
             println!("{}", cli::usage());
             Ok(())
         }
+        cli::Command::Gui => open_gui(false),
+        cli::Command::Settings => open_gui(true),
         cli::Command::ListOutputs => list_outputs(),
         cli::Command::Daemon => run_daemon(),
         cli::Command::DaemonStatus => daemon_status(),
@@ -141,6 +173,7 @@ fn capture_or_forward(
     save_dir: Option<PathBuf>,
 ) -> Result<(), String> {
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
+    let _lease = presentation::editor_lease()?;
     let request = daemon::Request::Capture {
         direct_edit,
         output: output.clone(),
@@ -157,6 +190,7 @@ fn capture_session(
     output: Option<String>,
     save_dir: Option<PathBuf>,
 ) -> Result<(), String> {
+    let _lease = presentation::editor_lease()?;
     let started = Instant::now();
     let trace = std::env::var_os("BABRY_TRACE").is_some();
     let outputs = compositor::outputs()?;
@@ -283,6 +317,7 @@ fn edit_image_session(
     save_dir: Option<PathBuf>,
     delete_source: bool,
 ) -> Result<(), String> {
+    let _lease = presentation::editor_lease()?;
     let source = Arc::new(babry::clip_pin::load_image(path)?);
     if delete_source {
         let _ = std::fs::remove_file(path);
