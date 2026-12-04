@@ -1,6 +1,6 @@
 # Babry 工作台
 
-**`babry --gui`** 打开工作台；**`babry --settings`** 直达设置。原来的 `babry` 命令仍立即截图。工作台是独立的 GPUI 进程，不会让空闲后台加载 Vulkan。
+**`babry --gui`** 打开工作台；**`babry --settings`** 直达设置。原来的 `babry` 命令仍立即截图。工作台保留独立的 GPUI 进程，使用软件绘制：Wayland 经 `wl_shm` 提交，X11 分条上传，不初始化 Vulkan。原生编辑器与后台不加载 GPUI。
 
 | 页面 | 浅色 | 深色 |
 | --- | --- | --- |
@@ -21,4 +21,6 @@
 
 [完整包和源码安装步骤](../README.md#快速开始)。完整包内 `install.sh` 安装桌面入口、启动器和两个 systemd 用户单元。`babry` 启动器默认启用严格预算：`babry-background.slice`（后台与工作台合计 **79,953,920 B**）和 `babry.slice`（全流程合计 **159,973,376 B**），均禁用 swap。单文件 CLI、未安装的 `bin/babry` 和直接构建的二进制默认不施加硬限额。严格入口与非严格入口不共用 daemon，请通过同一入口启动后台、发起截图和查询状态。
 
-在 2560×1440 的隔离 KWin Wayland、X11（rootful Xwayland + Openbox）桌面上，用指针操作设置、保存并重开，进入原生编辑器画线、选择快捷色、导出 PNG。两端均确认导出笔迹为 10 个物理像素、矩形为蓝色，工作台没有被截入。这是常规截图场景，不保证任意大的长图或任意外部 OCR 在硬限额下都能完成。需要复验时可在专用测试桌面运行 `gpui_settings_capture_and_memory`，不要在正在工作的桌面注入输入。
+在实际 2560×1440、1.25 倍缩放的 niri 桌面复测安装入口与源码入口的打开、点击切页。严格入口还在专用 niri、KWin Wayland、X11（rootful Xwayland + Openbox）会话验证设置保存、全屏及区域截图、PNG 尺寸和标注像素。`effects_follow_pointer_over_stacked_history` 会在松开鼠标前检查笔迹是否更新，叠加 16 笔效果后再测画笔、荧光笔和橡皮。大面积跨入未缓存区域的效果仍比普通笔迹耗时。这些常规场景不保证任意大的图或任意外部 OCR 都能在硬限额下完成。
+
+复验请在专用桌面串行运行 `gpui_settings_capture_and_memory` 和 `effects_follow_pointer_over_stacked_history`（均为默认忽略的交互测试），不要在正在工作的桌面注入输入。

@@ -51,7 +51,7 @@ pub fn encode_png<W: Write>(
                 .is_some()
         }) {
             let mut layer = Pixmap::new(rect.width, rows).ok_or("导出图层尺寸无效")?;
-            marks::render_layer(&mut layer.as_mut(), (rect.x, top), marks, source, fonts);
+            marks::render_layer(&mut layer.as_mut(), (rect.x, top), marks, source, fonts)?;
             base.draw_pixmap(
                 0,
                 0,

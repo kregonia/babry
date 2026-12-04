@@ -3,9 +3,10 @@
 //! 显示瓦片和导出使用同一个 `render_layer`：标注先画到透明图层，再叠加到截图上。
 //! 橡皮擦清除图层像素以露出原图；马赛克/模糊读取“原图 + 之前的标注”后写回图层。
 use crate::{core::RectPx, font::Fonts, shm_image::ShmImage};
+use std::collections::VecDeque;
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pattern,
-    Pixmap, PixmapMut, PixmapPaint, Rect, SpreadMode, Stroke, Transform,
+    Pixmap, PixmapMut, PixmapPaint, PixmapRef, Rect, SpreadMode, Stroke, Transform,
 };
 
 pub const PEN: u8 = 1;
@@ -85,7 +86,7 @@ impl Mark {
         }
     }
 
-    fn stroke_width(&self) -> f32 {
+    pub(crate) fn stroke_width(&self) -> f32 {
         if self.kind == HIGHLIGHTER {
             self.width.saturating_mul(3).clamp(6, 4096) as f32
         } else {
@@ -456,59 +457,395 @@ fn round_stroke(width: f32) -> Stroke {
     }
 }
 
-/// 在 `target` 上绘制透明标注图层；`origin` 是该图层左上角的截图物理坐标。
+fn draw_mark(target: &mut PixmapMut<'_>, origin: (i32, i32), mark: &Mark, fonts: &mut Fonts) {
+    let transform = Transform::from_translate(-origin.0 as f32, -origin.1 as f32);
+    match mark.kind {
+        PEN | HIGHLIGHTER | ERASER => {
+            let width = mark.stroke_width();
+            let Some((path, dot)) = brush_path(&mark.points, width) else {
+                return;
+            };
+            let mut paint = if mark.kind == HIGHLIGHTER {
+                paint([mark.color[0], mark.color[1], mark.color[2], 96])
+            } else {
+                paint(mark.color)
+            };
+            if mark.kind == ERASER {
+                paint.blend_mode = BlendMode::Clear;
+            }
+            if dot {
+                target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+            } else {
+                target.stroke_path(&path, &paint, &round_stroke(width), transform, None);
+            }
+        }
+        RECTANGLE | SQUARE | CIRCLE => draw_shape(target, mark, mark.rotation(transform)),
+        LINE | ARROW => draw_line(target, mark, transform),
+        NUMBER => draw_number(target, mark, mark.rotation(transform), fonts),
+        FRAME => draw_frame(target, mark, mark.rotation(transform)),
+        TEXT => {
+            let transform = mark.rotation(transform);
+            let paint = paint(mark.color);
+            fonts.text(
+                &mark.text,
+                mark.x1,
+                mark.y1,
+                mark.font_size,
+                mark.text_width,
+                |path| target.fill_path(path, &paint, FillRule::Winding, transform, None),
+            );
+        }
+        _ => {}
+    }
+}
+
+/// 在透明图层上渲染；先反向推导采样邻域，再正向回放一次。叠加效果时不再为每一笔
+/// 递归重绘整个前缀。选区边缘、瓦片边界、PNG 条带均使用这套顺序与采样规则。
 pub fn render_layer(
     target: &mut PixmapMut<'_>,
     origin: (i32, i32),
     marks: &[Mark],
     source: &ShmImage,
     fonts: &mut Fonts,
-) {
+) -> Result<(), String> {
     let area = RectPx::new(origin.0, origin.1, target.width(), target.height());
-    let transform = Transform::from_translate(-origin.0 as f32, -origin.1 as f32);
-    for (index, mark) in marks.iter().enumerate() {
-        if mark.bounds().and_then(|b| intersect(b, area)).is_none() {
+    if !marks.iter().any(|m| is_effect(m.kind)) {
+        for mark in marks.iter().filter(|m| touches(m, area)) {
+            draw_mark(target, origin, mark, fonts);
+        }
+        return Ok(());
+    }
+    let image = RectPx::new(0, 0, source.width(), source.height());
+    let mut needed = area;
+    let mut largest_sample = 0;
+    let mut plan = Vec::new();
+    for mark in marks.iter().rev() {
+        let Some(hit) = mark.bounds().and_then(|b| intersect(b, needed)) else {
             continue;
+        };
+        let sample = if is_effect(mark.kind) {
+            let Some(sample) = intersect(effect_input(mark, hit), image) else {
+                continue;
+            };
+            needed = union(Some(needed), sample);
+            largest_sample = largest_sample.max(rgba_bytes(sample));
+            Some(sample)
+        } else {
+            None
+        };
+        plan.push((mark, sample));
+    }
+    // 极端的多层长图可能把采样范围扩展到页面之外。拒绝超预算的输出，不能悄悄漏掉隐私标注。
+    let expanded = if needed == area {
+        0
+    } else {
+        rgba_bytes(needed)
+    };
+    if expanded + largest_sample > 24 * 1024 * 1024 {
+        return Err("重叠效果的采样范围超过内存预算，请撤销部分模糊或马赛克".into());
+    }
+    if needed == area {
+        replay(target, needed, plan, source, fonts)
+    } else {
+        let mut work = Pixmap::new(needed.width, needed.height).ok_or("无法分配效果图层")?;
+        replay(&mut work.as_mut(), needed, plan, source, fonts)?;
+        copy_region(target, area, work.as_ref(), needed, area);
+        Ok(())
+    }
+}
+
+fn rgba_bytes(rect: RectPx) -> u64 {
+    u64::from(rect.width) * u64::from(rect.height) * 4
+}
+
+fn replay(
+    target: &mut PixmapMut<'_>,
+    area: RectPx,
+    plan: Vec<(&Mark, Option<RectPx>)>,
+    source: &ShmImage,
+    fonts: &mut Fonts,
+) -> Result<(), String> {
+    let origin = (area.x, area.y);
+    for (mark, sample) in plan.into_iter().rev() {
+        if let Some(sample) = sample {
+            let mut local = read_region(source, sample).ok_or("无法分配效果采样缓冲")?;
+            local.draw_pixmap(
+                area.x - sample.x,
+                area.y - sample.y,
+                target.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+            apply_filter(&mut local, sample, mark);
+            draw_effect(target, origin, mark, &local, sample);
+        } else {
+            draw_mark(target, origin, mark, fonts);
         }
-        match mark.kind {
-            PEN | HIGHLIGHTER | ERASER => {
-                let width = mark.stroke_width();
-                let Some((path, dot)) = brush_path(&mark.points, width) else {
-                    continue;
-                };
-                let mut paint = if mark.kind == HIGHLIGHTER {
-                    paint([mark.color[0], mark.color[1], mark.color[2], 96])
+    }
+    Ok(())
+}
+
+/// `part` 已裁剪到源和目标范围；复制预乘 RGBA，不把同一片抗锯齿边缘合成两次。
+fn copy_region(
+    target: &mut PixmapMut<'_>,
+    dest: RectPx,
+    source: PixmapRef<'_>,
+    src: RectPx,
+    part: RectPx,
+) {
+    let row = part.width as usize * 4;
+    let stride = src.width as usize * 4;
+    let dest_stride = dest.width as usize * 4;
+    let src_offset = (part.y - src.y) as usize * stride + (part.x - src.x) as usize * 4;
+    let dest_offset = (part.y - dest.y) as usize * dest_stride + (part.x - dest.x) as usize * 4;
+    for y in 0..part.height as usize {
+        let from = src_offset + y * stride;
+        let to = dest_offset + y * dest_stride;
+        target.data_mut()[to..to + row].copy_from_slice(&source.data()[from..from + row]);
+    }
+}
+
+/// 将已复制的像素从待绘制区域去掉。各个余块互不重叠。
+fn subtract(rect: RectPx, hit: RectPx, out: &mut Vec<RectPx>) {
+    for (l, t, r, b) in [
+        (rect.x, rect.y, rect.right(), hit.y),
+        (rect.x, hit.bottom(), rect.right(), rect.bottom()),
+        (rect.x, hit.y, hit.x, hit.bottom()),
+        (hit.right(), hit.y, rect.right(), hit.bottom()),
+    ] {
+        if l < r && t < b {
+            out.push(RectPx::new(l, t, (r - l) as u32, (b - t) as u32));
+        }
+    }
+}
+
+fn touches(mark: &Mark, area: RectPx) -> bool {
+    mark.bounds().and_then(|b| intersect(b, area)).is_some()
+}
+
+/// 每个编辑会话只保留有限的局部快照。追加笔画时可以继续在旧快照上回放；
+/// 移动、旋转、撤销等改变历史前缀的操作用 epoch 作废快照。不缓存正在拖动的路径。
+const PREVIEW_BYTES: usize = 6 * 1024 * 1024;
+struct LayerTile {
+    area: RectPx,
+    count: usize,
+    layer: Pixmap,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FilterKey {
+    sample: RectPx,
+    count: usize,
+    kind: u8,
+    strength: u32,
+}
+struct FilterTile {
+    key: FilterKey,
+    filtered: Pixmap,
+}
+
+#[derive(Default)]
+pub struct PreviewCache {
+    epoch: Option<u64>,
+    layers: VecDeque<LayerTile>,
+    filters: VecDeque<FilterTile>,
+    layer_bytes: usize,
+    filter_bytes: usize,
+}
+
+impl PreviewCache {
+    pub fn prepare(&mut self, epoch: u64) {
+        if self.epoch != Some(epoch) {
+            *self = Self {
+                epoch: Some(epoch),
+                ..Self::default()
+            };
+        }
+    }
+
+    pub fn render_layer(
+        &mut self,
+        target: &mut PixmapMut<'_>,
+        origin: (i32, i32),
+        stable: &[Mark],
+        overlay: &[Mark],
+        source: &ShmImage,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let area = RectPx::new(origin.0, origin.1, target.width(), target.height());
+        let needs_cache = stable.iter().chain(overlay).any(|m| is_effect(m.kind));
+        if !needs_cache {
+            for mark in stable.iter().chain(overlay).filter(|m| touches(m, area)) {
+                draw_mark(target, origin, mark, fonts);
+            }
+            return Ok(());
+        }
+        let found = self
+            .layers
+            .iter()
+            .position(|c| c.area == area && c.count <= stable.len());
+        let tile = found.and_then(|i| self.layers.remove(i));
+        // 调用点在帧开始时已同步 epoch；遇到脏区时只复用仍在历史中的前缀。
+        let tile = if let Some(mut tile) = tile {
+            self.layer_bytes -= tile.layer.data().len();
+            let tail = &stable[tile.count..];
+            // 大部分瓦片上次使用后只增加了一笔。即使期间多画了几笔，只需重放真正经过本块的笔迹。
+            for (i, mark) in tail.iter().enumerate() {
+                self.draw_top(
+                    &mut tile.layer.as_mut(),
+                    area,
+                    mark,
+                    &stable[..tile.count + i],
+                    source,
+                    fonts,
+                )?;
+            }
+            tile.count = stable.len();
+            tile
+        } else {
+            let mut layer = Pixmap::new(area.width, area.height).ok_or("无法分配标注瓦片")?;
+            render_layer(&mut layer.as_mut(), origin, stable, source, fonts)?;
+            LayerTile {
+                area,
+                count: stable.len(),
+                layer,
+            }
+        };
+        target.data_mut().copy_from_slice(tile.layer.data());
+        let bytes = tile.layer.data().len();
+        if bytes <= PREVIEW_BYTES / 2 {
+            while self.layer_bytes + bytes > PREVIEW_BYTES / 2 {
+                self.layer_bytes -= self.layers.pop_front().unwrap().layer.data().len();
+            }
+            self.layer_bytes += bytes;
+            self.layers.push_back(tile);
+        }
+        // 实际效果笔刷至多一条、排在 OCR 与选中框之前；后两者只是显示用装饰。
+        debug_assert!(overlay.iter().skip(1).all(|m| !is_effect(m.kind)));
+        for mark in overlay {
+            self.draw_top(target, area, mark, stable, source, fonts)?;
+        }
+        Ok(())
+    }
+
+    fn draw_top(
+        &mut self,
+        target: &mut PixmapMut<'_>,
+        area: RectPx,
+        mark: &Mark,
+        before: &[Mark],
+        source: &ShmImage,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if !touches(mark, area) {
+            return Ok(());
+        }
+        let origin = (area.x, area.y);
+        if !is_effect(mark.kind) {
+            draw_mark(target, origin, mark, fonts);
+            return Ok(());
+        }
+        let image = RectPx::new(0, 0, source.width(), source.height());
+        // 以瓦片边界（而非笔迹包围盒）确定采样，笔尖前进时同一块只更新路径遮罩。
+        let Some(sample) = intersect(effect_input(mark, area), image) else {
+            return Ok(());
+        };
+        let key = FilterKey {
+            sample,
+            count: before.len(),
+            kind: mark.kind,
+            strength: mark.strength,
+        };
+        let tile = if let Some(i) = self.filters.iter().position(|f| f.key == key) {
+            let tile = self.filters.remove(i).unwrap();
+            self.filter_bytes -= tile.filtered.data().len();
+            tile
+        } else {
+            let mut filtered =
+                self.sample_history(sample, target.as_ref(), area, before, source, fonts)?;
+            apply_filter(&mut filtered, sample, mark);
+            FilterTile { key, filtered }
+        };
+        draw_effect(target, origin, mark, &tile.filtered, sample);
+        let bytes = tile.filtered.data().len();
+        if bytes <= PREVIEW_BYTES / 2 {
+            while self.filter_bytes + bytes > PREVIEW_BYTES / 2 {
+                self.filter_bytes -= self.filters.pop_front().unwrap().filtered.data().len();
+            }
+            self.filter_bytes += bytes;
+            self.filters.push_back(tile);
+        }
+        Ok(())
+    }
+
+    /// 当前瓦片里的旧笔迹已渲染完。滤镜只须从相邻瓦片读取一圈采样数据，
+    /// 缓存没有覆盖的那部分才回放历史。不为取邻域而重复重绘整个瓦片。
+    fn sample_history(
+        &self,
+        sample: RectPx,
+        current: PixmapRef<'_>,
+        area: RectPx,
+        before: &[Mark],
+        source: &ShmImage,
+        fonts: &mut Fonts,
+    ) -> Result<Pixmap, String> {
+        let mut base = read_region(source, sample).ok_or("无法分配效果采样缓冲")?;
+        if before.is_empty() {
+            return Ok(base);
+        }
+        let mut patch = Pixmap::new(sample.width, sample.height).ok_or("无法分配效果图层")?;
+        let mut gaps = Vec::with_capacity(8);
+        let mut remaining = Vec::with_capacity(8);
+        if let Some(hit) = intersect(sample, area) {
+            copy_region(&mut patch.as_mut(), sample, current, area, hit);
+            subtract(sample, hit, &mut gaps);
+        } else {
+            gaps.push(sample);
+        }
+        for tile in self.layers.iter().rev() {
+            if gaps.is_empty() {
+                break;
+            }
+            let Some(added) = before.get(tile.count..) else {
+                continue;
+            };
+            if intersect(tile.area, sample).is_none() {
+                continue;
+            }
+            for gap in gaps.drain(..) {
+                if let Some(hit) = intersect(gap, tile.area)
+                    && !added.iter().any(|m| touches(m, hit))
+                {
+                    copy_region(
+                        &mut patch.as_mut(),
+                        sample,
+                        tile.layer.as_ref(),
+                        tile.area,
+                        hit,
+                    );
+                    subtract(gap, hit, &mut remaining);
                 } else {
-                    paint(mark.color)
-                };
-                if mark.kind == ERASER {
-                    paint.blend_mode = BlendMode::Clear;
-                }
-                if dot {
-                    target.fill_path(&path, &paint, FillRule::Winding, transform, None);
-                } else {
-                    target.stroke_path(&path, &paint, &round_stroke(width), transform, None);
+                    remaining.push(gap);
                 }
             }
-            MOSAIC | BLUR => draw_effect(target, origin, area, marks, index, source, fonts),
-            RECTANGLE | SQUARE | CIRCLE => draw_shape(target, mark, mark.rotation(transform)),
-            LINE | ARROW => draw_line(target, mark, transform),
-            NUMBER => draw_number(target, mark, mark.rotation(transform), fonts),
-            FRAME => draw_frame(target, mark, mark.rotation(transform)),
-            TEXT => {
-                let transform = mark.rotation(transform);
-                let paint = paint(mark.color);
-                fonts.text(
-                    &mark.text,
-                    mark.x1,
-                    mark.y1,
-                    mark.font_size,
-                    mark.text_width,
-                    |path| target.fill_path(path, &paint, FillRule::Winding, transform, None),
-                );
-            }
-            _ => {}
+            std::mem::swap(&mut gaps, &mut remaining);
         }
+        for gap in gaps {
+            if before.iter().any(|m| touches(m, gap)) {
+                let mut tile = Pixmap::new(gap.width, gap.height).ok_or("无法分配效果邻域")?;
+                render_layer(&mut tile.as_mut(), (gap.x, gap.y), before, source, fonts)?;
+                copy_region(&mut patch.as_mut(), sample, tile.as_ref(), gap, gap);
+            }
+        }
+        base.draw_pixmap(
+            0,
+            0,
+            patch.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+        Ok(base)
     }
 }
 
@@ -692,24 +1029,20 @@ pub fn composited(
     marks: &[Mark],
     source: &ShmImage,
     fonts: &mut Fonts,
-) -> Option<Pixmap> {
-    let mut base = Pixmap::new(region.width, region.height)?;
-    let row = region.width as usize * 4;
-    for (y, line) in base.data_mut().chunks_exact_mut(row).enumerate() {
-        source.read_row(region.x, region.y + y as i32, line);
-    }
+) -> Result<Pixmap, String> {
+    let mut base = read_region(source, region).ok_or("无法分配效果采样缓冲")?;
     if marks
         .iter()
         .any(|mark| mark.bounds().and_then(|b| intersect(b, region)).is_some())
     {
-        let mut layer = Pixmap::new(region.width, region.height)?;
+        let mut layer = Pixmap::new(region.width, region.height).ok_or("无法分配效果图层")?;
         render_layer(
             &mut layer.as_mut(),
             (region.x, region.y),
             marks,
             source,
             fonts,
-        );
+        )?;
         base.draw_pixmap(
             0,
             0,
@@ -719,7 +1052,7 @@ pub fn composited(
             None,
         );
     }
-    Some(base)
+    Ok(base)
 }
 
 fn blur_sigma(mark: &Mark) -> f32 {
@@ -730,28 +1063,25 @@ fn mosaic_block(mark: &Mark) -> i32 {
     mark.strength.clamp(4, 32) as i32
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_effect(
-    target: &mut PixmapMut<'_>,
-    origin: (i32, i32),
-    area: RectPx,
-    marks: &[Mark],
-    index: usize,
-    source: &ShmImage,
-    fonts: &mut Fonts,
-) {
-    let mark = &marks[index];
-    let image = RectPx::new(0, 0, source.width(), source.height());
-    let Some(needed) = mark
-        .bounds()
-        .and_then(|b| intersect(b, area))
-        .and_then(|b| intersect(b, image))
-    else {
-        return;
-    };
-    // 马赛克块对齐到整张截图的网格；模糊额外读取 3σ 邻域。相邻瓦片和导出
-    // 条带因此得到完全相同的像素。
-    let region = if mark.kind == BLUR {
+fn read_region(source: &ShmImage, region: RectPx) -> Option<Pixmap> {
+    let mut base = Pixmap::new(region.width, region.height)?;
+    for (y, line) in base
+        .data_mut()
+        .chunks_exact_mut(region.width as usize * 4)
+        .enumerate()
+    {
+        source.read_row(region.x, region.y + y as i32, line);
+    }
+    Some(base)
+}
+
+pub fn is_effect(kind: u8) -> bool {
+    matches!(kind, MOSAIC | BLUR)
+}
+
+/// 马赛克网格以原图为基准；与绘制目标的边界无关。高斯需要额外的采样邻域。
+fn effect_input(mark: &Mark, needed: RectPx) -> RectPx {
+    if mark.kind == BLUR {
         let margin = (blur_sigma(mark) * 3.0).ceil() as i32 + 3;
         RectPx::new(
             needed.x - margin,
@@ -766,18 +1096,30 @@ fn draw_effect(
         let right = (needed.right() + block - 1).div_euclid(block) * block;
         let bottom = (needed.bottom() + block - 1).div_euclid(block) * block;
         RectPx::new(left, top, (right - left) as u32, (bottom - top) as u32)
-    };
-    let Some(region) = intersect(region, image) else {
-        return;
-    };
-    let Some(mut local) = composited(region, &marks[..index], source, fonts) else {
-        return;
-    };
-    if mark.kind == BLUR {
-        gaussian(&mut local, blur_sigma(mark));
-    } else {
-        pixelate(&mut local, (region.x, region.y), mosaic_block(mark));
     }
+}
+
+pub(crate) fn effect_dependency(mark: &Mark) -> Option<RectPx> {
+    is_effect(mark.kind)
+        .then(|| mark.bounds().map(|b| effect_input(mark, b)))
+        .flatten()
+}
+
+fn apply_filter(pixels: &mut Pixmap, region: RectPx, mark: &Mark) {
+    if mark.kind == BLUR {
+        gaussian(pixels, blur_sigma(mark));
+    } else {
+        pixelate(pixels, (region.x, region.y), mosaic_block(mark));
+    }
+}
+
+fn draw_effect(
+    target: &mut PixmapMut<'_>,
+    origin: (i32, i32),
+    mark: &Mark,
+    local: &Pixmap,
+    region: RectPx,
+) {
     let width = mark.stroke_width();
     let Some((path, dot)) = brush_path(&mark.points, width) else {
         return;
@@ -879,6 +1221,8 @@ fn box_line(
     }
     let at = |i: isize| start + (i.clamp(0, len as isize - 1) as usize) * step;
     let window = (radius * 2 + 1) as u32;
+    // window <= 21。20 位倒数在这一范围对全部 8-bit 像素和的舍入结果与整数除法一致。
+    let reciprocal = (1u32 << 20).div_ceil(window);
     let mut sum = [0u32; 4];
     for i in -(radius as isize)..=(radius as isize) {
         let p = at(i);
@@ -888,7 +1232,7 @@ fn box_line(
     }
     for i in 0..len {
         for c in 0..4 {
-            scratch[i * 4 + c] = ((sum[c] + window / 2) / window) as u8;
+            scratch[i * 4 + c] = (((sum[c] + window / 2) * reciprocal) >> 20) as u8;
         }
         let add = at(i as isize + radius as isize + 1);
         let remove = at(i as isize - radius as isize);
@@ -923,7 +1267,7 @@ mod tests {
 
     fn layer(marks: &[Mark], src: &ShmImage, origin: (i32, i32), size: (u32, u32)) -> Pixmap {
         let mut pixmap = Pixmap::new(size.0, size.1).unwrap();
-        render_layer(&mut pixmap.as_mut(), origin, marks, src, &mut Fonts::new());
+        render_layer(&mut pixmap.as_mut(), origin, marks, src, &mut Fonts::new()).unwrap();
         pixmap
     }
 
@@ -972,6 +1316,81 @@ mod tests {
             // 被裁剪路径的抗锯齿边缘允许少量舍入差异；效果内容本身必须一致。
             assert!(mismatched * 100 < 56 * 40, "tile ({x},{y}) {mismatched}");
             assert!(worst <= 48, "tile ({x},{y}) worst {worst}");
+        }
+    }
+
+    #[test]
+    fn cached_effect_tiles_follow_history_edits_and_eraser() {
+        let src = source(192, 128);
+        let mut fonts = Fonts::new();
+        let mut cache = PreviewCache::default();
+        let mut history = Vec::new();
+        let mut pen = Mark::new(PEN, 15., 48., [255, 0, 0, 255], 10);
+        pen.update(177., 48.);
+        history.push(pen);
+        let compare =
+            |cache: &mut PreviewCache, fonts: &mut Fonts, stable: &[Mark], pending: &[Mark]| {
+                let all: Vec<_> = stable.iter().chain(pending).cloned().collect();
+                for origin in [(0, 0), (64, 0), (0, 64), (64, 64), (128, 0), (128, 64)] {
+                    let mut tile = Pixmap::new(64, 64).unwrap();
+                    cache
+                        .render_layer(&mut tile.as_mut(), origin, stable, pending, &src, fonts)
+                        .unwrap();
+                    let cold = layer(&all, &src, origin, (64, 64));
+                    let different = tile
+                        .pixels()
+                        .iter()
+                        .zip(cold.pixels())
+                        .filter(|(a, b)| {
+                            a.alpha().abs_diff(b.alpha()) > 2
+                                || a.red().abs_diff(b.red()) > 2
+                                || a.green().abs_diff(b.green()) > 2
+                                || a.blue().abs_diff(b.blue()) > 2
+                        })
+                        .count();
+                    // 裁剪锯齿误差只允许出现在很少的边缘像素上。
+                    assert!(different < 41, "tile {origin:?}: {different} pixels differ");
+                }
+            };
+        cache.prepare(0);
+        for (i, kind) in [MOSAIC, BLUR, MOSAIC, BLUR].into_iter().enumerate() {
+            let y = 35. + i as f32 * 9.;
+            let mut effect = Mark::new(kind, 8., y, [0; 4], 26);
+            effect.update(110., y + 7.);
+            compare(
+                &mut cache,
+                &mut fonts,
+                &history,
+                std::slice::from_ref(&effect),
+            );
+            effect.update(185., y + 7.);
+            history.push(effect);
+            compare(&mut cache, &mut fonts, &history, &[]);
+        }
+        let mut eraser = Mark::new(ERASER, 60., 10., [0; 4], 18);
+        eraser.update(60., 110.);
+        compare(
+            &mut cache,
+            &mut fonts,
+            &history,
+            std::slice::from_ref(&eraser),
+        );
+        history[0].translate(0., 12.);
+        cache.prepare(1);
+        compare(&mut cache, &mut fonts, &history, &[]);
+        history.pop();
+        cache.prepare(2);
+        compare(&mut cache, &mut fonts, &history, &[]);
+    }
+
+    #[test]
+    fn blur_reciprocal_preserves_integer_rounding() {
+        for window in (1_u32..=21).step_by(2) {
+            let reciprocal = (1_u32 << 20).div_ceil(window);
+            for sum in 0..=255 * window {
+                let n = sum + window / 2;
+                assert_eq!((n * reciprocal) >> 20, n / window);
+            }
         }
     }
 

@@ -34,6 +34,7 @@ pub enum LongshotRequest {
 }
 
 pub struct OverlayGuard {
+    pub committed: usize,
     pub pending: bool,
     frame: bool,
     ocr_count: usize,
@@ -138,6 +139,9 @@ pub struct Core {
     pub ui: native_ui::EditorUi,
     pub fonts: Fonts,
     pub marks: Vec<Mark>,
+    /// 仅在旧笔画或底图变化时递增；追加新笔画不需要作废历史前缀。
+    pub history_epoch: u64,
+    pub trace_strokes: bool,
     pub pending: Option<Mark>,
     /// 无工具时点中的标注，显示选中框和缩放/旋转控制点。
     pub picked: Option<usize>,
@@ -204,6 +208,8 @@ impl Core {
             },
             fonts: Fonts::new(),
             marks: Vec::new(),
+            history_epoch: 0,
+            trace_strokes: std::env::var_os("BABRY_TRACE_STROKES").is_some(),
             pending: None,
             picked: None,
             transform_origin: None,
@@ -258,6 +264,7 @@ impl Core {
             mark.translate(-window.x as f32, -window.y as f32);
         }
         self.backdrop = Some(std::mem::replace(&mut self.source, Arc::new(image)));
+        self.history_epoch = self.history_epoch.wrapping_add(1);
         self.canvas = true;
         self.capturing = false;
         self.ui.longshot = false;
@@ -492,21 +499,27 @@ impl Core {
         let before = mark.bounds();
         mark.translate(dx, dy);
         let after = mark.bounds();
-        // 马赛克/模糊读取下方标注，移动后其上方的效果也要重新计算。
         let damage = match (before, after) {
             (Some(a), Some(b)) => Some(marks::union(Some(a), b)),
             (a, b) => a.or(b),
         };
-        let effects: Vec<RectPx> = self.marks[index + 1..]
-            .iter()
-            .filter(|m| matches!(m.kind, marks::MOSAIC | marks::BLUR))
-            .filter_map(Mark::bounds)
-            .filter(|b| damage.and_then(|d| marks::intersect(*b, d)).is_some())
-            .collect();
-        self.damage(damage);
-        for rect in effects {
-            self.damage(Some(rect));
+        self.damage_history(index, damage);
+    }
+
+    fn damage_history(&mut self, index: usize, mut damage: Option<RectPx>) {
+        self.history_epoch = self.history_epoch.wrapping_add(1);
+        // 后画的效果可能采样到变化点，即使其路径没有覆盖变化点。逐层传播，
+        // 保证重叠马赛克/模糊在移位、缩放和撤销后都不会留下过期像素。
+        for mark in &self.marks[index + 1..] {
+            if marks::effect_dependency(mark)
+                .zip(damage)
+                .is_some_and(|(sample, changed)| marks::intersect(sample, changed).is_some())
+                && let Some(bounds) = mark.bounds()
+            {
+                damage = Some(marks::union(damage, bounds));
+            }
         }
+        self.damage(damage);
     }
 
     /// 选中框（仅显示用的 `FRAME` 标注）：只在无工具、已选中标注时出现。
@@ -589,19 +602,22 @@ impl Core {
     /// 绘制前把正在绘制的标注、选中框和 OCR 识别框临时追加到 `marks` 末尾；
     /// 返回值交给 `pop_overlay` 还原。
     pub fn push_overlay(&mut self) -> OverlayGuard {
+        let committed = self.marks.len();
+        // OCR 提示和选中框不属于最终图像，也不应该被模糊笔刷采样。
+        let pending = self.pending.take();
+        let has_pending = pending.is_some();
+        self.marks.extend(pending);
         let ocr_count = self.ocr_blocks.len();
         for index in 0..ocr_count {
             let rect = self.ocr_blocks[index].rect;
             let mark = self.ocr_mark(rect);
             self.marks.push(mark);
         }
-        let pending = self.pending.take();
-        let has_pending = pending.is_some();
-        self.marks.extend(pending);
         let frame = self.frame_mark();
         let has_frame = frame.is_some();
         self.marks.extend(frame);
         OverlayGuard {
+            committed,
             pending: has_pending,
             frame: has_frame,
             ocr_count,
@@ -612,12 +628,11 @@ impl Core {
         if guard.frame {
             self.marks.pop();
         }
+        self.marks.truncate(self.marks.len() - guard.ocr_count);
         if guard.pending {
             self.pending = self.marks.pop();
         }
-        for _ in 0..guard.ocr_count {
-            self.marks.pop();
-        }
+        debug_assert_eq!(self.marks.len(), guard.committed);
     }
 
     /// 用变换后的标注替换第 `index` 条，并重绘受影响的范围（含其上的马赛克/模糊）。
@@ -631,16 +646,7 @@ impl Core {
             (a, b) => a.or(b),
         };
         self.marks[index] = mark;
-        let effects: Vec<RectPx> = self.marks[index + 1..]
-            .iter()
-            .filter(|m| matches!(m.kind, marks::MOSAIC | marks::BLUR))
-            .filter_map(Mark::bounds)
-            .filter(|b| damage.and_then(|d| marks::intersect(*b, d)).is_some())
-            .collect();
-        self.damage(damage);
-        for rect in effects {
-            self.damage(Some(rect));
-        }
+        self.damage_history(index, damage);
         self.damage_frame();
         self.dirty = true;
     }
@@ -660,6 +666,7 @@ impl Core {
         match self.edits.pop() {
             Some(Edit::Add) => {
                 if let Some(mark) = self.marks.pop() {
+                    self.history_epoch = self.history_epoch.wrapping_add(1);
                     self.damage(mark.bounds());
                     self.redo.push(Redo::Add(mark));
                 }
@@ -738,6 +745,12 @@ impl Core {
             mark.font_size = self.ui.tool_value(ToolSlot::Number) as f32 * scale;
         }
         let bounds = mark.bounds();
+        if self.trace_strokes {
+            eprintln!(
+                "babry: 笔迹开始 tool={kind} at=({x:.1},{y:.1}), history={}",
+                self.marks.len()
+            );
+        }
         self.pending = Some(mark);
         self.pointer_drag = Some(PointerDrag::Mark);
         self.damage(bounds);
@@ -753,7 +766,8 @@ impl Core {
         let Some(mark) = self.pending.as_mut() else {
             return;
         };
-        let before = mark.bounds();
+        let brush = marks::is_brush(mark.kind);
+        let before = if brush { None } else { mark.bounds() };
         let last = mark.points.last().copied();
         if mark.kind == marks::NUMBER {
             mark.x1 = x;
@@ -772,9 +786,12 @@ impl Core {
             mark.update(x, y);
         }
         // 画笔类只重绘新线段经过的瓦片；图形需要同时清除旧轮廓。
-        let damage = if marks::is_brush(mark.kind) {
+        let damage = if brush {
+            if mark.points.last().copied() == last {
+                return;
+            }
             let (lx, ly) = last.unwrap_or((x, y));
-            let pad = (mark.width.saturating_mul(3).min(4096) / 2 + 4) as f32;
+            let pad = mark.stroke_width() * 0.5 + 3.0;
             let left = (lx.min(x) - pad).floor() as i32;
             let top = (ly.min(y) - pad).floor() as i32;
             let right = (lx.max(x) + pad).ceil() as i32;
@@ -1036,6 +1053,9 @@ impl Core {
     }
 
     pub fn set_ui_from_action(&mut self, action: Action) {
+        if self.trace_strokes {
+            eprintln!("babry: 工具栏 {action:?}");
+        }
         let tool_before = self.ui.tool;
         if matches!(action, Action::Tool(_)) {
             // 选用工具后不再显示选中框。

@@ -27,7 +27,8 @@ opt-level = 1
 opt-level = 3
 
 [profile.release]
-opt-level = "z"
+# 每帧执行滤波、像素合成与通道转换；启用循环优化和 SIMD，而非按字节压缩热点。
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"

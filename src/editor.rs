@@ -378,11 +378,14 @@ impl NativeEditor {
         let core = &mut self.core;
         let overlay = core.push_overlay();
         let has_pending = overlay.pending;
+        let started = (core.trace_strokes && has_pending).then(Instant::now);
         let result = scene.update(
             SceneInput {
                 selection: core.selection,
                 ui: &core.ui,
                 marks: &core.marks,
+                committed: overlay.committed,
+                history_epoch: core.history_epoch,
                 source: &core.source,
                 fonts: &mut core.fonts,
                 preview: has_pending,
@@ -394,9 +397,24 @@ impl NativeEditor {
         if let (Some(len), Some(mark)) = (committed_len, self.core.pending.as_mut()) {
             mark.text.truncate(len);
         }
-        let (changed, complete) = result?;
-        self.core.dirty = !complete;
-        if changed || !self.presented {
+        let (changed, complete, preview_error) = result?;
+        let banner_changed = preview_error.is_some_and(|error| {
+            if self.core.ui.error.as_ref() == Some(&error) {
+                return false;
+            }
+            self.core.ui.error = Some(error);
+            true
+        });
+        if let Some(started) = started
+            && changed
+        {
+            eprintln!(
+                "babry: 标注帧 {:.2} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        self.core.dirty = !complete || banner_changed;
+        if changed || banner_changed || !self.presented {
             let surface = self.layer.wl_surface();
             surface.frame(qh, surface.clone());
             self.layer.commit();
@@ -564,7 +582,14 @@ impl NativeEditor {
         let core = &mut self.core;
         let overlay = core.push_overlay();
         let marks = std::mem::take(&mut core.marks);
-        let result = soft_render::render(canvas, size, core, &marks, caret, &mut soft.cache);
+        let result = soft_render::render(
+            canvas,
+            size,
+            core,
+            (&marks, overlay.committed),
+            caret,
+            &mut soft.cache,
+        );
         core.marks = marks;
         core.pop_overlay(overlay);
         result?;

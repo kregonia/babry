@@ -14,7 +14,7 @@ use std::{
 use view::{Center, Page};
 
 /// 保留系统字体/DPI，只缩小高 DPI 下工作台的初始视口。设置内容本身可滚动。
-/// Vulkan 的多张呈现图像随物理面积而非逻辑面积增长。
+/// 像素缓冲随物理面积而非逻辑面积增长。
 fn initial_size(cx: &App) -> gpui::Size<gpui::Pixels> {
     let display = cx.primary_display().map(|d| d.bounds().size);
     let scale = if babry::clipboard::x11_session() {
@@ -112,9 +112,7 @@ fn run() -> Result<(), String> {
             let window = match window {
                 Ok(w) => w,
                 Err(e) => {
-                    error.replace(Some(format!(
-                        "无法创建 GPUI 窗口（需要可用的 Vulkan 驱动）：{e}"
-                    )));
+                    error.replace(Some(format!("无法创建工作台窗口：{e}")));
                     cx.quit();
                     return;
                 }
@@ -164,7 +162,7 @@ fn run() -> Result<(), String> {
         return Err(e);
     }
     if let Some(args) = launch.take() {
-        // exec 释放整个地址空间、GPU 和字体缓存，不让工作台与截图进程叠加。
+        // exec 释放整套工作台缓冲和字体缓存，不让它们与截图进程叠加。
         let e = Command::new(native)
             .args(args)
             .env("BABRY_PANEL_HANDOFF", "1")

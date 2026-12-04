@@ -173,7 +173,7 @@ gui/install.sh               # 可选：用户级安装，生成桌面入口
 
 ### 2. 安装运行依赖
 
-图形工作台需要可用的 Vulkan 驱动、Fontconfig、libxcb、libxkbcommon-x11，打开文件或选择目录还需要桌面 portal。原生编辑器和后台不加载 GPUI/Vulkan。
+当前源码的图形工作台用 GPUI 布局、软件绘制，不需要 Vulkan 驱动。**已发布的 v0.4.0 完整包仍使用 Vulkan**；若启动被系统杀掉或点击不刷新，请用上面的源码构建步骤安装修复版。工作台使用 Fontconfig、libxcb、libxkbcommon-x11；打开文件或选择目录还需要桌面 portal。原生截图编辑器和常驻后台不加载 GPUI。
 
 在 Wayland 上，截图直接通过协议或合成器完成：niri/Hyprland 使用 `zwlr_screencopy`，KDE Plasma 6.8+ 调用 KWin 自带的 `org.kde.KWin.ScreenShot2`，都不需要 `grim`。复制图片需要 `wl-clipboard`；可选的 `notify-send` 用于状态通知。AUR 包已声明 Fontconfig、xkbcommon 和 Wayland 系统库依赖。
 

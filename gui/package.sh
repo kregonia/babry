@@ -9,7 +9,7 @@ mkdir -p "$out"; out=$(cd "$out" && pwd)
 bin=${CARGO_TARGET_DIR:-$PWD/target}/release
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 base=$stage/$name
-mkdir -p "$base/bin" "$base/licenses/gpu-alloc"
+mkdir -p "$base/bin" "$base/licenses/gpui"
 for tool in babry babry-gui; do
     file "$bin/$tool" | grep -q 'ELF 64-bit.*x86-64'
     symbols=$(objdump -T "$bin/$tool")
@@ -20,7 +20,7 @@ done
 test "$("$base/bin/babry" --version)" = "babry $version"
 install -m755 gui/install.sh gui/babry-launch "$base/"
 cp -r gui/systemd "$base/"; cp gui/io.github.kregonia.Babry.desktop LICENSE docs/images/babry-mark.svg "$base/"
-cp gui/vendor/gpu-alloc/license/* "$base/licenses/gpu-alloc/"
+cp gui/vendor/gpui/LICENSE-APACHE "$base/licenses/gpui/"
 cp "docs/releases/v$version.md" "$base/README.md"
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
 install -m755 "$base/bin/babry" "$out/$name"

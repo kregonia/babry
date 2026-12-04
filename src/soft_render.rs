@@ -7,7 +7,7 @@
 use crate::{
     core::RectPx,
     editor_core::Core,
-    marks::{self, Mark},
+    marks::{self, Mark, PreviewCache},
     native_ui::{self, Backdrop, BoxF},
 };
 use tiny_skia::{Color, Paint, PixmapMut, PixmapPaint, Rect, Transform};
@@ -20,14 +20,127 @@ const CARET: [u8; 4] = [0x9d, 0xc8, 0xff, 0xff];
 #[derive(Default)]
 pub struct SoftCache {
     layer: Option<tiny_skia::Pixmap>,
-    /// 缓存图层对应的视图位置和标注数量；任一变化都重新光栅化。
-    key: Option<((i32, i32), usize)>,
+    // 整帧后端保留可见页面的图层，按损伤区域刷新，不重算页面另一端的笔迹。
+    origin: Option<(i32, i32)>,
+    preview: PreviewCache,
+    scratch: Vec<u8>,
 }
 
 impl SoftCache {
     pub fn invalidate(&mut self) {
-        self.key = None;
+        self.origin = None;
+        self.preview = PreviewCache::default();
     }
+
+    fn update_layer(
+        &mut self,
+        visible: RectPx,
+        core: &mut Core,
+        history: (&[Mark], usize),
+    ) -> Result<&tiny_skia::Pixmap, String> {
+        let (marks, committed) = history;
+        let (stable, overlay) = marks.split_at(committed);
+        let size = (visible.width, visible.height);
+        let origin = (visible.x, visible.y);
+        let mut reset = self.origin != Some(origin);
+        if self.layer.as_ref().map(|l| (l.width(), l.height())) != Some(size) {
+            self.layer = tiny_skia::Pixmap::new(size.0, size.1);
+            reset = true;
+        }
+        let layer = self.layer.as_mut().ok_or("标注图层尺寸无效")?;
+        let mut damage = std::mem::take(&mut core.damaged);
+        if reset {
+            layer.fill(Color::TRANSPARENT);
+            damage.extend(marks.iter().filter_map(Mark::bounds));
+        }
+        // 不随笔尖移动的物理网格：同一瓦片复用已提交笔迹和正在画的效果采样。
+        const TILE: u32 = 256;
+        let mut dirty = std::collections::BTreeSet::new();
+        for damage in damage {
+            let Some(r) = marks::intersect(visible, damage) else {
+                continue;
+            };
+            for y in (r.y - visible.y) as u32 / TILE..=(r.bottom() - 1 - visible.y) as u32 / TILE {
+                for x in (r.x - visible.x) as u32 / TILE..=(r.right() - 1 - visible.x) as u32 / TILE
+                {
+                    dirty.insert((y * TILE, x * TILE));
+                }
+            }
+        }
+        self.preview.prepare(core.history_epoch);
+        let mut preview_error = None;
+        for (y, x) in dirty {
+            let (w, h) = (TILE.min(size.0 - x), TILE.min(size.1 - y));
+            let bytes = w as usize * 4;
+            self.scratch.resize(bytes * h as usize, 0);
+            self.scratch.fill(0);
+            let mut tile = PixmapMut::from_bytes(&mut self.scratch, w, h).ok_or("瓦片尺寸无效")?;
+            if let Err(error) = self.preview.render_layer(
+                &mut tile,
+                (visible.x + x as i32, visible.y + y as i32),
+                stable,
+                overlay,
+                &core.source,
+                &mut core.fonts,
+            ) {
+                // 特效采样超预算时保留上一帧的瓦片，仍允许撤销、取消等操作。
+                preview_error.get_or_insert(error);
+                continue;
+            }
+            for (row, src) in self.scratch.chunks_exact(bytes).enumerate() {
+                let offset = ((y as usize + row) * size.0 as usize + x as usize) * 4;
+                layer.data_mut()[offset..offset + bytes].copy_from_slice(src);
+            }
+        }
+        if let Some(error) = preview_error {
+            core.ui.error = Some(error);
+        }
+        self.origin = Some(origin);
+        Ok(layer)
+    }
+}
+
+/// 只重绘画面内部的脏矩形。调用方已确认这是原尺寸截图、底图不透明，且损伤不碰选框、控件或提示。
+/// 该矩形以外保留上一次提交给 X11 的像素，不在整屏上做通道交换。
+pub fn render_stroke_damage(
+    frame: &mut [u8],
+    size: (u32, u32),
+    core: &mut Core,
+    history: (&[Mark], usize),
+    damage: RectPx,
+    cache: &mut SoftCache,
+) -> Result<(), String> {
+    let screen = RectPx::new(0, 0, size.0, size.1);
+    let layer = cache.update_layer(screen, core, history)?;
+    if let Some(error) = &core.ui.error {
+        // 让上层回退到整帧绘制，把错误提示一并显示出来。
+        return Err(error.clone());
+    }
+    let stride = size.0 as usize * 4;
+    let row_bytes = damage.width as usize * 4;
+    for y in damage.y..damage.bottom() {
+        let start = y as usize * stride + damage.x as usize * 4;
+        let end = start + row_bytes;
+        let out = &mut frame[start..end];
+        core.source.read_row(damage.x, y, out);
+        for (dst, src) in out
+            .chunks_exact_mut(4)
+            .zip(layer.data()[start..end].chunks_exact(4))
+        {
+            match src[3] {
+                0 => {}
+                255 => dst.copy_from_slice(src),
+                alpha => {
+                    let opacity = 255 - u16::from(alpha);
+                    for c in 0..3 {
+                        dst[c] = src[c] + ((u16::from(dst[c]) * opacity + 127) / 255) as u8;
+                    }
+                    // 底图不透明；橡皮清的是上面的透明图层，而非底图。
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn fill(target: &mut PixmapMut<'_>, rect: (f32, f32, f32, f32), color: [u8; 4]) {
@@ -44,7 +157,7 @@ pub fn render(
     frame: &mut [u8],
     size: (u32, u32),
     core: &mut Core,
-    marks: &[Mark],
+    history: (&[Mark], usize),
     caret: Option<RectPx>,
     cache: &mut SoftCache,
 ) -> Result<(), String> {
@@ -83,28 +196,9 @@ pub fn render(
             }
         }
     }
-    // 2) 标注图层（窗口大小）：标注或视图变化时重画，否则复用。
-    let damaged = !core.damaged.is_empty();
-    core.damaged.clear();
-    let key = (view, marks.len());
-    let stale = damaged || cache.key != Some(key) || core.pending.is_some();
-    let layer_size = (area.width.max(1), area.height.max(1));
-    if cache.layer.as_ref().map(|l| (l.width(), l.height())) != Some(layer_size) {
-        cache.layer = tiny_skia::Pixmap::new(layer_size.0, layer_size.1);
-        cache.key = None;
-    }
-    let layer = cache.layer.as_mut().ok_or("标注图层尺寸无效")?;
-    if stale || cache.key.is_none() {
-        layer.fill(Color::TRANSPARENT);
-        marks::render_layer(
-            &mut layer.as_mut(),
-            origin,
-            marks,
-            &core.source,
-            &mut core.fonts,
-        );
-        cache.key = Some(key);
-    }
+    // 2) 仅刷新脏瓦片，再把合成好的标注平面叠到这一帧。
+    let visible = RectPx::new(origin.0, origin.1, area.width.max(1), area.height.max(1));
+    let layer = cache.update_layer(visible, core, history)?;
     let mut target = PixmapMut::from_bytes(frame, width, height).ok_or("帧尺寸无效")?;
     target.draw_pixmap(
         area.x,

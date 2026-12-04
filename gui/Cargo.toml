@@ -4,7 +4,7 @@ version = "0.4.0"
 edition = "2024"
 publish = false
 
-# 单独锁定和构建，不让 GPUI 或 Vulkan 进入原生截图/后台二进制。
+# 单独锁定和构建，不让 GPUI 进入原生截图/后台二进制。
 [dependencies]
 babry = { path = ".." }
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"] }
@@ -12,10 +12,9 @@ smol = "2"
 toml_edit = "0.22"
 tempfile = "3"
 
-# Blade 0.7 硬编码了通用原型的分配档位；小窗口不需要按工作站负载预留大块共享内存。
-# 仅本 GUI 锁文件生效，见 vendor/README.md。
+# 使用保留布局/输入的 GPUI 0.2.2，替换 Linux 的 Vulkan 呈现，见 vendor/README.md。
 [patch.crates-io]
-gpu-alloc = { path = "vendor/gpu-alloc" }
+gpui = { path = "vendor/gpui" }
 
 [profile.release]
 opt-level = "s"

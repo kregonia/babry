@@ -356,6 +356,7 @@ pub struct Scene {
     caret: Plane,
     error: Panel,
     tiles: Tiles,
+    preview_cache: marks::PreviewCache,
     label_key: Option<(String, IRect, RectPx)>,
     toolbar_key: Option<ToolbarKey>,
     menu_key: Option<(ToolbarKey, Option<native_ui::Menu>, IRect)>,
@@ -367,6 +368,8 @@ pub struct SceneInput<'a> {
     pub selection: RectPx,
     pub ui: &'a EditorUi,
     pub marks: &'a [Mark],
+    pub committed: usize,
+    pub history_epoch: u64,
     pub source: &'a ShmImage,
     pub fonts: &'a mut Fonts,
     pub preview: bool,
@@ -563,6 +566,7 @@ impl Scene {
             caret,
             error,
             tiles,
+            preview_cache: marks::PreviewCache::default(),
             label_key: None,
             toolbar_key: None,
             menu_key: None,
@@ -678,23 +682,26 @@ impl ToolbarKey {
 }
 
 impl Scene {
-    /// 根据编辑器状态更新所有平面；返回 (是否需要提交父表面, 是否全部完成)。
+    /// 返回 (需要提交父表面, 本帧已完成, 局部失败提示)。
     /// 缓冲区仍被合成器占用时对应内容保持待绘制，release 后再次调用即可。
     pub fn update(
         &mut self,
         input: SceneInput<'_>,
         qh: &QueueHandle<NativeEditor>,
-    ) -> Result<(bool, bool), String> {
+    ) -> Result<(bool, bool, Option<String>), String> {
         let SceneInput {
             selection,
             ui,
             marks,
+            committed,
+            history_epoch,
             source,
             fonts,
             preview,
             caret,
         } = input;
         self.tiles.preview = preview;
+        self.preview_cache.prepare(history_epoch);
         let s = native_ui::logical_selection(selection, self.physical, self.logical);
         let backdrop = Backdrop::Shm {
             source,
@@ -886,10 +893,19 @@ impl Scene {
         }
 
         let pending: Vec<usize> = self.tiles.pending.iter().copied().collect();
+        let mut preview_error = None;
         for index in pending {
-            if let Some(tile_changed) = self.render_tile(index, marks, source, fonts, qh)? {
-                self.tiles.pending.remove(&index);
-                changed |= tile_changed;
+            match self.render_tile(index, marks, committed, source, fonts, qh) {
+                Ok(Some(tile_changed)) => {
+                    self.tiles.pending.remove(&index);
+                    changed |= tile_changed;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    // 保留上一张瓦片，等待下一次编辑。不能卡在无效重试中或直接退出编辑器。
+                    self.tiles.pending.remove(&index);
+                    preview_error.get_or_insert(error);
+                }
             }
         }
         complete &= self.tiles.pending.is_empty();
@@ -903,7 +919,7 @@ impl Scene {
                 }
             }
         }
-        Ok((changed, complete))
+        Ok((changed, complete, preview_error))
     }
 
     fn place_selection(&mut self, s: BoxF) -> bool {
@@ -957,6 +973,7 @@ impl Scene {
         &mut self,
         index: usize,
         marks: &[Mark],
+        committed: usize,
         source: &ShmImage,
         fonts: &mut Fonts,
         qh: &QueueHandle<NativeEditor>,
@@ -990,11 +1007,20 @@ impl Scene {
         let (w, h) = (physical.width, physical.height);
         let offset = slot * self.tiles.slot_bytes;
         let len = w as usize * h as usize * 4;
+        self.tiles.slots[slot].resident = true;
         let empty = {
             let canvas = &mut self.tiles.pool.mmap()[offset..offset + len];
             canvas.fill(0);
             let mut pixmap = PixmapMut::from_bytes(canvas, w, h).ok_or("瓦片尺寸无效")?;
-            marks::render_layer(&mut pixmap, (physical.x, physical.y), marks, source, fonts);
+            let (stable, overlay) = marks.split_at(committed);
+            self.preview_cache.render_layer(
+                &mut pixmap,
+                (physical.x, physical.y),
+                stable,
+                overlay,
+                source,
+                fonts,
+            )?;
             let canvas = &mut self.tiles.pool.mmap()[offset..offset + len];
             let empty = canvas.chunks_exact(4).all(|pixel| pixel[3] == 0);
             if !empty {
@@ -1002,7 +1028,6 @@ impl Scene {
             }
             empty
         };
-        self.tiles.slots[slot].resident = true;
         if empty {
             if !self.tiles.preview || self.tiles.slots[slot].buffer.is_none() {
                 self.tiles.release_slot(slot, qh);

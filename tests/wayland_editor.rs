@@ -15,6 +15,7 @@ include!("support/brush_cursor.rs");
 include!("support/transform.rs");
 include!("support/gui_memory.rs");
 include!("support/gui_preview.rs");
+include!("support/effects_follow.rs");
 use babry::{
     compositor::{self, Backend},
     core::RectPx,

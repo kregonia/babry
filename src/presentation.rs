@@ -30,7 +30,7 @@ pub const HOME: u8 = b'H';
 pub const SETTINGS: u8 = b'S';
 pub const YIELD: u8 = b'Y';
 
-/// 独占锁要保持到 GPU 进程退出或 exec（文件描述符 CLOEXEC）。
+/// 独占锁要保持到工作台进程退出或 exec（文件描述符 CLOEXEC）。
 pub struct PanelLease {
     _lock: File,
     socket: PathBuf,
@@ -56,7 +56,7 @@ fn request(mut stream: UnixStream, command: u8) -> Result<(), String> {
     }
 }
 
-/// 已经有同会话的工作台则只切页，不重复初始化 Vulkan。
+/// 已经有同会话的工作台则只切页，不重复创建窗口。
 pub fn open_panel(settings: bool) -> Result<Option<(PanelLease, UnixListener)>, String> {
     let (lock, socket) = session_file()?;
     match lock.try_lock() {

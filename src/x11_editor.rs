@@ -8,7 +8,8 @@ use babry::{
     compositor::OutputInfo,
     config,
     core::RectPx,
-    editor_core::{Core, CoreInit, Cursor, LongshotRequest},
+    editor_core::{Core, CoreInit, Cursor, LongshotRequest, PointerDrag},
+    marks,
     native_ui::{self, SHADOW_MARGIN},
     shm_image::ShmImage,
     smart_select,
@@ -19,7 +20,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::PathBuf,
     sync::{Arc, mpsc::Receiver},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use x11rb::{
     connection::{Connection, RequestConnection},
@@ -64,6 +65,10 @@ fn glyph_of(cursor: Cursor) -> u16 {
         Cursor::Resize(_) => 16,
         Cursor::Brush(_) => 34,
     }
+}
+
+fn contains_rect(outer: RectPx, inner: RectPx) -> bool {
+    marks::intersect(outer, inner) == Some(inner)
 }
 
 /// 光标缓存键：字体字形用字形号，画笔范围圆环用 `0x10000 + 直径`。
@@ -193,10 +198,32 @@ impl Surface {
     /// 把 RGBA 帧（预乘）转换为 X 的 BGRX 并显示；等服务器读完再返回，
     /// 下一帧才能安全地覆盖共享内存。
     pub fn present(&mut self, conn: &RustConnection) -> Result<(), String> {
-        for pixel in self.image.bytes_mut().chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
+        self.present_damage(conn, None)
+    }
+
+    fn present_damage(
+        &mut self,
+        conn: &RustConnection,
+        damage: Option<RectPx>,
+    ) -> Result<(), String> {
         let (w, h) = (self.size.0 as u16, self.size.1 as u16);
+        let full = RectPx::new(0, 0, u32::from(w), u32::from(h));
+        let dirty = if self.seg.is_some() {
+            damage.unwrap_or(full).clamp_to(full)
+        } else {
+            full
+        };
+        if dirty.width == 0 || dirty.height == 0 {
+            return Ok(());
+        }
+        let stride = usize::from(w) * 4;
+        for y in dirty.y..dirty.bottom() {
+            let start = y as usize * stride + dirty.x as usize * 4;
+            let end = start + dirty.width as usize * 4;
+            for pixel in self.image.bytes_mut()[start..end].chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
         let depth = conn.setup().roots[0].root_depth;
         if let Some(seg) = self.seg {
             conn.shm_put_image(
@@ -204,12 +231,12 @@ impl Surface {
                 self.gc,
                 w,
                 h,
-                0,
-                0,
-                w,
-                h,
-                0,
-                0,
+                dirty.x as u16,
+                dirty.y as u16,
+                dirty.width as u16,
+                dirty.height as u16,
+                dirty.x as i16,
+                dirty.y as i16,
                 depth,
                 ImageFormat::Z_PIXMAP.into(),
                 false,
@@ -442,8 +469,11 @@ impl Editor {
     fn event_loop(&mut self) -> Result<(), String> {
         let fd = self.conn.stream().as_raw_fd();
         while !self.core.exit {
+            let mut stroke_only = self.stroke_preview();
             while let Some(event) = self.conn.poll_for_event().map_err(|e| e.to_string())? {
+                stroke_only &= matches!(event, Event::MotionNotify(_));
                 self.event(event);
+                stroke_only &= self.stroke_preview();
             }
             self.core.poll_candidates();
             self.core.poll_ocr();
@@ -452,9 +482,15 @@ impl Editor {
                 break;
             }
             if self.core.dirty {
-                let result = self.draw();
-                if let Err(error) = result {
+                let damage = if stroke_only && self.stroke_preview() {
+                    self.stroke_damage()
+                } else {
+                    None
+                };
+                if let Err(error) = self.draw(damage) {
                     self.core.ui.error = Some(error);
+                    // 局部刷新失败时再尝试一次全帧；全帧失败就等下一次输入。
+                    self.core.dirty = damage.is_some();
                 }
             }
             self.conn.flush().map_err(|e| e.to_string())?;
@@ -463,8 +499,15 @@ impl Editor {
                 events: libc::POLLIN,
                 revents: 0,
             };
+            // present 等待 X11 确认读完缓冲时可能已经收到了下一次指针事件；
+            // 拖动期间缩短等待，不把库内部排队的运动事件卡到 50 ms 后再处理。
+            let wait = if self.core.pointer_drag.is_some() {
+                8
+            } else {
+                50
+            };
             // SAFETY: pollfd 指向栈上的有效对象。
-            unsafe { libc::poll(&mut pollfd, 1, 50) };
+            unsafe { libc::poll(&mut pollfd, 1, wait) };
         }
         Ok(())
     }
@@ -585,11 +628,68 @@ impl Editor {
 }
 
 impl Editor {
-    fn draw(&mut self) -> Result<(), String> {
+    fn stroke_preview(&self) -> bool {
+        let c = &self.core;
+        matches!(c.pointer_drag, Some(PointerDrag::Mark))
+            && c.pending.as_ref().is_some_and(|m| marks::is_brush(m.kind))
+            && !c.canvas
+            && !c.capturing
+            && c.ocr_pending.is_none()
+            && !c.source.has_alpha()
+            && c.physical == c.logical
+            && c.view == (0, 0)
+            && c.ui.menu.is_none()
+            && c.ui.active_banner().is_none()
+            && c.ui
+                .hit(c.logical, c.ui_selection(), c.ui.pointer)
+                .is_none()
+            && self
+                .surface
+                .as_ref()
+                .is_some_and(|surface| surface.seg.is_some())
+    }
+
+    fn stroke_damage(&self) -> Option<RectPx> {
+        let dirty = self
+            .core
+            .damaged
+            .iter()
+            .copied()
+            .reduce(|a, b| marks::union(Some(a), b))?;
+        let s = self.core.selection;
+        let interior = RectPx::new(
+            s.x + 8,
+            s.y + 8,
+            s.width.saturating_sub(16),
+            s.height.saturating_sub(16),
+        );
+        if !contains_rect(interior, dirty) {
+            return None;
+        }
+        // 工具栏磨砂/阴影可能采样到正在变化的笔迹。碰到它就提交完整帧。
+        let bar = self
+            .core
+            .ui
+            .toolbar(self.core.logical, self.core.ui_selection());
+        let pad = SHADOW_MARGIN + 16.;
+        let x = (bar.x - pad).floor() as i32;
+        let y = (bar.y - pad).floor() as i32;
+        let toolbar = RectPx::new(
+            x,
+            y,
+            ((bar.x + bar.width + pad).ceil() as i32 - x) as u32,
+            ((bar.y + bar.height + pad).ceil() as i32 - y) as u32,
+        );
+        marks::intersect(dirty, toolbar).is_none().then_some(dirty)
+    }
+
+    fn draw(&mut self, damage: Option<RectPx>) -> Result<(), String> {
         let size = (self.output.width, self.output.height);
+        let damage = damage.filter(|&r| contains_rect(RectPx::new(0, 0, size.0, size.1), r));
         let caret = self.core.caret_rect();
         let core = &mut self.core;
         let overlay = core.push_overlay();
+        let started = (core.trace_strokes && overlay.pending).then(Instant::now);
         let marks = std::mem::take(&mut core.marks);
         let result = if core.capturing {
             self.scratch
@@ -598,31 +698,53 @@ impl Editor {
                 &mut self.scratch,
                 size,
                 core,
-                &marks,
+                (&marks, overlay.committed),
                 caret,
                 &mut self.cache,
             )
         } else if let Some(surface) = self.surface.as_mut() {
-            soft_render::render(
-                surface.image.bytes_mut(),
-                size,
-                core,
-                &marks,
-                caret,
-                &mut self.cache,
-            )
+            let history = (&*marks, overlay.committed);
+            if let Some(damage) = damage {
+                soft_render::render_stroke_damage(
+                    surface.image.bytes_mut(),
+                    size,
+                    core,
+                    history,
+                    damage,
+                    &mut self.cache,
+                )
+            } else {
+                soft_render::render(
+                    surface.image.bytes_mut(),
+                    size,
+                    core,
+                    history,
+                    caret,
+                    &mut self.cache,
+                )
+            }
         } else {
             Ok(())
         };
         core.marks = marks;
         core.pop_overlay(overlay);
-        result?;
+        if let Err(error) = result {
+            self.cache.invalidate();
+            self.core.dirty = false;
+            return Err(error);
+        }
         self.core.dirty = false;
         if self.core.capturing {
             return self.draw_patches();
         }
         if let Some(surface) = self.surface.as_mut() {
-            surface.present(&self.conn)?;
+            surface.present_damage(&self.conn, damage)?;
+        }
+        if let Some(started) = started {
+            eprintln!(
+                "babry: 标注帧 {:.2} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
         }
         Ok(())
     }

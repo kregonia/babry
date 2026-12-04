@@ -59,8 +59,6 @@ fn open_gui(settings: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .with_file_name("babry-gui");
     let mut command = Command::new(&path);
-    // 工作台只绘制文字和基础控件，不创建 GPUI 路径渲染的多采样目标。
-    command.env("ZED_PATH_SAMPLE_COUNT", "1");
     if settings {
         command.arg("--settings");
     }
@@ -80,7 +78,7 @@ fn main() -> Result<(), String> {
     if matches!(command, cli::Command::Region | cli::Command::Screen)
         && std::env::var_os("BABRY_PANEL_HANDOFF").is_some()
     {
-        // exec 已关闭 GPU 客户端连接，再给合成器一帧以上的时间呈现下面的窗口。
+        // exec 已关闭工作台连接；等待合成器结束退场动画再截图。
         presentation::settle();
     }
     if let Err(error) = dispatch(command) {

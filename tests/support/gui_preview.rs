@@ -68,19 +68,45 @@ impl PreviewDesk {
             pause(100);
         }
     }
-    fn shot(&self, path: &Path) -> ShmImage {
-        if self.input.is_some() {
-            return screenshot(&self.output.name, path);
+    fn move_to(&self, p: (f64, f64)) {
+        if let Some(input) = &self.input {
+            input.move_to(p.0, p.1);
+        } else {
+            xdo(
+                &self.display,
+                &[
+                    "mousemove",
+                    &p.0.round().to_string(),
+                    &p.1.round().to_string(),
+                ],
+            );
         }
+    }
+    fn button(&self, down: bool) {
+        if let Some(input) = &self.input {
+            input.button(0x110, down);
+        } else {
+            xdo(
+                &self.display,
+                &[if down { "mousedown" } else { "mouseup" }, "1"],
+            );
+        }
+    }
+    fn frame(&self) -> ShmImage {
+        if self.input.is_some() {
+            return capture(&self.output.name);
+        }
+        self.x11_frame(RectPx::new(0, 0, self.output.width, self.output.height))
+    }
+    fn x11_frame(&self, mut region: RectPx) -> ShmImage {
         use x11rb::connection::Connection;
         let (conn, index) = babry::x11::connect().unwrap();
-        let o = &self.output;
-        let image = babry::x11::capture(
-            &conn,
-            conn.setup().roots[index].root,
-            RectPx::new(o.x, o.y, o.width, o.height),
-        )
-        .unwrap();
+        region.x += self.output.x;
+        region.y += self.output.y;
+        babry::x11::capture(&conn, conn.setup().roots[index].root, region).unwrap()
+    }
+    fn shot(&self, path: &Path) -> ShmImage {
+        let image = self.frame();
         export::save_png(
             path,
             &image,
@@ -311,8 +337,9 @@ fn gpui_settings_capture_and_memory() {
     let mut rejected = launch("--region");
     assert!(!rejected.0.wait().unwrap().success());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
-    desk.key(31, "s", true);
-    pause(150);
+    desk.shot(&dir.join("pending-settings.png"));
+    desk.click(ui(w - 53., h - 21.));
+    pause(200);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
         text.contains("10 # stroke") && text.contains("# 保留用户注释"),
@@ -438,8 +465,23 @@ fn gpui_settings_capture_and_memory() {
     panel.wait();
     pause(350);
     assert!(busy(), "外部快捷键未启动区域截图");
+    // 先让原生层拿到指针 enter；嵌套合成器可能把首次 motion 和按下合并。
+    desk.move_to((161., 151.));
+    pause(100);
     desk.drag((160., 150.), (720., 550.));
-    desk.key(31, "s", true);
+    desk.shot(&dir.join("region.png"));
+    let region = native_ui::BoxF {
+        x: 160.,
+        y: 150.,
+        width: 560.,
+        height: 400.,
+    };
+    let bar = idle.toolbar(screen, region);
+    let save_button = (0..bar.width as u32)
+        .map(|i| (f64::from(bar.x) + f64::from(i), f64::from(bar.y) + 24.))
+        .find(|&p| idle.hit(screen, region, p) == Some(native_ui::Action::Save))
+        .unwrap();
+    desk.click((save_button.0 + 12., save_button.1));
     wait_idle();
     let mut sizes = Vec::new();
     for path in std::fs::read_dir(&export_dir).unwrap() {
