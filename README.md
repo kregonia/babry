@@ -92,16 +92,16 @@
 
 ### 1. 安装 Babry
 
-**Linux x86-64 完整版（含工作台）**：从 [v0.4.0 Release](https://github.com/kregonia/babry/releases/tag/v0.4.0) 下载 `babry-amd64-linux-v0.4.0.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.4.1 Release](https://github.com/kregonia/babry/releases/tag/v0.4.1) 下载 `babry-amd64-linux-v0.4.1.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf babry-amd64-linux-v0.4.0.tar.gz
-./babry-amd64-linux-v0.4.0/install.sh
+tar -xzf babry-amd64-linux-v0.4.1.tar.gz
+./babry-amd64-linux-v0.4.1/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.4.0/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.4.1/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
 
 NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 
@@ -173,7 +173,7 @@ gui/install.sh               # 可选：用户级安装，生成桌面入口
 
 ### 2. 安装运行依赖
 
-当前源码的图形工作台用 GPUI 布局、软件绘制，不需要 Vulkan 驱动。**已发布的 v0.4.0 完整包仍使用 Vulkan**；若启动被系统杀掉或点击不刷新，请用上面的源码构建步骤安装修复版。工作台使用 Fontconfig、libxcb、libxkbcommon-x11；打开文件或选择目录还需要桌面 portal。原生截图编辑器和常驻后台不加载 GPUI。
+从 v0.4.1 起，图形工作台保留 GPUI 布局，改用软件绘制，不需要 Vulkan 驱动。v0.4.0 若出现启动被杀或点击不刷新，请升级。工作台使用 Fontconfig、libxcb、libxkbcommon-x11；打开文件或选择目录还需要桌面 portal。原生截图编辑器和常驻后台不加载 GPUI。
 
 在 Wayland 上，截图直接通过协议或合成器完成：niri/Hyprland 使用 `zwlr_screencopy`，KDE Plasma 6.8+ 调用 KWin 自带的 `org.kde.KWin.ScreenShot2`，都不需要 `grim`。复制图片需要 `wl-clipboard`；可选的 `notify-send` 用于状态通知。AUR 包已声明 Fontconfig、xkbcommon 和 Wayland 系统库依赖。
 
