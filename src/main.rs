@@ -72,9 +72,18 @@ fn open_gui(settings: bool) -> Result<(), String> {
     ))
 }
 
-fn main() -> Result<(), String> {
-    let command = cli::parse(std::env::args())?;
-    budget::enter(&command)?;
+fn main() {
+    let command = match cli::parse(std::env::args()) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("babry: {error}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(error) = budget::enter(&command) {
+        eprintln!("babry: {error}");
+        std::process::exit(1);
+    }
     if matches!(command, cli::Command::Region | cli::Command::Screen)
         && std::env::var_os("BABRY_PANEL_HANDOFF").is_some()
     {
@@ -90,9 +99,8 @@ fn main() -> Result<(), String> {
             // 通知服务可能不可用；错误返回不能等待通知的 D-Bus 调用。
             .spawn();
         eprintln!("babry: {error}");
-        return Err(error);
+        std::process::exit(1);
     }
-    Ok(())
 }
 
 fn dispatch(command: cli::Command) -> Result<(), String> {

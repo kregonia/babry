@@ -185,7 +185,7 @@ where
             ensure_no_extra(args, Command::X11ClipboardText(PathBuf::from(path)))
         }
         "--gui" => ensure_no_extra(args, Command::Gui),
-        "--settings" => ensure_no_extra(args, Command::Settings),
+        "--settings" | "--setting" => ensure_no_extra(args, Command::Settings),
         "--daemon" => ensure_no_extra(args, Command::Daemon),
         "--daemon-status" => ensure_no_extra(args, Command::DaemonStatus),
         "--stop-daemon" => ensure_no_extra(args, Command::StopDaemon),
@@ -243,6 +243,7 @@ mod tests {
     fn gui_flags_do_not_change_existing_shortcuts() {
         assert_eq!(parse_args(&["babry", "--gui"]), Ok(Command::Gui));
         assert_eq!(parse_args(&["babry", "--settings"]), Ok(Command::Settings));
+        assert_eq!(parse_args(&["babry", "--setting"]), Ok(Command::Settings));
         for flag in ["--standalone", "--screen", "--gui"] {
             assert!(parse_args(&["babry", "--settings", flag]).is_err());
         }

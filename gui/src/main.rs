@@ -36,6 +36,42 @@ fn initial_size(cx: &App) -> gpui::Size<gpui::Pixels> {
     display.map_or(preferred, |screen| preferred.min(&screen))
 }
 
+/// 同 `src/main.rs`：避免 glibc 2.43 的 `acosf`/`asinf`/`atan2f` 符号版本限制。
+#[cfg(target_env = "gnu")]
+#[unsafe(no_mangle)]
+extern "C" fn acosf(x: f32) -> f32 {
+    if x.abs() > 1.0 {
+        return f32::NAN;
+    }
+    let (x, root) = (
+        f64::from(x),
+        (1.0 - f64::from(x) * f64::from(x)).max(0.0).sqrt(),
+    );
+    let angle = if x >= 0.0 {
+        root.atan2(x)
+    } else {
+        std::f64::consts::PI - root.atan2(-x)
+    };
+    angle as f32
+}
+
+#[cfg(target_env = "gnu")]
+#[unsafe(no_mangle)]
+extern "C" fn asinf(x: f32) -> f32 {
+    if x.abs() > 1.0 {
+        return f32::NAN;
+    }
+    let x = f64::from(x);
+    let root = (1.0 - x * x).max(0.0).sqrt();
+    x.atan2(root) as f32
+}
+
+#[cfg(target_env = "gnu")]
+#[unsafe(no_mangle)]
+extern "C" fn atan2f(y: f32, x: f32) -> f32 {
+    f64::from(y).atan2(f64::from(x)) as f32
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("Babry 工作台: {error}");
@@ -49,7 +85,7 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let settings = match args.as_slice() {
         [] => false,
-        [s] if s == "--settings" => true,
+        [s] if s == "--settings" || s == "--setting" => true,
         _ => return Err("用法：babry-gui [--settings]".into()),
     };
     if gpui::guess_compositor() == "Headless" {
