@@ -131,6 +131,8 @@ pub struct Core {
     /// 长图画布窗口外显示的原截图。
     pub backdrop: Option<Arc<ShmImage>>,
     pub selection: RectPx,
+    /// 当前选区是否处于智能吸附状态（由窗口种子或悬停/滚轮层级产生）。
+    pub snapped: bool,
     pub candidates: Vec<smart_select::Candidate>,
     pub candidates_pending: Option<Receiver<Vec<smart_select::Candidate>>>,
     /// 用户尚未悬停或拖动时，候选到达后可用吸附后的窗口种子替换初始选区。
@@ -183,11 +185,14 @@ pub struct CoreInit {
     pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
     pub ocr_config: OcrConfig,
     pub tools_config: ToolsConfig,
+    pub dark: bool,
 }
 
 impl Core {
     pub fn new(init: CoreInit) -> Self {
         let ocr_enabled = init.ocr_config.is_available();
+        let full = RectPx::new(0, 0, init.source.width(), init.source.height());
+        let snapped = !init.direct_edit && !init.canvas && init.selection != full;
         let mut core = Self {
             physical: init.physical,
             logical: init.logical,
@@ -196,6 +201,7 @@ impl Core {
             window: RectPx::new(0, 0, init.physical.0, init.physical.1),
             backdrop: None,
             selection: init.selection,
+            snapped,
             candidates: Vec::new(),
             candidates_pending: init.candidates,
             hovered: false,
@@ -204,6 +210,7 @@ impl Core {
                 let mut ui = native_ui::EditorUi::with_tools(init.tools_config);
                 ui.editing = init.direct_edit || init.canvas;
                 ui.ocr_enabled = ocr_enabled;
+                ui.dark = init.dark;
                 ui
             },
             fonts: Fonts::new(),
@@ -352,6 +359,7 @@ impl Core {
             );
             if next != self.selection {
                 self.selection = next;
+                self.snapped = self.selection != self.bounds();
                 self.dirty = true;
             }
         }
@@ -906,6 +914,7 @@ impl Core {
         let (w, h) = (self.source.width() as i32, self.source.height() as i32);
         match drag {
             PointerDrag::Select { start } => {
+                self.snapped = false;
                 self.clear_ocr_blocks();
                 if (start.0 - position.0)
                     .abs()
@@ -923,6 +932,7 @@ impl Core {
                     RectPx::new(left, top, (right - left) as u32, (bottom - top) as u32);
             }
             PointerDrag::Move { start, origin } => {
+                self.snapped = false;
                 self.clear_ocr_blocks();
                 let start = self.to_physical(start);
                 let x = (origin.x as f32 + physical.0 - start.0).round() as i32;
@@ -939,6 +949,7 @@ impl Core {
                 origin,
                 edge,
             } => {
+                self.snapped = false;
                 self.clear_ocr_blocks();
                 let start = self.to_physical(start);
                 let dx = (physical.0 - start.0).round() as i32;
@@ -1351,6 +1362,7 @@ impl Core {
                         })
                 {
                     self.selection = seed.rect;
+                    self.snapped = self.selection != self.bounds();
                     self.dirty = true;
                 }
                 self.candidates = candidates;
@@ -1373,6 +1385,7 @@ impl Core {
             .hover(&self.candidates, point, self.selection, self.bounds());
         if next != self.selection {
             self.selection = next;
+            self.snapped = !self.ui.editing && self.selection != self.bounds();
             self.dirty = true;
         }
     }
@@ -1416,6 +1429,7 @@ impl Core {
         }
         if !self.ui.editing {
             self.hovered = true;
+            self.snapped = false;
             // 悬停候选边缘可能恰好经过指针；框选阶段拖动必须优先手动接管，
             // 不能因此变成拉伸候选框。确认后各工具状态仍可拖边/角微调。
             self.pointer_drag = Some(PointerDrag::Select { start: position });

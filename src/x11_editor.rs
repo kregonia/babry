@@ -45,6 +45,7 @@ pub struct Session {
     pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
     pub ocr_config: config::OcrConfig,
     pub tools_config: config::ToolsConfig,
+    pub dark: bool,
 }
 
 /// 光标字体中的字形编号（X11 cursorfont.h）。
@@ -372,6 +373,7 @@ pub fn run(session: Session) -> Result<(), String> {
         candidates: session.candidates,
         ocr_config: session.ocr_config,
         tools_config: session.tools_config,
+        dark: session.dark,
     });
     let keymap = Keymap::load(&conn)?;
     let mut editor = Editor {
@@ -754,13 +756,11 @@ impl Editor {
         let (w, h) = (self.output.width as i32, self.output.height as i32);
         let s = self.core.ui_selection();
         let toolbar = self.core.ui.toolbar(self.core.logical, s);
-        let label = native_ui::label_box(s, self.core.ui.grid);
-        let label_width = label.width.max(
-            self.core
-                .fonts
-                .measure(&self.core.capture_status, 12.0, f32::INFINITY)
-                .0
-                + 20.0,
+        let label = native_ui::label_box(
+            s,
+            &self.core.capture_status,
+            &mut self.core.fonts,
+            self.core.ui.grid,
         );
         let rects: Vec<RectPx> = [
             (
@@ -769,7 +769,7 @@ impl Editor {
                 toolbar.width + SHADOW_MARGIN * 2.0,
                 toolbar.height + SHADOW_MARGIN * 2.0,
             ),
-            (label.x, label.y, label_width, label.height),
+            (label.x, label.y, label.width, label.height),
         ]
         .into_iter()
         .filter_map(|(x, y, rw, rh)| {

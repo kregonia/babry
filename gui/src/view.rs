@@ -229,19 +229,19 @@ impl Center {
                 .items_center()
                 .gap(px(8.))
                 .h(px(32.))
-                .px(px(9.))
-                .rounded(px(6.))
+                .px(px(10.))
+                .rounded_full()
                 .when(on, |s| s.bg(rgb(t.tint)))
                 .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
-                .child(page.icon().draw(16., if on { t.accent } else { t.muted }))
+                .child(page.icon().draw(16., if on { t.on_tint } else { t.muted }))
                 .child(if on {
-                    strong(page.title(), 13., t.ink)
+                    strong(page.title(), 13., t.on_tint)
                 } else {
                     text(page.title(), 13., t.ink)
                 })
                 .on_click(cx.listener(move |s, _, _, cx| s.switch(page, cx)))
         };
-        let group_name = |s| text(s, 11.5, t.muted).px(px(9.)).mb(px(4.));
+        let group_name = |s| text(s, 11.5, t.muted).px(px(10.)).mb(px(4.));
         col()
             .flex_none()
             .h_full()
@@ -266,18 +266,22 @@ impl Center {
                     .h(px(36.))
                     .gap(px(6.))
                     .px(px(5.))
-                    .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(
                         if self.daemon.1 {
-                            t.hue(0x2a9480, 0x64c7b2)
+                            t.green
                         } else {
                             t.muted
                         },
                     )))
                     .child(
-                        text(self.daemon.0.clone(), 11., t.muted)
-                            .min_w_0()
-                            .flex_1()
-                            .truncate(),
+                        text(
+                            self.daemon.0.clone(),
+                            11.,
+                            if self.daemon.1 { t.green } else { t.muted },
+                        )
+                        .min_w_0()
+                        .flex_1()
+                        .truncate(),
                     )
                     .child(icon_button(
                         "refresh",
@@ -330,6 +334,8 @@ impl Center {
     fn home(&self, t: Theme, cx: &Context<Self>) -> Div {
         let action = |id: &'static str,
                       icon: Icon,
+                      bg: u32,
+                      fg: u32,
                       title: &'static str,
                       hint: &'static str,
                       f: fn(&mut Self, &mut Context<Self>)| {
@@ -337,11 +343,11 @@ impl Center {
                 .flex()
                 .flex_none()
                 .items_center()
-                .min_h(px(45.))
+                .min_h(px(48.))
                 .gap(px(10.))
-                .px(px(11.))
+                .px(px(12.))
                 .hover(move |s| s.bg(rgb(t.hover)))
-                .child(icon.draw(17., t.accent))
+                .child(tile_tinted(icon, bg, fg))
                 .child(desc(title, hint, t))
                 .child(Icon::Chevron.draw(13., t.muted))
                 .on_click(cx.listener(move |s, _, _, cx| f(s, cx)))
@@ -354,6 +360,8 @@ impl Center {
                     .child(action(
                         "region",
                         Icon::Capture,
+                        t.tint,
+                        t.on_tint,
                         "区域截图",
                         "吸附窗口或手动框选",
                         |s, cx| s.launch(vec!["--region".into()], cx),
@@ -362,6 +370,8 @@ impl Center {
                     .child(action(
                         "screen",
                         Icon::Display,
+                        t.green_tint,
+                        t.on_green_tint,
                         "全屏截图",
                         "截取当前显示器",
                         |s, cx| s.launch(vec!["--screen".into()], cx),
@@ -374,6 +384,8 @@ impl Center {
                     .child(action(
                         "edit",
                         Icon::Picture,
+                        t.pink_tint,
+                        t.on_pink_tint,
                         "打开图片…",
                         "从文件开始标注",
                         |s, cx| s.choose(false, cx),
@@ -382,6 +394,8 @@ impl Center {
                     .child(action(
                         "pin",
                         Icon::Paste,
+                        t.tint,
+                        t.on_tint,
                         "剪贴板贴图",
                         "将剪贴板内容贴在桌面",
                         |s, cx| s.launch(vec!["--pin-clipboard".into()], cx),
@@ -397,7 +411,7 @@ impl Center {
         ];
         let appearance = list_row()
             .child(tile(Icon::Sun, t))
-            .child(desc("界面外观", "仅影响截图工作台", t))
+            .child(desc("界面外观", "同步应用于工作台与截图编辑工具栏", t))
             .child(
                 cluster(t).children(options.into_iter().map(|(id, name, a)| {
                     segment(
@@ -415,7 +429,7 @@ impl Center {
                 })),
             );
         let folder = list_row()
-            .child(tile(Icon::Folder, t))
+            .child(tile_tinted(Icon::Folder, t.green_tint, t.on_green_tint))
             .child(
                 col()
                     .min_w_0()
@@ -539,7 +553,7 @@ impl Center {
     }
     fn ocr_rows(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let ocr = list_row()
-            .child(tile(Icon::Ocr, t))
+            .child(tile_tinted(Icon::Ocr, t.pink_tint, t.on_pink_tint))
             .child(desc(
                 "工具栏显示 OCR 按钮",
                 p.ocr_backend.unwrap_or("未配置识别后端"),
@@ -697,11 +711,11 @@ impl Center {
             .child(part(1, Icon::Plus))
     }
     fn picker(&self, t: Theme, cx: &Context<Self>) -> Div {
-        let sections: [(&str, &[usize]); 4] = [
-            ("笔迹", &[0, 1, 12]),
-            ("形状", &[2, 3, 4, 5, 6]),
-            ("标注", &[7, 8]),
-            ("隐私", &[9, 10, 11]),
+        let sections: [(&str, u32, &[usize]); 4] = [
+            ("笔迹", t.accent, &[0, 1, 12]),
+            ("形状", t.accent, &[2, 3, 4, 5, 6]),
+            ("标注", t.pink, &[7, 8]),
+            ("隐私", t.green, &[9, 10, 11]),
         ];
         let icons = [
             Icon::Pencil,
@@ -719,10 +733,10 @@ impl Center {
             Icon::Eraser,
         ];
         col()
-            .gap(px(4.))
-            .children(sections.into_iter().map(|(name, items)| {
+            .gap(px(5.))
+            .children(sections.into_iter().map(|(name, chip_accent, items)| {
                 row()
-                    .px(px(11.))
+                    .px(px(12.))
                     .gap(px(6.))
                     .child(text(name.to_owned(), 11.5, t.muted).w(px(29.)))
                     .child(
@@ -734,13 +748,13 @@ impl Center {
                                 let (key, name) = NAMES[i];
                                 hot(key, t)
                                     .flex()
-                                    .h(px(23.))
+                                    .h(px(24.))
                                     .gap(px(4.))
                                     .items_center()
                                     .flex_none()
-                                    .px(px(6.))
+                                    .px(px(8.))
                                     .rounded_full()
-                                    .bg(rgb(if i == self.tool { t.accent } else { t.control }))
+                                    .bg(rgb(if i == self.tool { chip_accent } else { t.control }))
                                     .when(i != self.tool, |s| s.hover(move |s| s.bg(rgb(t.hover))))
                                     .child(icons[i].draw(
                                         13.,
@@ -819,12 +833,18 @@ impl Center {
         let (msg, c) = if !self.status.is_empty() {
             (
                 self.status.as_str(),
-                if self.error { t.warn } else { t.muted },
+                if self.error {
+                    t.warn
+                } else if self.status == "已保存" {
+                    t.green
+                } else {
+                    t.muted
+                },
             )
         } else if self.model.is_err() {
             ("配置未载入", t.warn)
         } else if dirty {
-            ("尚未保存", t.warn)
+            ("尚未保存", t.pink)
         } else {
             ("没有待保存的更改", t.muted)
         };
@@ -874,9 +894,9 @@ impl Center {
                     r.child(
                         row()
                             .flex_none()
-                            .h(px(26.))
-                            .px(px(10.))
-                            .rounded(px(5.))
+                            .h(px(28.))
+                            .px(px(13.))
+                            .rounded_full()
                             .bg(rgb(t.control))
                             .child(text("保存更改", 12., t.muted)),
                     )

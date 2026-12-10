@@ -137,9 +137,9 @@ fn preview_geometry(image: &ShmImage) -> (f64, f64, f64, f64, f64) {
         RectPx::new(l, t, (r - l + 1) as u32, (b - t + 1) as u32)
     }
     let full = RectPx::new(0, 0, image.width(), image.height());
-    let rail = bounds(image, full, [238, 242, 248]);
-    let page = bounds(image, full, [249, 250, 252]);
-    let selected = bounds(image, rail, [217, 230, 250]);
+    let rail = bounds(image, full, [237, 244, 252]);
+    let page = bounds(image, full, [247, 250, 255]);
+    let selected = bounds(image, rail, [207, 231, 255]);
     let scale = ((f64::from(selected.height) / 32.) * 12.).round() / 12.;
     assert!((0.9..=4.).contains(&scale));
     let w = f64::from(page.right() - rail.x) / scale;
@@ -162,7 +162,7 @@ fn preview_slider(image: &ShmImage, area: RectPx) -> (u32, u32, u32) {
     for y in area.y as u32..area.bottom() as u32 {
         let mut run = 0;
         for x in area.x as u32..area.right() as u32 {
-            if image.rgba(x, y)[..3] == [48, 57, 70] {
+            if image.rgba(x, y)[..3] == [37, 48, 66] {
                 run += 1;
                 if run > best.0 {
                     best = (run, x, y);
@@ -175,7 +175,7 @@ fn preview_slider(image: &ShmImage, area: RectPx) -> (u32, u32, u32) {
     assert!(best.0 > area.width / 2, "没有找到深色模式的滑轨");
     let (_, r, y) = best;
     let l = (area.x as u32..r)
-        .find(|&x| image.rgba(x, y)[..3] == [169, 200, 255])
+        .find(|&x| image.rgba(x, y)[..3] == [140, 200, 255])
         .expect("没有找到滑轨起点");
     (l, r, y)
 }
@@ -282,7 +282,7 @@ fn gpui_settings_capture_and_memory() {
             (origin.0 + (rail + 5.) * origin.2) as u32,
             (origin.1 + 86. * origin.2) as u32
         )[..3],
-        [25, 29, 34]
+        [17, 22, 31]
     );
     desk.click(nav(54.));
     pause(160);

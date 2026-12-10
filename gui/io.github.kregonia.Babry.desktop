@@ -1,22 +1,36 @@
 [Desktop Entry]
 Type=Application
 Name=Babry
-Name[zh_CN]=Babry 工作台
-Comment=Capture, annotate and configure Babry
-Comment[zh_CN]=截图、标注和调整 Babry 设置
+Name[zh_CN]=Babry 截图
+GenericName=Screenshot & Annotation Tool
+GenericName[zh_CN]=截图与标注工具
+Comment=Smart screenshot, annotation and desktop pinning tool
+Comment[zh_CN]=智能框选截图、标注与桌面贴图工具
 Exec=babry --gui
 Icon=io.github.kregonia.Babry
 Terminal=false
-Categories=Graphics;Photography;
+Categories=Graphics;Utility;Photography;
+Keywords=screenshot;capture;annotate;ocr;pin;截图;标注;
 StartupWMClass=io.github.kregonia.Babry
-Actions=Settings;Region;
-
-[Desktop Action Settings]
-Name=Settings
-Name[zh_CN]=设置
-Exec=babry --settings
+StartupNotify=true
+Actions=Region;Screen;Settings;Daemon;
 
 [Desktop Action Region]
 Name=Capture Region
 Name[zh_CN]=区域截图
 Exec=babry --region
+
+[Desktop Action Screen]
+Name=Capture Screen
+Name[zh_CN]=全屏截图
+Exec=babry --screen
+
+[Desktop Action Settings]
+Name=Settings
+Name[zh_CN]=偏好设置
+Exec=babry --settings
+
+[Desktop Action Daemon]
+Name=Start Background Service
+Name[zh_CN]=启动后台服务
+Exec=babry --daemon

@@ -1,9 +1,10 @@
 [package]
 name = "babry"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 
 [dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 libc = "0.2"
 libloading = "0.8"
 memmap2 = "0.9"

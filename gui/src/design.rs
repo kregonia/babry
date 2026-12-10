@@ -1,4 +1,4 @@
-//! 工作台的共用控件。浅/深色只更换色板；两栏的字号、对齐线和命中区域不变。
+//! Material Design 3 浅蓝 / 粉 / 绿三色和谐主题与共用控件。浅/深色仅切换色板，布局与命中区域保持一致。
 use crate::icons::Icon;
 use gpui::{
     App, ClickEvent, Div, FontWeight, SharedString, Stateful, Window, WindowAppearance, div,
@@ -17,40 +17,64 @@ pub struct Theme {
     pub control: u32,
     pub hover: u32,
     pub accent: u32,
+    pub accent_hover: u32,
     pub tint: u32,
+    pub on_tint: u32,
     pub on_accent: u32,
+    pub pink: u32,
+    pub pink_tint: u32,
+    pub on_pink_tint: u32,
+    pub green: u32,
+    pub green_tint: u32,
+    pub on_green_tint: u32,
     pub warn: u32,
 }
 impl Theme {
     pub const LIGHT: Self = Self {
         dark: false,
-        rail: 0xeef2f8,
-        paper: 0xf9fafc,
+        rail: 0xedf4fc,
+        paper: 0xf7faff,
         surface: 0xffffff,
-        ink: 0x232831,
-        muted: 0x626b78,
-        line: 0xdfe2e8,
-        control: 0xeff1f5,
-        hover: 0xe8ecf2,
-        accent: 0x325c9d,
-        tint: 0xd9e6fa,
+        ink: 0x1b2432,
+        muted: 0x5a687c,
+        line: 0xd8e4f0,
+        control: 0xe8f0f9,
+        hover: 0xdfeaf7,
+        accent: 0x2b82d9,
+        accent_hover: 0x1f6fc0,
+        tint: 0xcfe7ff,
+        on_tint: 0x0d345c,
         on_accent: 0xffffff,
-        warn: 0x875118,
+        pink: 0xd45b8c,
+        pink_tint: 0xfce0ec,
+        on_pink_tint: 0x6b1d3f,
+        green: 0x279164,
+        green_tint: 0xd4f5e4,
+        on_green_tint: 0x124730,
+        warn: 0xb5486e,
     };
     pub const DARK: Self = Self {
         dark: true,
-        rail: 0x21252c,
-        paper: 0x191d22,
-        surface: 0x242930,
-        ink: 0xe6e9ee,
-        muted: 0xa6afbc,
-        line: 0x373e48,
-        control: 0x303946,
-        hover: 0x35404d,
-        accent: 0xa9c8ff,
-        tint: 0x34445a,
-        on_accent: 0x172c49,
-        warn: 0xe9bb7f,
+        rail: 0x181f2a,
+        paper: 0x11161f,
+        surface: 0x1c2432,
+        ink: 0xe6eef9,
+        muted: 0x9ba9bf,
+        line: 0x2d394c,
+        control: 0x253042,
+        hover: 0x2d3b50,
+        accent: 0x8cc8ff,
+        accent_hover: 0xa8d6ff,
+        tint: 0x1e3c5c,
+        on_tint: 0xd2ebff,
+        on_accent: 0x0c243d,
+        pink: 0xf7a8c8,
+        pink_tint: 0x4a2438,
+        on_pink_tint: 0xffd6e7,
+        green: 0x8ce6b8,
+        green_tint: 0x193f31,
+        on_green_tint: 0xc2f7dc,
+        warn: 0xf59bb8,
     };
     pub fn system(a: WindowAppearance) -> Self {
         if matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark) {
@@ -107,7 +131,7 @@ pub fn group(t: Theme) -> Div {
     col()
         .flex_none()
         .w_full()
-        .rounded(px(8.))
+        .rounded(px(14.))
         .border_1()
         .border_color(rgb(t.line))
         .bg(rgb(t.surface))
@@ -120,15 +144,15 @@ pub fn section(title: &'static str, body: Div, t: Theme) -> Div {
         .child(body)
 }
 pub fn divider(t: Theme) -> Div {
-    div().flex_none().mx(px(11.)).h(px(1.)).bg(rgb(t.line))
+    div().flex_none().mx(px(12.)).h(px(1.)).bg(rgb(t.line))
 }
 pub fn list_row() -> Div {
     row()
         .flex_none()
-        .min_h(px(39.))
-        .gap(px(8.))
-        .px(px(11.))
-        .py(px(4.))
+        .min_h(px(42.))
+        .gap(px(10.))
+        .px(px(12.))
+        .py(px(5.))
 }
 pub fn desc(title: &'static str, help: impl Into<SharedString>, t: Theme) -> Div {
     col()
@@ -137,19 +161,22 @@ pub fn desc(title: &'static str, help: impl Into<SharedString>, t: Theme) -> Div
         .child(strong(title, 13., t.ink))
         .child(text(help, 11.5, t.muted))
 }
-pub fn tile(icon: Icon, t: Theme) -> Div {
+pub fn tile_tinted(icon: Icon, bg: u32, fg: u32) -> Div {
     row()
         .flex_none()
         .justify_center()
-        .size(px(26.))
-        .rounded(px(6.))
-        .bg(rgb(t.control))
-        .child(icon.draw(15., t.ink))
+        .size(px(30.))
+        .rounded(px(9.))
+        .bg(rgb(bg))
+        .child(icon.draw(15., fg))
+}
+pub fn tile(icon: Icon, t: Theme) -> Div {
+    tile_tinted(icon, t.tint, t.on_tint)
 }
 pub fn card(title: &'static str, body: Div, t: Theme) -> Div {
     group(t)
         .py(px(8.))
-        .child(caption(title, t).px(px(11.)).mb(px(4.)))
+        .child(caption(title, t).px(px(12.)).mb(px(4.)))
         .child(body)
 }
 pub fn label(title: &'static str, t: Theme) -> Div {
@@ -177,13 +204,13 @@ pub fn button(
         .items_center()
         .justify_center()
         .flex_none()
-        .rounded(px(5.))
-        .h(px(26.))
-        .px(px(9.))
+        .rounded_full()
+        .h(px(28.))
+        .px(px(13.))
         .bg(rgb(if primary { t.accent } else { t.control }))
         .hover(move |s| {
             s.bg(rgb(if primary {
-                t.hue(0x284f82, 0xc3d8fa)
+                t.accent_hover
             } else {
                 t.hover
             }))
@@ -203,7 +230,7 @@ pub fn icon_button(
         .justify_center()
         .items_center()
         .size(px(26.))
-        .rounded(px(5.))
+        .rounded_full()
         .hover(move |s| s.bg(rgb(t.hover)))
         .child(icon.draw(14., t.muted))
         .on_click(f)
@@ -213,8 +240,8 @@ pub fn cluster(t: Theme) -> Div {
         .flex_none()
         .bg(rgb(t.control))
         .p(px(2.))
-        .rounded(px(6.))
-        .gap(px(1.))
+        .rounded_full()
+        .gap(px(2.))
 }
 pub fn segment(
     id: &'static str,
@@ -228,8 +255,8 @@ pub fn segment(
         .items_center()
         .justify_center()
         .h(px(22.))
-        .px(px(7.))
-        .rounded(px(4.))
+        .px(px(9.))
+        .rounded_full()
         .when(on, |s| s.bg(rgb(t.surface)).shadow_sm())
         .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
         .child(text(name, 12., if on { t.ink } else { t.muted }).whitespace_nowrap())
@@ -246,22 +273,22 @@ pub fn toggle(
         .flex_none()
         .items_center()
         .justify_center()
-        .w(px(37.))
+        .w(px(40.))
         .h(px(28.))
-        .rounded(px(6.))
+        .rounded_full()
         .child(
             row()
-                .w(px(31.))
-                .h(px(18.))
+                .w(px(36.))
+                .h(px(20.))
                 .px(px(2.))
                 .rounded_full()
                 .bg(rgb(if on {
                     t.accent
                 } else {
-                    t.hue(0x919aa6, 0x657181)
+                    t.hue(0x9aa8ba, 0x526176)
                 }))
                 .when(on, |s| s.justify_end())
-                .child(div().size(px(14.)).rounded_full().bg(rgb(if on {
+                .child(div().size(px(15.)).rounded_full().bg(rgb(if on {
                     t.on_accent
                 } else {
                     0xffffff

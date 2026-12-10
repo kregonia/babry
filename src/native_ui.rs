@@ -17,7 +17,150 @@ mod icons;
 
 type ColorValue = [u8; 4];
 const WHITE: ColorValue = [255, 255, 255, 255];
-const INK: ColorValue = [214, 223, 236, 255];
+
+/// 选区边框主色（浅蓝），跟随浅/深色主题。
+pub fn selection_border(dark: bool) -> ColorValue {
+    if dark {
+        [140, 200, 255, 255]
+    } else {
+        [68, 152, 238, 255]
+    }
+}
+
+struct UiPalette {
+    panel_top: ColorValue,
+    panel_bottom: ColorValue,
+    panel_outer_border: ColorValue,
+    panel_inner_top: ColorValue,
+    panel_inner_bottom: ColorValue,
+    ink: ColorValue,
+    muted: ColorValue,
+    divider: ColorValue,
+    active_top: ColorValue,
+    active_bottom: ColorValue,
+    active_border: ColorValue,
+    active_ink: ColorValue,
+    hover_bg: ColorValue,
+    hover_border: ColorValue,
+    copy_bg: ColorValue,
+    copy_hover_bg: ColorValue,
+    copy_ink: ColorValue,
+    cancel_bg: ColorValue,
+    cancel_hover_bg: ColorValue,
+    cancel_ink: ColorValue,
+    longshot_top: ColorValue,
+    longshot_bottom: ColorValue,
+    longshot_border: ColorValue,
+    slider_track: ColorValue,
+    slider_active: ColorValue,
+    slider_knob_border: ColorValue,
+    input_bg: ColorValue,
+    input_border: ColorValue,
+    input_focus_border: ColorValue,
+    input_text: ColorValue,
+    swatch_ring: ColorValue,
+    snapped_top: ColorValue,
+    snapped_bottom: ColorValue,
+    snapped_border: ColorValue,
+    snapped_text: ColorValue,
+    menu_item_hover: ColorValue,
+    menu_selected_top: ColorValue,
+    menu_selected_bottom: ColorValue,
+    menu_selected_border: ColorValue,
+    danger_text: ColorValue,
+}
+
+impl UiPalette {
+    fn for_mode(dark: bool) -> Self {
+        if dark {
+            Self {
+                panel_top: [28, 33, 46, 224],
+                panel_bottom: [17, 21, 31, 232],
+                panel_outer_border: [0, 0, 0, 128],
+                panel_inner_top: [140, 200, 255, 62],
+                panel_inner_bottom: [255, 255, 255, 18],
+                ink: [236, 242, 252, 255],
+                muted: [154, 168, 192, 255],
+                divider: [255, 255, 255, 32],
+                active_top: [144, 204, 255, 255],
+                active_bottom: [118, 186, 252, 255],
+                active_border: [204, 232, 255, 175],
+                active_ink: [12, 26, 46, 255],
+                hover_bg: [144, 204, 255, 30],
+                hover_border: [144, 204, 255, 62],
+                copy_bg: [140, 230, 184, 34],
+                copy_hover_bg: [140, 230, 184, 64],
+                copy_ink: [168, 244, 206, 255],
+                cancel_bg: [244, 146, 176, 255],
+                cancel_hover_bg: [255, 170, 196, 255],
+                cancel_ink: [56, 18, 32, 255],
+                longshot_top: [232, 98, 138, 235],
+                longshot_bottom: [202, 70, 112, 235],
+                longshot_border: [255, 186, 208, 170],
+                slider_track: [255, 255, 255, 40],
+                slider_active: [140, 200, 255, 255],
+                slider_knob_border: [140, 200, 255, 190],
+                input_bg: [12, 16, 24, 212],
+                input_border: [255, 255, 255, 42],
+                input_focus_border: [140, 200, 255, 255],
+                input_text: [240, 246, 255, 255],
+                swatch_ring: [255, 255, 255, 86],
+                snapped_top: [140, 230, 184, 242],
+                snapped_bottom: [124, 222, 172, 246],
+                snapped_border: [192, 250, 220, 190],
+                snapped_text: [14, 42, 28, 255],
+                menu_item_hover: [140, 200, 255, 28],
+                menu_selected_top: [140, 200, 255, 230],
+                menu_selected_bottom: [112, 180, 248, 230],
+                menu_selected_border: [200, 230, 255, 160],
+                danger_text: [247, 152, 182, 255],
+            }
+        } else {
+            Self {
+                panel_top: [248, 251, 255, 232],
+                panel_bottom: [236, 243, 252, 240],
+                panel_outer_border: [132, 158, 192, 125],
+                panel_inner_top: [255, 255, 255, 230],
+                panel_inner_bottom: [255, 255, 255, 95],
+                ink: [26, 36, 52, 255],
+                muted: [94, 108, 130, 255],
+                divider: [26, 44, 72, 30],
+                active_top: [138, 199, 255, 255],
+                active_bottom: [108, 180, 248, 255],
+                active_border: [64, 140, 224, 145],
+                active_ink: [12, 30, 56, 255],
+                hover_bg: [56, 132, 224, 24],
+                hover_border: [56, 132, 224, 58],
+                copy_bg: [198, 244, 220, 235],
+                copy_hover_bg: [176, 236, 204, 248],
+                copy_ink: [16, 82, 52, 255],
+                cancel_bg: [252, 202, 218, 255],
+                cancel_hover_bg: [248, 174, 198, 255],
+                cancel_ink: [118, 24, 54, 255],
+                longshot_top: [230, 96, 136, 235],
+                longshot_bottom: [204, 72, 114, 235],
+                longshot_border: [255, 196, 214, 180],
+                slider_track: [26, 44, 72, 36],
+                slider_active: [56, 142, 232, 255],
+                slider_knob_border: [56, 142, 232, 215],
+                input_bg: [255, 255, 255, 235],
+                input_border: [26, 44, 72, 44],
+                input_focus_border: [56, 142, 232, 255],
+                input_text: [24, 34, 48, 255],
+                swatch_ring: [26, 44, 72, 64],
+                snapped_top: [206, 248, 226, 246],
+                snapped_bottom: [186, 240, 212, 248],
+                snapped_border: [96, 198, 148, 200],
+                snapped_text: [16, 62, 40, 255],
+                menu_item_hover: [56, 132, 224, 24],
+                menu_selected_top: [142, 202, 255, 240],
+                menu_selected_bottom: [112, 182, 248, 240],
+                menu_selected_border: [64, 140, 224, 145],
+                danger_text: [186, 48, 92, 255],
+            }
+        }
+    }
+}
 
 pub const SWATCHES: [ColorValue; 26] = [
     [255, 59, 48, 255],
@@ -233,6 +376,8 @@ pub struct EditorUi {
     pub longshot: bool,
     /// 控件对齐的逻辑网格步长；使控件边缘落在整数物理像素上。
     pub grid: f32,
+    /// 工具栏与选区控件主题：true 为深色，false 为浅色。
+    pub dark: bool,
 }
 impl Default for EditorUi {
     fn default() -> Self {
@@ -263,6 +408,7 @@ impl EditorUi {
             ocr_busy: false,
             longshot: false,
             grid: 1.0,
+            dark: true,
         }
     }
 }
@@ -291,9 +437,9 @@ impl ToolbarLayout {
             let x = self.dividers[0] + 7.;
             BoxF {
                 x: x + index as f32 * 25.,
-                y: self.bounds.y + 8.,
+                y: self.bounds.y + 9.,
                 width: 24.,
-                height: 32.,
+                height: 34.,
             }
         } else {
             let offset = if index == QUICK_COLORS.len() {
@@ -303,7 +449,7 @@ impl ToolbarLayout {
             };
             BoxF {
                 x: self.bounds.x + offset,
-                y: self.bounds.y + 52.,
+                y: self.bounds.y + 54.,
                 width: 24.,
                 height: 28.,
             }
@@ -412,9 +558,9 @@ impl EditorUi {
             Some((Action::Cancel, "cancle", None)),
         ]);
 
-        let pad_x = 8.0_f32;
+        let pad_x = 9.0_f32;
         let grip_w = 22.0_f32;
-        let btn = 32.0_f32;
+        let btn = 34.0_f32;
         let chev = 14.0_f32;
         let gap = 4.0_f32;
         let div_space = 13.0_f32;
@@ -440,11 +586,11 @@ impl EditorUi {
             .max(520.0)
             .min(max_w);
         let height = if self.tool == 0 {
-            48.0
+            52.0
         } else if self.tool == 8 && self.effect == 1 {
-            132.0
+            136.0
         } else {
-            90.0
+            94.0
         };
         let (raw_x, raw_y) = self.toolbar_position.unwrap_or_else(|| {
             let below = selection.y + selection.height + 12.0;
@@ -473,7 +619,7 @@ impl EditorUi {
 
         let grip = BoxF {
             x: bounds.x + pad_x,
-            y: bounds.y + 8.0,
+            y: bounds.y + 9.0,
             width: grip_w,
             height: btn,
         };
@@ -488,7 +634,7 @@ impl EditorUi {
                 Some((action, icon, menu)) => {
                     let rect = BoxF {
                         x: cursor,
-                        y: bounds.y + 8.0,
+                        y: bounds.y + 9.0,
                         width: btn,
                         height: btn,
                     };
@@ -547,8 +693,8 @@ impl EditorUi {
         let layout = self.layout_spec(screen, selection);
         let toolbar = layout.bounds;
         let (anchor_x, anchor_y, width, height) = match menu {
-            Menu::Shapes => (layout.shapes_anchor, toolbar.y + 8.0, 160.0, 194.0),
-            Menu::Effects => (layout.effects_anchor, toolbar.y + 8.0, 160.0, 86.0),
+            Menu::Shapes => (layout.shapes_anchor, toolbar.y + 9.0, 160.0, 194.0),
+            Menu::Effects => (layout.effects_anchor, toolbar.y + 9.0, 160.0, 86.0),
             Menu::Colors => {
                 let anchor = layout.color_box(QUICK_COLORS.len());
                 (anchor.x, anchor.y, 278., 174.)
@@ -557,7 +703,7 @@ impl EditorUi {
         let y = if anchor_y >= height + 8.0 {
             anchor_y - height - 8.0
         } else {
-            anchor_y + 42.0
+            anchor_y + 44.0
         };
         BoxF {
             x: snap(
@@ -642,7 +788,7 @@ impl EditorUi {
             ));
         }
         if self.tool != 0 {
-            let y = b.y + 52.0;
+            let y = b.y + 54.0;
             let x = layout.params_x();
             controls.extend([
                 (
@@ -665,7 +811,7 @@ impl EditorUi {
                 ),
             ]);
             if self.tool == 8 && self.effect == 1 {
-                let sy = b.y + 92.0;
+                let sy = b.y + 96.0;
                 controls.push((
                     BoxF {
                         x: b.x + 65.0,
@@ -1152,7 +1298,8 @@ impl Painter<'_> {
         }
     }
 
-    /// Apple 风格磨砂玻璃面板：支持背景实时高斯模糊 + 色彩鲜活度提升 + 顶部镜面高光描边。
+    /// 磨砂玻璃面板：支持背景实时高斯模糊 + 色彩鲜活度提升 + 主题内外描边。
+    #[allow(clippy::too_many_arguments)]
     fn panel_glass(
         &mut self,
         b: BoxF,
@@ -1160,6 +1307,9 @@ impl Painter<'_> {
         backdrop: Option<Backdrop<'_>>,
         tint_top: ColorValue,
         tint_bottom: ColorValue,
+        outer_border: ColorValue,
+        inner_top: ColorValue,
+        inner_bottom: ColorValue,
     ) {
         self.shadow(b, r);
         let filled = match backdrop {
@@ -1169,13 +1319,11 @@ impl Painter<'_> {
         if !filled {
             self.gradient(b, r, &[tint_top, tint_bottom]);
         }
-        // 外圈极细深色轮廓线，确保在纯白背景下玻璃边缘依然清晰。
-        self.border(b, r, [0, 0, 0, 92], 0.85);
-        // Apple 标志性的顶部镜面反光亮边，向下柔和过渡。
+        self.border(b, r, outer_border, 0.9);
         self.gradient_border(
             b.inset(0.6),
             (r - 0.6).max(0.0),
-            &[[255, 255, 255, 76], [255, 255, 255, 22]],
+            &[inner_top, inner_bottom],
             1.0,
         );
     }
@@ -1315,13 +1463,22 @@ impl Painter<'_> {
         true
     }
 
-    fn panel(&mut self, b: BoxF, r: f32, backdrop: Option<Backdrop<'_>>) {
-        self.panel_glass(b, r, backdrop, [36, 42, 54, 198], [22, 26, 36, 208]);
+    fn panel(&mut self, b: BoxF, r: f32, backdrop: Option<Backdrop<'_>>, pal: &UiPalette) {
+        self.panel_glass(
+            b,
+            r,
+            backdrop,
+            pal.panel_top,
+            pal.panel_bottom,
+            pal.panel_outer_border,
+            pal.panel_inner_top,
+            pal.panel_inner_bottom,
+        );
     }
 
-    fn swatch(&mut self, b: BoxF, color: ColorValue, selected: bool, hover: bool) {
+    fn swatch(&mut self, b: BoxF, color: ColorValue, selected: bool, hover: bool, pal: &UiPalette) {
         if hover {
-            self.rect(b, 7.0, [255, 255, 255, 22]);
+            self.rect(b, 8.0, pal.hover_bg);
         }
         let dot = BoxF {
             x: b.x + (b.width - 15.0) / 2.0,
@@ -1330,11 +1487,20 @@ impl Painter<'_> {
             height: 15.0,
         };
         self.rect(dot, 7.5, color);
+        let selected_ring = if pal.ink[0] < 128 {
+            [40, 122, 218, 255]
+        } else {
+            WHITE
+        };
         self.border(
             dot,
             7.5,
-            if selected { WHITE } else { [255, 255, 255, 76] },
-            if selected { 2.0 } else { 0.8 },
+            if selected {
+                selected_ring
+            } else {
+                pal.swatch_ring
+            },
+            if selected { 2.0 } else { 0.85 },
         );
     }
 }
@@ -1356,14 +1522,16 @@ fn snap(value: f32, grid: f32) -> f32 {
 /// 阴影超出控件边界的逻辑像素数；平面需包含这部分透明边距。
 pub const SHADOW_MARGIN: f32 = 12.0;
 
-/// 选区尺寸标签的位置。
-pub fn label_box(s: BoxF, grid: f32) -> BoxF {
-    let y = if s.y >= 34.0 { s.y - 30.0 } else { s.y + 8.0 };
+/// 选区尺寸与吸附状态标签的位置（按文字宽度自适应）。
+pub fn label_box(s: BoxF, text: &str, fonts: &mut Fonts, grid: f32) -> BoxF {
+    let text_w = fonts.measure(text, 12.0, 420.0).0;
+    let width = (text_w + 22.0).max(96.0).ceil();
+    let y = if s.y >= 36.0 { s.y - 34.0 } else { s.y + 8.0 };
     BoxF {
         x: snap(s.x.max(8.0), grid),
         y: snap(y.max(8.0), grid),
-        width: 116.0,
-        height: 24.0,
+        width,
+        height: 26.0,
     }
 }
 
@@ -1391,24 +1559,14 @@ pub fn error_box(screen: (u32, u32), grid: f32) -> BoxF {
     }
 }
 
-/// 八个选区手柄：四角 8×8，四边中点 10×8 / 8×10，圆角 4。
-pub fn handle_boxes(s: BoxF) -> [BoxF; 8] {
+/// 四个选区角点方块手柄：9×9 逻辑像素，圆角 2.2，界定选区四角位置。
+pub fn handle_boxes(s: BoxF) -> [BoxF; 4] {
     let (right, bottom) = (s.x + s.width, s.y + s.height);
-    [
-        (s.x, s.y, 8.0, 8.0),
-        (right, s.y, 8.0, 8.0),
-        (right, bottom, 8.0, 8.0),
-        (s.x, bottom, 8.0, 8.0),
-        (s.x + s.width / 2.0, s.y, 10.0, 8.0),
-        (right, s.y + s.height / 2.0, 8.0, 10.0),
-        (s.x + s.width / 2.0, bottom, 10.0, 8.0),
-        (s.x, s.y + s.height / 2.0, 8.0, 10.0),
-    ]
-    .map(|(x, y, w, h)| BoxF {
-        x: x - w / 2.0,
-        y: y - h / 2.0,
-        width: w,
-        height: h,
+    [(s.x, s.y), (right, s.y), (right, bottom), (s.x, bottom)].map(|(x, y)| BoxF {
+        x: x - 4.5,
+        y: y - 4.5,
+        width: 9.0,
+        height: 9.0,
     })
 }
 
@@ -1421,20 +1579,33 @@ fn painter<'a>(
     Ok(Painter { pm, transform })
 }
 
-/// 绘制一个手柄精灵；`b` 为手柄在平面中的逻辑位置。
+/// 绘制一个四角方块手柄；`b` 为手柄在平面中的逻辑位置。
 pub fn draw_handle(
     bytes: &mut [u8],
     size: (u32, u32),
     transform: Transform,
     b: BoxF,
+    dark: bool,
 ) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
-    p.rect(b, 4.0, WHITE);
-    p.border(b, 4.0, [0, 0, 0, 72], 0.7);
+    let rim = selection_border(dark);
+    p.rect(
+        BoxF {
+            x: b.x - 0.8,
+            y: b.y + 0.4,
+            width: b.width + 1.6,
+            height: b.height + 1.6,
+        },
+        2.8,
+        [0, 0, 0, 56],
+    );
+    p.rect(b, 2.2, WHITE);
+    p.border(b.inset(0.5), 2.0, rim, 1.45);
     Ok(())
 }
 
-/// 绘制选区尺寸标签（磨砂胶囊）。
+/// 绘制选区尺寸或吸附状态标签（吸附时使用薄荷绿胶囊，否则使用磨砂胶囊）。
+#[allow(clippy::too_many_arguments)]
 pub fn draw_label(
     bytes: &mut [u8],
     size: (u32, u32),
@@ -1443,10 +1614,20 @@ pub fn draw_label(
     text: &str,
     fonts: &mut Fonts,
     backdrop: Option<Backdrop<'_>>,
+    dark: bool,
+    snapped: bool,
 ) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
-    p.panel_glass(b, 7.0, backdrop, [30, 35, 45, 200], [20, 24, 33, 210]);
-    p.text(fonts, text, b.x + 10.0, b.y + 4.5, 11.5, WHITE);
+    let pal = UiPalette::for_mode(dark);
+    if snapped {
+        p.shadow(b, 8.0);
+        p.gradient(b, 8.0, &[pal.snapped_top, pal.snapped_bottom]);
+        p.border(b.inset(0.4), 7.6, pal.snapped_border, 0.95);
+        p.text(fonts, text, b.x + 11.0, b.y + 5.5, 12.0, pal.snapped_text);
+    } else {
+        p.panel(b, 8.0, backdrop, &pal);
+        p.text(fonts, text, b.x + 11.0, b.y + 5.5, 12.0, pal.ink);
+    }
     Ok(())
 }
 
@@ -1461,14 +1642,40 @@ pub fn draw_notice(
     kind: NoticeKind,
     fonts: &mut Fonts,
     backdrop: Option<Backdrop<'_>>,
+    dark: bool,
 ) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
-    let (top, bottom, dot) = match kind {
-        NoticeKind::Error => ([110, 32, 46, 212], [78, 22, 34, 220], [255, 112, 128, 255]),
-        NoticeKind::Success => ([26, 68, 56, 208], [18, 48, 40, 216], [64, 224, 152, 255]),
-        NoticeKind::Info => ([32, 46, 68, 206], [22, 32, 48, 216], [96, 178, 255, 255]),
+    let pal = UiPalette::for_mode(dark);
+    let (top, bottom, dot) = match (dark, kind) {
+        (true, NoticeKind::Error) => ([104, 34, 54, 224], [74, 24, 40, 232], [247, 152, 182, 255]),
+        (true, NoticeKind::Success) => ([24, 62, 50, 220], [16, 46, 36, 228], [140, 230, 184, 255]),
+        (true, NoticeKind::Info) => ([28, 44, 68, 220], [18, 30, 48, 228], [140, 200, 255, 255]),
+        (false, NoticeKind::Error) => (
+            [254, 234, 241, 240],
+            [250, 218, 230, 244],
+            [212, 72, 120, 255],
+        ),
+        (false, NoticeKind::Success) => (
+            [224, 250, 236, 240],
+            [206, 242, 222, 244],
+            [38, 148, 96, 255],
+        ),
+        (false, NoticeKind::Info) => (
+            [234, 244, 255, 240],
+            [218, 234, 252, 244],
+            [48, 132, 224, 255],
+        ),
     };
-    p.panel_glass(b, 12.0, backdrop, top, bottom);
+    p.panel_glass(
+        b,
+        14.0,
+        backdrop,
+        top,
+        bottom,
+        pal.panel_outer_border,
+        pal.panel_inner_top,
+        pal.panel_inner_bottom,
+    );
     p.rect(
         BoxF {
             x: b.x + 14.0,
@@ -1479,7 +1686,7 @@ pub fn draw_notice(
         4.0,
         dot,
     );
-    p.text(fonts, message, b.x + 30.0, b.y + 11.5, 12.5, WHITE);
+    p.text(fonts, message, b.x + 30.0, b.y + 11.5, 12.5, pal.ink);
     Ok(())
 }
 
@@ -1490,6 +1697,7 @@ pub fn draw_error(
     b: BoxF,
     error: &str,
     fonts: &mut Fonts,
+    dark: bool,
 ) -> Result<(), String> {
     draw_notice(
         bytes,
@@ -1500,10 +1708,12 @@ pub fn draw_error(
         NoticeKind::Error,
         fonts,
         None,
+        dark,
     )
 }
 
 /// 绘制工具按钮悬停 Tooltip（小巧磨砂胶囊）。
+#[allow(clippy::too_many_arguments)]
 pub fn draw_tooltip(
     bytes: &mut [u8],
     size: (u32, u32),
@@ -1512,17 +1722,12 @@ pub fn draw_tooltip(
     label: &str,
     fonts: &mut Fonts,
     backdrop: Option<Backdrop<'_>>,
+    dark: bool,
 ) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
-    p.panel_glass(b, 8.0, backdrop, [34, 40, 52, 212], [22, 26, 35, 220]);
-    p.text(
-        fonts,
-        label,
-        b.x + 9.0,
-        b.y + 5.5,
-        11.5,
-        [238, 244, 252, 255],
-    );
+    let pal = UiPalette::for_mode(dark);
+    p.panel(b, 9.0, backdrop, &pal);
+    p.text(fonts, label, b.x + 9.0, b.y + 5.5, 11.5, pal.ink);
     Ok(())
 }
 
@@ -1561,8 +1766,10 @@ pub fn draw_context_menu(
     hover: Option<usize>,
     danger: Option<usize>,
     fonts: &mut Fonts,
+    dark: bool,
 ) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
+    let pal = UiPalette::for_mode(dark);
     let (w, h) = context_menu_size(items.len());
     p.panel(
         BoxF {
@@ -1571,8 +1778,9 @@ pub fn draw_context_menu(
             width: w,
             height: h,
         },
-        12.0,
+        14.0,
         None,
+        &pal,
     );
     for (i, label) in items.iter().enumerate() {
         let b = context_item_box(i);
@@ -1582,12 +1790,12 @@ pub fn draw_context_menu(
             ..b
         };
         if hover == Some(i) {
-            p.rect(b, 7.0, [255, 255, 255, 28]);
+            p.rect(b, 8.0, pal.menu_item_hover);
         }
         let color = if danger == Some(i) {
-            [255, 138, 138, 255]
+            pal.danger_text
         } else {
-            [236, 242, 252, 255]
+            pal.ink
         };
         p.text(fonts, label, b.x + 12.0, b.y + 8.5, 13.0, color);
     }
@@ -1597,7 +1805,7 @@ pub fn draw_context_menu(
 /// 长截图控制条的逻辑尺寸（不含阴影）。
 pub const LONGSHOT_PANEL: (f32, f32) = (340.0, 44.0);
 
-/// 绘制磨砂玻璃工具栏（含阴影）。`logical` 为输出逻辑尺寸，`s` 为逻辑选区。
+/// 绘制磨砂玻璃胶囊工具栏（含阴影）。`logical` 为输出逻辑尺寸，`s` 为逻辑选区。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_toolbar(
     bytes: &mut [u8],
@@ -1610,23 +1818,25 @@ pub fn draw_toolbar(
     backdrop: Option<Backdrop<'_>>,
 ) -> Result<(), String> {
     let mut p = painter(bytes, size, transform)?;
+    let pal = UiPalette::for_mode(ui.dark);
     let layout = ui.layout_spec(logical, s);
     let b = layout.bounds;
-    p.panel_glass(b, 12., backdrop, [41, 46, 57, 213], [25, 29, 39, 218]);
+    let panel_r = if ui.tool == 0 { 26.0 } else { 22.0 };
+    p.panel(b, panel_r, backdrop, &pal);
     let hovered = ui.hit(logical, s, ui.pointer);
 
     if hovered == Some(Action::Grip) {
-        p.rect(layout.grip, 8.0, [255, 255, 255, 18]);
+        p.rect(layout.grip, 11.0, pal.hover_bg);
     }
     p.icon(
         "grip",
         BoxF {
             x: layout.grip.x + 3.0,
-            y: layout.grip.y + 6.0,
+            y: layout.grip.y + 7.0,
             width: 16.0,
             height: 20.0,
         },
-        [156, 170, 192, 230],
+        pal.muted,
     );
 
     for slot in &layout.buttons {
@@ -1650,29 +1860,33 @@ pub fn draw_toolbar(
             || slot
                 .chevron
                 .is_some_and(|(_, menu)| hovered == Some(Action::Open(menu)));
+        let pill_r = split_rect.height * 0.5;
 
         if selected {
             let (top, bottom, border) = if slot.action == Action::Longshot && ui.longshot {
-                ([220, 68, 82, 220], [180, 46, 60, 220], [255, 160, 170, 160])
+                (pal.longshot_top, pal.longshot_bottom, pal.longshot_border)
             } else {
-                (
-                    [44, 134, 255, 215],
-                    [24, 96, 218, 215],
-                    [150, 206, 255, 165],
-                )
+                (pal.active_top, pal.active_bottom, pal.active_border)
             };
-            p.gradient(split_rect, 9.0, &[top, bottom]);
-            p.border(split_rect.inset(0.5), 9.0, border, 0.9);
+            p.gradient(split_rect, pill_r, &[top, bottom]);
+            p.border(split_rect.inset(0.5), (pill_r - 0.5).max(0.0), border, 0.9);
         } else if split_hovered {
             let bg = if slot.action == Action::Cancel {
-                [255, 86, 86, 48]
+                [247, 152, 182, 48]
+            } else if slot.action == Action::Copy {
+                pal.copy_hover_bg
             } else if ui.pressed == Some(slot.action) {
-                [255, 255, 255, 42]
+                pal.hover_border
             } else {
-                [255, 255, 255, 24]
+                pal.hover_bg
             };
-            p.rect(split_rect, 9.0, bg);
-            p.border(split_rect.inset(0.5), 9.0, [255, 255, 255, 40], 0.75);
+            p.rect(split_rect, pill_r, bg);
+            p.border(
+                split_rect.inset(0.5),
+                (pill_r - 0.5).max(0.0),
+                pal.hover_border,
+                0.75,
+            );
         }
 
         let icon_name = match slot.action {
@@ -1688,45 +1902,54 @@ pub fn draw_toolbar(
             _ => slot.icon,
         };
         let color = if slot.action == Action::Cancel {
+            let circle = slot.rect.inset(4.5);
             p.rect(
-                slot.rect.inset(5.),
-                11.,
+                circle,
+                circle.width * 0.5,
                 if split_hovered {
-                    [255, 152, 145, 255]
+                    pal.cancel_hover_bg
                 } else {
-                    [238, 116, 112, 255]
+                    pal.cancel_bg
                 },
             );
-            [56, 29, 31, 255]
-        } else if selected || hovered == Some(slot.action) {
-            WHITE
+            pal.cancel_ink
+        } else if selected {
+            if slot.action == Action::Longshot && ui.longshot {
+                WHITE
+            } else {
+                pal.active_ink
+            }
         } else if slot.action == Action::Copy {
-            p.rect(slot.rect, 8., [255, 255, 255, 22]);
-            WHITE
+            if !split_hovered {
+                p.rect(slot.rect, pill_r, pal.copy_bg);
+            }
+            pal.copy_ink
         } else {
-            INK
+            pal.ink
         };
         p.icon(
             icon_name,
             BoxF {
-                x: slot.rect.x + 7.0,
-                y: slot.rect.y + 7.0,
+                x: slot.rect.x + 8.0,
+                y: slot.rect.y + 8.0,
                 width: 18.0,
                 height: 18.0,
             },
             color,
         );
         if let Some((chev, menu)) = slot.chevron {
-            let chev_color = if selected || hovered == Some(Action::Open(menu)) {
-                WHITE
+            let chev_color = if selected {
+                pal.active_ink
+            } else if hovered == Some(Action::Open(menu)) {
+                pal.ink
             } else {
-                [176, 190, 210, 235]
+                pal.muted
             };
             p.icon(
                 "chevron",
                 BoxF {
                     x: chev.x + 1.0,
-                    y: chev.y + 10.0,
+                    y: chev.y + 11.0,
                     width: 12.0,
                     height: 12.0,
                 },
@@ -1736,13 +1959,19 @@ pub fn draw_toolbar(
     }
 
     for x in &layout.dividers {
-        p.line((*x, b.y + 13.0), (*x, b.y + 35.0), [255, 255, 255, 34], 1.0);
+        p.line((*x, b.y + 14.0), (*x, b.y + 38.0), pal.divider, 1.0);
     }
 
     if ui.tool != 0 || layout.top_colors {
         for (i, color) in QUICK_COLORS.into_iter().enumerate() {
             let dot = layout.color_box(i);
-            p.swatch(dot, color, color == ui.color, dot.contains(ui.pointer));
+            p.swatch(
+                dot,
+                color,
+                color == ui.color,
+                dot.contains(ui.pointer),
+                &pal,
+            );
         }
         let slot = layout.color_box(QUICK_COLORS.len());
         let rainbow = BoxF {
@@ -1764,17 +1993,17 @@ pub fn draw_toolbar(
                 SWATCHES[8],
             ],
         );
-        p.border(rainbow, 8.5, [255, 255, 255, 185], 1.);
+        p.border(rainbow, 8.5, pal.swatch_ring, 1.0);
     }
     if ui.tool != 0 {
         let x = layout.params_x();
         p.line(
-            (b.x + 12.0, b.y + 47.0),
-            (b.x + b.width - 12.0, b.y + 47.0),
-            [255, 255, 255, 22],
+            (b.x + 14.0, b.y + 49.0),
+            (b.x + b.width - 14.0, b.y + 49.0),
+            pal.divider,
             1.0,
         );
-        let y = b.y + 52.0;
+        let y = b.y + 54.0;
         p.text(
             fonts,
             if matches!(ui.tool, 10 | 11) {
@@ -1785,7 +2014,7 @@ pub fn draw_toolbar(
             x + 12.0,
             y + 6.0,
             11.5,
-            [184, 198, 218, 255],
+            pal.muted,
         );
         let range = ui.value_range();
         draw_slider(
@@ -1799,6 +2028,7 @@ pub fn draw_toolbar(
             ui.value() as f32,
             range.min as f32,
             range.max as f32,
+            &pal,
         );
         let value = ui
             .number_input
@@ -1817,12 +2047,13 @@ pub fn draw_toolbar(
             },
             &value,
             ui.number_input.as_ref().is_some_and(|(s, _)| !*s),
+            &pal,
         );
-        p.text(fonts, "px", x + 242.0, y + 7.0, 11.0, [138, 154, 178, 255]);
+        p.text(fonts, "px", x + 242.0, y + 7.0, 11.0, pal.muted);
         p.line(
             (x + 268.0, y + 4.0),
             (x + 268.0, y + 24.0),
-            [255, 255, 255, 28],
+            pal.divider,
             1.0,
         );
         let label = match ui.tool {
@@ -1846,17 +2077,10 @@ pub fn draw_toolbar(
         } else {
             (b.x + b.width - 14.0 - label_w).max(b.x + 444.0)
         };
-        p.text(fonts, &label, label_x, y + 6.5, 11.5, [184, 198, 218, 255]);
+        p.text(fonts, &label, label_x, y + 6.5, 11.5, pal.muted);
         if ui.tool == 8 && ui.effect == 1 {
-            let y = b.y + 92.0;
-            p.text(
-                fonts,
-                "模糊度",
-                b.x + 12.0,
-                y + 6.0,
-                11.5,
-                [184, 198, 218, 255],
-            );
+            let y = b.y + 96.0;
+            p.text(fonts, "模糊度", b.x + 12.0, y + 6.0, 11.5, pal.muted);
             let s_range = ui.strength_range();
             draw_slider(
                 &mut p,
@@ -1869,6 +2093,7 @@ pub fn draw_toolbar(
                 ui.strength as f32,
                 s_range.min as f32,
                 s_range.max as f32,
+                &pal,
             );
             let value = ui
                 .number_input
@@ -1887,6 +2112,7 @@ pub fn draw_toolbar(
                 },
                 &value,
                 ui.number_input.as_ref().is_some_and(|(s, _)| *s),
+                &pal,
             );
         }
     }
@@ -1909,26 +2135,13 @@ pub fn draw_menu(
         return Ok(());
     };
     let mut p = painter(bytes, size, transform)?;
+    let pal = UiPalette::for_mode(ui.dark);
     let m = ui.menu_box(logical, s, menu);
-    p.panel(m, 12.0, backdrop);
+    p.panel(m, 14.0, backdrop, &pal);
     match menu {
         Menu::Colors => {
-            p.text(
-                fonts,
-                "选择颜色",
-                m.x + 12.0,
-                m.y + 8.0,
-                12.0,
-                [238, 244, 252, 255],
-            );
-            p.text(
-                fonts,
-                "当前",
-                m.x + 180.0,
-                m.y + 8.5,
-                11.0,
-                [160, 176, 198, 255],
-            );
+            p.text(fonts, "选择颜色", m.x + 12.0, m.y + 8.0, 12.0, pal.ink);
+            p.text(fonts, "当前", m.x + 180.0, m.y + 8.5, 11.0, pal.muted);
             let preview = BoxF {
                 x: m.x + 218.0,
                 y: m.y + 7.0,
@@ -1936,25 +2149,24 @@ pub fn draw_menu(
                 height: 20.0,
             };
             p.rect(preview, 6.0, ui.color);
-            p.border(preview, 6.0, [255, 255, 255, 110], 0.8);
+            p.border(preview, 6.0, pal.swatch_ring, 0.85);
             for (index, color) in SWATCHES.into_iter().enumerate() {
                 let dot = swatch_box(m, index);
-                p.swatch(dot, color, color == ui.color, dot.contains(ui.pointer));
+                p.swatch(
+                    dot,
+                    color,
+                    color == ui.color,
+                    dot.contains(ui.pointer),
+                    &pal,
+                );
             }
             p.line(
                 (m.x + 10.0, m.y + 107.0),
                 (m.x + 268.0, m.y + 107.0),
-                [255, 255, 255, 28],
+                pal.divider,
                 1.0,
             );
-            p.text(
-                fonts,
-                "常用颜色",
-                m.x + 12.0,
-                m.y + 119.0,
-                11.0,
-                [160, 176, 198, 255],
-            );
+            p.text(fonts, "常用颜色", m.x + 12.0, m.y + 119.0, 11.0, pal.muted);
         }
         _ => {
             let items: &[(&str, &str, bool)] = if menu == Menu::Shapes {
@@ -1974,10 +2186,10 @@ pub fn draw_menu(
             for (i, (label, icon, selected)) in items.iter().enumerate() {
                 let r = menu_item_box(m, i);
                 if r.contains(ui.pointer) {
-                    p.rect(r, 7.0, [255, 255, 255, 26]);
+                    p.rect(r, 9.0, pal.menu_item_hover);
                 } else if *selected {
-                    p.gradient(r, 7.0, &[[44, 134, 255, 155], [24, 96, 218, 155]]);
-                    p.border(r.inset(0.5), 7.0, [150, 206, 255, 110], 0.75);
+                    p.gradient(r, 9.0, &[pal.menu_selected_top, pal.menu_selected_bottom]);
+                    p.border(r.inset(0.5), 8.5, pal.menu_selected_border, 0.8);
                 }
                 p.icon(
                     icon,
@@ -1987,7 +2199,7 @@ pub fn draw_menu(
                         width: 18.0,
                         height: 18.0,
                     },
-                    if *selected { WHITE } else { INK },
+                    if *selected { pal.active_ink } else { pal.ink },
                 );
                 p.text(
                     fonts,
@@ -1995,7 +2207,7 @@ pub fn draw_menu(
                     r.x + 40.0,
                     r.y + 9.0,
                     12.0,
-                    [236, 242, 252, 255],
+                    if *selected { pal.active_ink } else { pal.ink },
                 );
             }
         }
@@ -2003,7 +2215,7 @@ pub fn draw_menu(
     Ok(())
 }
 
-fn draw_slider(p: &mut Painter<'_>, b: BoxF, value: f32, min: f32, max: f32) {
+fn draw_slider(p: &mut Painter<'_>, b: BoxF, value: f32, min: f32, max: f32, pal: &UiPalette) {
     let fraction = if max <= min {
         0.5
     } else {
@@ -2011,8 +2223,8 @@ fn draw_slider(p: &mut Painter<'_>, b: BoxF, value: f32, min: f32, max: f32) {
     };
     let y = b.y + 14.0;
     let x = b.x + fraction * b.width;
-    p.line((b.x, y), (b.x + b.width, y), [255, 255, 255, 42], 3.5);
-    p.line((b.x, y), (x, y), [68, 154, 255, 255], 3.5);
+    p.line((b.x, y), (b.x + b.width, y), pal.slider_track, 3.5);
+    p.line((b.x, y), (x, y), pal.slider_active, 3.5);
     let knob = BoxF {
         x: x - 6.5,
         y: y - 6.5,
@@ -2020,24 +2232,31 @@ fn draw_slider(p: &mut Painter<'_>, b: BoxF, value: f32, min: f32, max: f32) {
         height: 13.0,
     };
     p.rect(knob, 6.5, WHITE);
-    p.border(knob, 6.5, [0, 0, 0, 72], 0.8);
+    p.border(knob, 6.5, pal.slider_knob_border, 1.2);
 }
 
-fn number(p: &mut Painter<'_>, fonts: &mut Fonts, b: BoxF, value: &str, focused: bool) {
-    p.rect(b, 7.0, [14, 18, 28, 190]);
+fn number(
+    p: &mut Painter<'_>,
+    fonts: &mut Fonts,
+    b: BoxF,
+    value: &str,
+    focused: bool,
+    pal: &UiPalette,
+) {
+    p.rect(b, 8.0, pal.input_bg);
     p.border(
         b.inset(0.5),
-        7.0,
+        8.0,
         if focused {
-            [110, 180, 255, 255]
+            pal.input_focus_border
         } else {
-            [255, 255, 255, 42]
+            pal.input_border
         },
         1.0,
     );
     let text_w = fonts.measure(value, 12.0, b.width).0;
     let tx = b.x + ((b.width - text_w) * 0.5).max(4.0);
-    p.text(fonts, value, tx, b.y + 6.5, 12.0, [240, 245, 255, 255]);
+    p.text(fonts, value, tx, b.y + 6.5, 12.0, pal.input_text);
 }
 
 /// 画笔范围光标：`side`×`side` 的透明图，中心是直径 `diameter`（同一像素单位）的
@@ -2305,5 +2524,95 @@ mod shape_menu_tests {
         assert_eq!(ui.strength, 40);
         ui.set_strength(1);
         assert_eq!(ui.strength, 2);
+    }
+
+    #[test]
+    fn handle_boxes_places_four_corner_squares() {
+        let s = BoxF {
+            x: 100.0,
+            y: 200.0,
+            width: 300.0,
+            height: 150.0,
+        };
+        let corners = handle_boxes(s);
+        assert_eq!(corners.len(), 4);
+        let expected_centers = [
+            (100.0, 200.0),
+            (400.0, 200.0),
+            (400.0, 350.0),
+            (100.0, 350.0),
+        ];
+        for (boxf, (cx, cy)) in corners.into_iter().zip(expected_centers) {
+            assert_eq!(boxf.width, 9.0);
+            assert_eq!(boxf.height, 9.0);
+            assert!((boxf.x + boxf.width * 0.5 - cx).abs() < 1e-4);
+            assert!((boxf.y + boxf.height * 0.5 - cy).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn toolbar_follows_dark_and_light_appearance_and_label_shows_snapped_pill() {
+        let (pw, ph) = (800u32, 200u32);
+        let selection = BoxF {
+            x: 50.0,
+            y: 40.0,
+            width: 700.0,
+            height: 100.0,
+        };
+        let mut fonts = Fonts::new();
+        let mut render_mode = |dark: bool| {
+            let mut out = vec![0u8; (pw * ph * 4) as usize];
+            let mut ui = EditorUi {
+                editing: true,
+                dark,
+                ..Default::default()
+            };
+            ui.toolbar_position = Some((20.0, 20.0));
+            draw_toolbar(
+                &mut out,
+                (pw, ph),
+                Transform::identity(),
+                (pw, ph),
+                selection,
+                &ui,
+                &mut fonts,
+                None,
+            )
+            .unwrap();
+            let px = &out[(46 * pw as usize + 35) * 4..];
+            (px[0], px[1], px[2])
+        };
+        let dark_rgb = render_mode(true);
+        let light_rgb = render_mode(false);
+        assert!(dark_rgb.0 < 60 && dark_rgb.2 < 80, "dark={dark_rgb:?}");
+        assert!(
+            light_rgb.0 > 210 && light_rgb.1 > 215 && light_rgb.2 > 225,
+            "light={light_rgb:?}"
+        );
+
+        let mut badge = vec![0u8; (200 * 60 * 4) as usize];
+        let b = BoxF {
+            x: 10.0,
+            y: 10.0,
+            width: 150.0,
+            height: 26.0,
+        };
+        draw_label(
+            &mut badge,
+            (200, 60),
+            Transform::identity(),
+            b,
+            "842 × 196 · 已吸附",
+            &mut fonts,
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        let pill_px = &badge[(14 * 200 + 20) * 4..];
+        assert!(
+            pill_px[1] > pill_px[0] && pill_px[1] > 180,
+            "snapped label should be mint green: {pill_px:?}"
+        );
     }
 }

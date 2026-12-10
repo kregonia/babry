@@ -55,6 +55,7 @@ fn run() -> Result<(), String> {
     if gpui::guess_compositor() == "Headless" {
         return Err("找不到 Wayland 或 X11 显示会话".into());
     }
+    let _ = babry::desktop::ensure_installed();
     let native = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("babry");

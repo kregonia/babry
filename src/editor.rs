@@ -84,6 +84,8 @@ pub struct Session {
     pub ocr_config: config::OcrConfig,
     /// 各标注工具像素范围与默认值配置。
     pub tools_config: config::ToolsConfig,
+    /// 工具栏与选区控件主题：true 为深色，false 为浅色。
+    pub dark: bool,
 }
 
 /// 长图画布的整帧缓冲区：两块屏幕大小的 wl_shm 轮换，每次重绘整帧。
@@ -250,6 +252,7 @@ impl NativeEditor {
             candidates: session.candidates,
             ocr_config: session.ocr_config,
             tools_config: session.tools_config,
+            dark: session.dark,
         });
         let soft = if session.canvas {
             core.ui.grid = if scale > 1.0 { 1.0 / scale } else { 1.0 };
@@ -382,6 +385,7 @@ impl NativeEditor {
         let result = scene.update(
             SceneInput {
                 selection: core.selection,
+                snapped: core.snapped,
                 ui: &core.ui,
                 marks: &core.marks,
                 committed: overlay.committed,
@@ -1012,6 +1016,7 @@ impl LayerShellHandler for NativeEditor {
             self.layer.wl_surface(),
             &self.core.source,
             self.core.logical,
+            self.core.ui.dark,
             qh,
         ) {
             Ok(scene) => {

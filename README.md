@@ -26,13 +26,40 @@
 
 ## 截图工作台
 
-从应用菜单打开 **Babry 工作台**，或运行 `babry --gui`。左栏「截图」可以开始区域或全屏截图，也可以打开已有图片、把剪贴板内容贴到桌面。只想立即截图？`babry` 和原有的截图快捷键仍直接进入原生编辑器，不经过工作台。
+从应用菜单打开 **Babry 截图**（后台或工作台首次启动时会自动生成 `.desktop` 快捷方式与图标，也可运行 `babry --install-desktop` 手动安装），或运行 `babry --gui`。工作台采用 Material Design 3 浅蓝、柔和粉与薄荷绿三色搭配：左栏「截图」可以开始区域或全屏截图，也可以打开已有图片、把剪贴板内容贴到桌面。只想立即截图？`babry` 和原有的截图快捷键仍直接进入原生编辑器，不经过工作台。
 
-![Babry 截图工作台](docs/images/workbench/home.png)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center"><b>浅色工作台（MD3）</b></td>
+      <td align="center"><b>深色工作台（MD3）</b></td>
+    </tr>
+    <tr>
+      <td><img src="docs/images/workbench/home.png" alt="Babry 浅色截图工作台" width="100%"></td>
+      <td><img src="docs/images/workbench/home-dark.png" alt="Babry 深色截图工作台" width="100%"></td>
+    </tr>
+    <tr>
+      <td align="center"><b>常规设置（浅色）</b></td>
+      <td align="center"><b>常规设置（深色）</b></td>
+    </tr>
+    <tr>
+      <td><img src="docs/images/workbench/general.png" alt="常规设置浅色" width="100%"></td>
+      <td><img src="docs/images/workbench/general-dark.png" alt="常规设置深色" width="100%"></td>
+    </tr>
+    <tr>
+      <td align="center"><b>标注工具（浅色）</b></td>
+      <td align="center"><b>标注工具（深色）</b></td>
+    </tr>
+    <tr>
+      <td><img src="docs/images/workbench/tools-light.png" alt="标注工具浅色" width="100%"></td>
+      <td><img src="docs/images/workbench/saved-settings.png" alt="标注工具深色" width="100%"></td>
+    </tr>
+  </table>
+</div>
 
-运行 `babry --settings` 可切换浅色／深色、选择保存目录、设置 niri 边框和 OCR 行为。在「标注工具」页直接点选工具，即可调整默认粗细、字号和范围，滑动时会更新样张。点击「保存更改」才写入与 CLI 共用的 `config.toml`。工作台按需启动 GPUI；进入截图时关闭，不会随后台常驻。
+运行 `babry --settings` 可切换跟随系统／浅色／深色（同时同步原生截图编辑栏外观）、选择保存目录、设置 niri 边框和 OCR 行为。在「标注工具」页直接点选工具，即可调整默认粗细、字号和范围，滑动时会更新样张。点击「保存更改」才写入与 CLI 共用的 `config.toml`。工作台按需启动 GPUI；进入截图时关闭，不会随后台常驻。
 
-[常规设置](docs/images/workbench/general.png) · [标注工具](docs/images/workbench/tools-light.png) · [深色外观](docs/images/workbench/general-dark.png) · [工作台使用说明](gui/README.md)
+[OCR 设置预览](docs/images/workbench/ocr.png) · [工作台使用说明](gui/README.md)
 
 ## 为什么是 Babry
 
@@ -51,13 +78,13 @@
 
 ## 预览
 
-### 智能选区与编辑器
+### 智能选区与胶囊编辑栏
 
 <div align="center">
-  <img src="docs/images/selection-editor.png" alt="智能选区、遮罩和标注工具栏" width="96%">
+  <img src="docs/images/selection-editor.png" alt="浅蓝柔光选区、四角方块控制点、薄荷绿吸附标签与胶囊编辑栏" width="96%">
 </div>
 
-悬停目标区域时，Babry 会显示候选框、尺寸和四角控制点；进入编辑后，选区外区域自动变暗，视觉焦点留在需要保存的内容上。
+悬停目标区域时，Babry 以浅蓝柔光边框与**四角白色方块**界定选区位置，并在左上角以薄荷绿胶囊显示 `宽 × 高 · 已吸附`；进入编辑后，选区外区域自动变暗，底部悬浮全圆角磨砂胶囊工具栏。
 
 ### 原位文字输入
 
@@ -67,13 +94,22 @@
 
 文字工具参考 PixPin 的输入体验：点击画布后直接输入，文字显示在原位置；字号和颜色在工具栏实时调整，输入效果与最终导出保持一致。
 
-### 工具栏细节
+### 深浅色编辑栏与重绘图标
 
 <div align="center">
-  <img src="docs/images/workbench/toolbar.png" alt="原生截图底栏、快捷色和独立形状菜单" width="96%">
+  <table>
+    <tr>
+      <td align="center"><b>深色磨砂胶囊栏（默认）</b></td>
+      <td align="center"><b>浅色磨砂胶囊栏（随设置切换）</b></td>
+    </tr>
+    <tr>
+      <td><img src="docs/images/workbench/toolbar.png" alt="深色原生截图底栏、快捷色和独立形状菜单" width="100%"></td>
+      <td><img src="docs/images/workbench/toolbar-light.png" alt="浅色原生截图底栏、快捷色和独立形状菜单" width="100%"></td>
+    </tr>
+  </table>
 </div>
 
-工具栏提供矩形/圆形/方形/直线/箭头、画笔、文字、递增数字标注、马赛克/高斯模糊、橡皮擦、荧光笔、撤销/重做、贴图、保存和复制。形状和效果可从右侧箭头打开菜单切换，左侧点阵用于拖动工具栏。
+工具栏提供重构后的几何矢量图标：矩形/圆形/方形/直线/箭头、画笔、文字、递增数字标注、圆形网点矩阵马赛克/高斯模糊、橡皮擦、荧光笔、撤销/重做、长截图、贴图、保存和复制（支持浅蓝高亮选中态、薄荷绿复制高亮与柔和粉关闭按钮），外观跟随配置中的「跟随系统 / 浅色 / 深色」自动切换。
 
 ## 功能一览
 
@@ -85,23 +121,23 @@
 | **隐私处理** | 局部马赛克与连续轨迹模糊，可调节模糊度 |
 | **原位文字** | 直接在画布输入，多行换行，支持 text-input-v3 输入法；字号、字体和颜色与导出同步 |
 | **工作流** | 实时预览、撤销/重做、保存 PNG、复制到剪贴板、Wayland 贴图 |
-| **图形工作台** | `--gui` 启动截图、打开图片；`--settings` 编辑配置、实时预览工具参数 |
+| **图形工作台与托盘** | MD3 浅蓝/粉/绿工作台（`--gui` / `--settings`）；深浅色联动编辑栏；后台运行状态栏图标；自动生成 `.desktop` 应用快捷方式 |
 | **原生截图路径** | Rust + SCTK + wl_shm + tiny-skia；不需要 grim、Slint、系统 OpenCV、slurp 或 niri 选区命令 |
 
 ## 快速开始
 
 ### 1. 安装 Babry
 
-**Linux x86-64 完整版（含工作台）**：从 [v0.4.1 Release](https://github.com/kregonia/babry/releases/tag/v0.4.1) 下载 `babry-amd64-linux-v0.4.1.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.5.0 Release](https://github.com/kregonia/babry/releases/tag/v0.5.0) 下载 `babry-amd64-linux-v0.5.0.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf babry-amd64-linux-v0.4.1.tar.gz
-./babry-amd64-linux-v0.4.1/install.sh
+tar -xzf babry-amd64-linux-v0.5.0.tar.gz
+./babry-amd64-linux-v0.5.0/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.4.1/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.5.0/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
 
 NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 
@@ -196,6 +232,7 @@ babry --pin-clipboard  # 将剪贴板中的图片或文本直接贴图到桌面�
 babry --edit image.png # 在编辑器中打开并重新标注已有图片
 babry --output DP-1 --screen # 指定显示器截图
 babry --list-outputs   # 列出当前会话的显示器信息
+babry --install-desktop # 生成或刷新应用快捷方式 (.desktop) 与图标
 babry --help           # 查看完整帮助
 ```
 
@@ -209,6 +246,9 @@ babry --help           # 查看完整帮助
 
 ```toml
 save_dir = "~/Pictures/Screenshots"
+
+[gui]
+appearance = "system"   # "system" / "light" / "dark"，同时控制工作台与截图编辑工具栏
 
 [niri]
 border_width = "auto"   # "auto" 或非负逻辑像素数值（如 0、4、2.5）
@@ -251,7 +291,7 @@ BABRY_SAVE_DIR=~/Pictures/Babry babry
 babry --daemon
 ```
 
-该命令在前台运行，可由合成器管理。后台启动后，原有的 `babry`、`babry --screen` 和 `--output NAME` 截图命令会通过当前 Wayland 会话的 Unix socket 唤起它，无需修改截图快捷键。每次请求都会获取新截图；已有截图正在选择或编辑时，重复请求会提示忙碌，不覆盖当前内容。保存、复制、贴图、取消或关闭编辑窗口后，后台释放该次截图、标注历史和 CV 候选，继续等待。Pin 仍运行在独立进程中。
+该命令在前台运行，可由合成器管理，并会在状态栏注册 **Babry 托盘小图标**（StatusNotifierItem，左键直接发起区域截图，右键菜单支持区域/全屏截图、剪贴板贴图、打开工作台、偏好设置与退出后台）以及自动确保系统应用快捷方式就绪。后台启动后，原有的 `babry`、`babry --screen` 和 `--output NAME` 截图命令会通过当前 Wayland 会话的 Unix socket 唤起它，无需修改截图快捷键。每次请求都会获取新截图；已有截图正在选择或编辑时，重复请求会提示忙碌，不覆盖当前内容。保存、复制、贴图、取消或关闭编辑窗口后，后台释放该次截图、标注历史和 CV 候选，继续等待。Pin 仍运行在独立进程中。
 
 ```bash
 babry --daemon-status          # 查看当前会话的后台状态
@@ -434,6 +474,7 @@ src/
 ├── compositor.rs       # 合成器检测、输出元数据与窗口锚点
 ├── config.rs           # 保存目录配置、路径展开与导出文件名
 ├── daemon.rs           # 会话 Unix socket、实例锁和后台子进程
+├── desktop.rs          # .desktop 应用快捷方式与矢量图标自动生成
 ├── editor.rs           # 编辑器状态机：选区、工具、文字输入法、快捷键、导出
 ├── export.rs           # 条带合成与流式 PNG 编码
 ├── font.rs             # 按需 mmap 字体与 ttf-parser 轮廓
@@ -448,6 +489,7 @@ src/
 ├── screencopy.rs       # zwlr_screencopy 捕获到 memfd
 ├── shm_image.rs        # memfd 共享内存图像
 ├── smart_select.rs     # 智能选区检测与层级切换
+├── tray.rs             # 后台状态栏 StatusNotifierItem 托盘图标与菜单
 ├── core/               # 像素几何与撤销/重做历史
 ├── lib.rs              # 库模块导出
 └── main.rs             # 命令分发、截图会话与后台

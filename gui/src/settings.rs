@@ -1,5 +1,6 @@
 //! 只写 UI 实际改动的键。用编辑型 TOML 保留注释、未知配置及图形工具的继承规则。
 use babry::config::{self, NiriConfig, OcrAfterCopy, ToolSizeConfig, ToolsConfig};
+pub use babry::config::Appearance;
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -32,32 +33,18 @@ tools!(
     (eraser, "橡皮擦")
 );
 
-/// 仅影响工作台；截图编辑器和后台不初始化 GPUI。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Appearance {
-    System,
-    Light,
-    Dark,
-}
-impl Appearance {
-    fn key(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Light => "light",
-            Self::Dark => "dark",
-        }
-    }
-    fn read(doc: &DocumentMut) -> Result<Self, String> {
-        let Some(gui) = doc.get("gui") else {
-            return Ok(Self::System);
-        };
-        let table = gui.as_table_like().ok_or("[gui] 必须是配置表")?;
-        match table.get("appearance").map(Item::as_str) {
-            None | Some(Some("system")) => Ok(Self::System),
-            Some(Some("light")) => Ok(Self::Light),
-            Some(Some("dark")) => Ok(Self::Dark),
-            _ => Err("gui.appearance 必须为 system、light 或 dark".into()),
-        }
+/// 读取 `[gui].appearance` 配置；缺失时默认为跟随系统。
+fn read_appearance(doc: &DocumentMut) -> Result<Appearance, String> {
+    let Some(gui) = doc.get("gui") else {
+        return Ok(Appearance::System);
+    };
+    let table = gui.as_table_like().ok_or("[gui] 必须是配置表")?;
+    match table.get("appearance") {
+        None => Ok(Appearance::System),
+        Some(item) => item
+            .as_str()
+            .ok_or_else(|| "gui.appearance 必须为 system、light 或 dark".to_string())
+            .and_then(Appearance::parse),
     }
 }
 
@@ -97,7 +84,7 @@ impl Settings {
             .map_err(|e| e.to_string())?;
         let (niri, tools, ocr) = config::validate_file(&path)?;
         let original = Values {
-            appearance: Appearance::read(&doc)?,
+            appearance: read_appearance(&doc)?,
             dir: doc
                 .get("save_dir")
                 .and_then(Item::as_str)

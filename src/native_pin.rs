@@ -250,6 +250,9 @@ pub fn run_surface_with_cleanup(
         &qh,
         (),
     );
+    let dark = crate::config::resolve_appearance()
+        .map(|a| a.is_dark())
+        .unwrap_or(true);
     let mut pin = Pin {
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
@@ -295,6 +298,7 @@ pub fn run_surface_with_cleanup(
         border_strips,
         menu: None,
         fonts: Fonts::new(),
+        dark,
     };
     while !pin.exit {
         queue
@@ -352,6 +356,7 @@ struct Pin {
     border_strips: [BorderStrip; 4],
     menu: Option<ContextMenu>,
     fonts: Fonts,
+    dark: bool,
 }
 
 /// 快速保存到配置的默认保存目录，并返回最终文件路径。
@@ -565,6 +570,7 @@ impl Pin {
             menu.hover,
             Some(MENU_ITEMS.len() - 1),
             &mut self.fonts,
+            self.dark,
         );
         if drawn.is_err() {
             return;

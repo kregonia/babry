@@ -14,7 +14,6 @@ use tiny_skia::{Color, Paint, PixmapMut, PixmapPaint, Rect, Transform};
 
 const BACKGROUND: [u8; 4] = [24, 26, 30, 255];
 const MASK: [u8; 4] = [0, 0, 0, 0x99];
-const BORDER: [u8; 4] = [0x55, 0xaa, 0xff, 0xff];
 const CARET: [u8; 4] = [0x9d, 0xc8, 0xff, 0xff];
 
 #[derive(Default)]
@@ -244,6 +243,18 @@ pub fn render(
         ] {
             fill(&mut target, rect, MASK);
         }
+        let border_color = native_ui::selection_border(core.ui.dark);
+        let glow_color = [border_color[0], border_color[1], border_color[2], 52];
+        let glow = (5.0 * scale).round().max(2.0);
+        let glow_half = glow / 2.0;
+        for rect in [
+            (l - glow_half, t - glow_half, r - l + glow, glow),
+            (l - glow_half, b - glow_half, r - l + glow, glow),
+            (l - glow_half, t - glow_half, glow, b - t + glow),
+            (r - glow_half, t - glow_half, glow, b - t + glow),
+        ] {
+            fill(&mut target, rect, glow_color);
+        }
         let border = (2.0 * scale).round().max(1.0);
         let half = border / 2.0;
         for rect in [
@@ -252,12 +263,12 @@ pub fn render(
             (l - half, t - half, border, b - t + border),
             (r - half, t - half, border, b - t + border),
         ] {
-            fill(&mut target, rect, BORDER);
+            fill(&mut target, rect, border_color);
         }
         // 长图画布的窗口不能拉伸，不显示手柄。
         if !core.canvas {
             for handle in native_ui::handle_boxes(s) {
-                native_ui::draw_handle(frame, size, transform, handle)?;
+                native_ui::draw_handle(frame, size, transform, handle, core.ui.dark)?;
             }
         }
     }
@@ -277,25 +288,35 @@ pub fn render(
     }
     // 5) 尺寸标签、工具栏、菜单、Tooltip 和提示横幅，与场景路径使用同一套磨砂绘制函数。
     let logical = core.logical;
+    let snapped = core.snapped;
     let ui = &core.ui;
     let fonts = &mut core.fonts;
     let bg = Some(Backdrop::LiveFrame);
     if !ui.editing {
-        let b = native_ui::label_box(s, ui.grid);
-        let text = format!("{} × {}", core.selection.width, core.selection.height);
-        native_ui::draw_label(frame, size, transform, b, &text, fonts, bg)?;
+        let text = if snapped {
+            format!(
+                "{} × {} · 已吸附",
+                core.selection.width, core.selection.height
+            )
+        } else {
+            format!("{} × {}", core.selection.width, core.selection.height)
+        };
+        let b = native_ui::label_box(s, &text, fonts, ui.grid);
+        native_ui::draw_label(
+            frame, size, transform, b, &text, fonts, bg, ui.dark, snapped,
+        )?;
     } else {
         native_ui::draw_toolbar(frame, size, transform, logical, s, ui, fonts, bg)?;
         if ui.menu.is_some() {
             native_ui::draw_menu(frame, size, transform, logical, s, ui, fonts, bg)?;
         }
         if let Some((tb, label)) = ui.tooltip(logical, s, fonts) {
-            native_ui::draw_tooltip(frame, size, transform, tb, label, fonts, bg)?;
+            native_ui::draw_tooltip(frame, size, transform, tb, label, fonts, bg, ui.dark)?;
         }
     }
     if let Some((message, kind)) = ui.active_banner() {
         let b: BoxF = native_ui::banner_box(logical, message, fonts, ui.grid);
-        native_ui::draw_notice(frame, size, transform, b, message, kind, fonts, bg)?;
+        native_ui::draw_notice(frame, size, transform, b, message, kind, fonts, bg, ui.dark)?;
     }
     Ok(())
 }
@@ -307,6 +328,7 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
     let scale = core.scale();
     let transform = Transform::from_scale(scale, scale);
     let s = core.ui_selection();
+    let border_color = native_ui::selection_border(core.ui.dark);
     {
         let mut target = PixmapMut::from_bytes(frame, size.0, size.1).ok_or("帧尺寸无效")?;
         // 边框整体放在选区外侧，并留出 1 个逻辑像素间隙，分数缩放下也不会被截到。
@@ -321,18 +343,14 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
             (l, t, border, b - t + border),
             (r, t, border, b - t + border),
         ] {
-            fill(&mut target, rect, BORDER);
+            fill(&mut target, rect, border_color);
         }
     }
     let logical = core.logical;
+    let dark = core.ui.dark;
+    let grid = core.ui.grid;
     let fonts = &mut core.fonts;
-    let label = native_ui::label_box(s, core.ui.grid);
-    let label = BoxF {
-        width: label
-            .width
-            .max(fonts.measure(&core.capture_status, 12.0, f32::INFINITY).0 + 20.0),
-        ..label
-    };
+    let label = native_ui::label_box(s, &core.capture_status, fonts, grid);
     native_ui::draw_label(
         frame,
         size,
@@ -341,6 +359,8 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
         &core.capture_status,
         fonts,
         None,
+        dark,
+        false,
     )?;
     native_ui::draw_toolbar(frame, size, transform, logical, s, &core.ui, fonts, None)
 }

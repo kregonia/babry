@@ -322,6 +322,7 @@ struct ToolbarKey {
     ocr_enabled: bool,
     ocr_busy: bool,
     longshot: bool,
+    dark: bool,
     hovered: Option<native_ui::Action>,
     pressed: Option<native_ui::Action>,
     number_input: Option<(bool, String)>,
@@ -357,15 +358,16 @@ pub struct Scene {
     error: Panel,
     tiles: Tiles,
     preview_cache: marks::PreviewCache,
-    label_key: Option<(String, IRect, RectPx)>,
+    label_key: Option<(String, bool, bool, IRect, RectPx)>,
     toolbar_key: Option<ToolbarKey>,
     menu_key: Option<(ToolbarKey, Option<native_ui::Menu>, IRect)>,
-    tooltip_key: Option<(String, IRect, RectPx)>,
-    error_key: Option<(String, NoticeKind, IRect, RectPx)>,
+    tooltip_key: Option<(String, bool, IRect, RectPx)>,
+    error_key: Option<(String, NoticeKind, bool, IRect, RectPx)>,
 }
 
 pub struct SceneInput<'a> {
     pub selection: RectPx,
+    pub snapped: bool,
     pub ui: &'a EditorUi,
     pub marks: &'a [Mark],
     pub committed: usize,
@@ -441,6 +443,7 @@ impl Scene {
         parent: &WlSurface,
         source: &ShmImage,
         logical: (u32, u32),
+        dark: bool,
         qh: &QueueHandle<NativeEditor>,
     ) -> Result<Self, String> {
         let physical = (source.width(), source.height());
@@ -470,11 +473,14 @@ impl Scene {
         // 纯色平面共用 1×1 缓冲区，由视口拉伸；预乘 BGRA。
         let mut solid_pool =
             RawPool::new(64, shm).map_err(|error| format!("无法创建纯色缓冲区: {error}"))?;
-        let colors: [[u8; 4]; 3] = [
-            [0, 0, 0, 0x99],
-            [0xff, 0xaa, 0x55, 0xff],
-            [0xff, 0xc8, 0x9d, 0xff],
+        let border_rgba = native_ui::selection_border(dark);
+        let border_bgra = [
+            border_rgba[2],
+            border_rgba[1],
+            border_rgba[0],
+            border_rgba[3],
         ];
+        let colors: [[u8; 4]; 3] = [[0, 0, 0, 0x99], border_bgra, [0xff, 0xc8, 0x9d, 0xff]];
         for (index, color) in colors.iter().enumerate() {
             solid_pool.mmap()[index * 4..index * 4 + 4].copy_from_slice(color);
         }
@@ -488,7 +494,8 @@ impl Scene {
         let mut panel_pool = SlotPool::new(512 * 1024, shm)
             .map_err(|error| format!("无法创建界面共享内存: {error}"))?;
         let mut handle_sprites = Vec::new();
-        for (w, h) in [(8, 8), (10, 8), (8, 10)] {
+        {
+            let (w, h) = (11, 11);
             let size = (
                 (w as f32 * scale).ceil() as u32,
                 (h as f32 * scale).ceil() as u32,
@@ -510,11 +517,12 @@ impl Scene {
                     size.1 as f32 / h as f32,
                 ),
                 BoxF {
-                    x: 0.0,
-                    y: 0.0,
-                    width: w as f32,
-                    height: h as f32,
+                    x: 1.0,
+                    y: 1.0,
+                    width: 9.0,
+                    height: 9.0,
                 },
+                dark,
             )?;
             rgba_to_bgra(canvas);
             handle_sprites.push((buffer, (w, h)));
@@ -531,7 +539,7 @@ impl Scene {
         // 创建顺序即叠放顺序（自下而上）；标注瓦片稍后插入到遮罩之下。
         let masks = (0..4).map(|_| plane()).collect::<Result<Vec<_>, _>>()?;
         let borders = (0..4).map(|_| plane()).collect::<Result<Vec<_>, _>>()?;
-        let handles = (0..8).map(|_| plane()).collect::<Result<Vec<_>, _>>()?;
+        let handles = (0..4).map(|_| plane()).collect::<Result<Vec<_>, _>>()?;
         let label = panel()?;
         let toolbar = panel()?;
         let menu = panel()?;
@@ -672,6 +680,7 @@ impl ToolbarKey {
             ocr_enabled: ui.ocr_enabled,
             ocr_busy: ui.ocr_busy,
             longshot: ui.longshot,
+            dark: ui.dark,
             hovered: ui.hit(logical, s, ui.pointer),
             pressed: ui.pressed,
             number_input: ui.number_input.clone(),
@@ -691,6 +700,7 @@ impl Scene {
     ) -> Result<(bool, bool, Option<String>), String> {
         let SceneInput {
             selection,
+            snapped,
             ui,
             marks,
             committed,
@@ -717,10 +727,14 @@ impl Scene {
             changed |= self.label.hide();
             self.label_key = None;
         } else {
-            let b = native_ui::label_box(s, self.grid());
+            let text = if snapped {
+                format!("{} × {} · 已吸附", selection.width, selection.height)
+            } else {
+                format!("{} × {}", selection.width, selection.height)
+            };
+            let b = native_ui::label_box(s, &text, fonts, self.grid());
             let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
-            let text = format!("{} × {}", selection.width, selection.height);
-            let key = (text.clone(), rect, selection);
+            let key = (text.clone(), snapped, ui.dark, rect, selection);
             if self.label_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
@@ -735,6 +749,8 @@ impl Scene {
                             &text,
                             fonts,
                             Some(backdrop),
+                            ui.dark,
+                            snapped,
                         )
                     })?
                 {
@@ -820,7 +836,7 @@ impl Scene {
 
         if let Some((b, label)) = ui.tooltip(self.logical, s, fonts) {
             let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
-            let key = (label.to_string(), rect, selection);
+            let key = (label.to_string(), ui.dark, rect, selection);
             if self.tooltip_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
@@ -835,6 +851,7 @@ impl Scene {
                             label,
                             fonts,
                             Some(backdrop),
+                            ui.dark,
                         )
                     })?
                 {
@@ -862,7 +879,7 @@ impl Scene {
         if let Some((message, kind)) = ui.active_banner() {
             let b = native_ui::banner_box(self.logical, message, fonts, self.grid());
             let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
-            let key = (message.to_string(), kind, rect, selection);
+            let key = (message.to_string(), kind, ui.dark, rect, selection);
             if self.error_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
@@ -878,6 +895,7 @@ impl Scene {
                             kind,
                             fonts,
                             Some(backdrop),
+                            ui.dark,
                         )
                     })?
                 {
@@ -947,22 +965,17 @@ impl Scene {
         for (plane, rect) in self.borders.iter_mut().zip(borders) {
             changed |= plane.show_solid(&self.border_buffer, rect);
         }
-        for (index, (plane, b)) in self
-            .handles
-            .iter_mut()
-            .zip(native_ui::handle_boxes(s))
-            .enumerate()
-        {
-            let kind = match index {
-                0..=3 => 0,
-                4 | 6 => 1,
-                _ => 2,
-            };
-            let (buffer, size) = &self.handle_sprites[kind];
-            // 手柄精灵在 8 个平面间共享且从不重写，直接附加 wl_buffer。
+        let (buffer, size) = &self.handle_sprites[0];
+        for (plane, b) in self.handles.iter_mut().zip(native_ui::handle_boxes(s)) {
+            // 四角方块手柄在 4 个角平面间共享且从不重写，直接附加 wl_buffer。
             changed |= plane.show_solid(
                 buffer.wl_buffer(),
-                (b.x.round() as i32, b.y.round() as i32, size.0, size.1),
+                (
+                    (b.x - 1.0).round() as i32,
+                    (b.y - 1.0).round() as i32,
+                    size.0,
+                    size.1,
+                ),
             );
         }
         changed

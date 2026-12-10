@@ -4,6 +4,157 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "system" => Ok(Self::System),
+            "light" => Ok(Self::Light),
+            "dark" => Ok(Self::Dark),
+            _ => Err("gui.appearance 必须为 system、light 或 dark".into()),
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        match self {
+            Self::Dark => true,
+            Self::Light => false,
+            Self::System => detect_system_dark(),
+        }
+    }
+}
+
+/// 每次截图或打开贴图菜单时读取外观设置；缺失配置文件或未声明 `[gui]` 时默认跟随系统。
+pub fn resolve_appearance() -> Result<Appearance, String> {
+    read_appearance_config(default_config_path().as_deref())
+}
+
+fn read_appearance_config(path: Option<&Path>) -> Result<Appearance, String> {
+    let Some(table) = read_config_table(path)? else {
+        return Ok(Appearance::System);
+    };
+    let Some(gui_value) = table.get("gui") else {
+        return Ok(Appearance::System);
+    };
+    let gui_table = gui_value.as_table().ok_or("[gui] 必须是配置表")?;
+    let Some(appearance) = gui_table.get("appearance") else {
+        return Ok(Appearance::System);
+    };
+    let key = appearance
+        .as_str()
+        .ok_or_else(|| "gui.appearance 必须为 system、light 或 dark".to_string())?;
+    Appearance::parse(key)
+}
+
+fn detect_system_dark() -> bool {
+    if let Ok(val) = env::var("BABRY_THEME") {
+        let low = val.trim().to_ascii_lowercase();
+        if low == "dark" {
+            return true;
+        }
+        if low == "light" {
+            return false;
+        }
+    }
+    if let Ok(theme) = env::var("GTK_THEME") {
+        let low = theme.trim().to_ascii_lowercase();
+        if low.ends_with("-dark") || low.contains(":dark") {
+            return true;
+        }
+        if low.contains(":light") {
+            return false;
+        }
+    }
+    let config_dir = nonempty_env_path("XDG_CONFIG_HOME")
+        .filter(|path| path.is_absolute())
+        .or_else(|| nonempty_env_path("HOME").map(|home| home.join(".config")));
+    if let Some(dir) = config_dir {
+        for sub in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
+            if let Some(dark) = parse_gtk_settings_dark(&dir.join(sub)) {
+                return dark;
+            }
+        }
+        if let Some(dark) = parse_kdeglobals_dark(&dir.join("kdeglobals")) {
+            return dark;
+        }
+    }
+    true
+}
+
+fn parse_gtk_settings_dark(path: &Path) -> Option<bool> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut theme_dark = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with('[')
+        {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim().to_ascii_lowercase();
+        if key == "gtk-application-prefer-dark-theme" {
+            if matches!(val.as_str(), "1" | "true") {
+                return Some(true);
+            }
+            if matches!(val.as_str(), "0" | "false") {
+                return Some(false);
+            }
+        } else if key == "gtk-theme-name" && val.contains("dark") {
+            theme_dark = Some(true);
+        }
+    }
+    theme_dark
+}
+
+fn parse_kdeglobals_dark(path: &Path) -> Option<bool> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut in_general = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_general = line.eq_ignore_ascii_case("[General]");
+            continue;
+        }
+        if in_general
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == "ColorScheme"
+        {
+            let low = v.trim().to_ascii_lowercase();
+            if low.contains("dark") {
+                return Some(true);
+            }
+            if low.contains("light") {
+                return Some(false);
+            }
+        }
+    }
+    None
+}
+
 /// 每次截图请求读取配置，后台运行期间修改默认目录也能在下次唤起生效。
 pub fn resolve_save_dir(cli_dir: Option<&Path>) -> Result<PathBuf, String> {
     SavePaths::from_env()?.resolve(cli_dir)
@@ -321,6 +472,7 @@ pub fn validate_file(path: &Path) -> Result<(NiriConfig, ToolsConfig, OcrConfig)
     paths.config = Some(path.to_path_buf());
     paths.env_save_dir = None;
     paths.resolve(None)?;
+    read_appearance_config(Some(path))?;
     Ok((
         read_niri_config(Some(path))?,
         read_tools_config(Some(path))?,
@@ -1047,6 +1199,50 @@ default = 6
             assert!(
                 read_tools_config(Some(&config_path)).is_err(),
                 "accepted invalid tools config: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn appearance_config_parses_modes_and_rejects_invalid_values() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.toml");
+
+        assert_eq!(
+            read_appearance_config(Some(&config_path)).unwrap(),
+            Appearance::System
+        );
+
+        fs::write(&config_path, "save_dir = '~/Shots'\n").unwrap();
+        assert_eq!(
+            read_appearance_config(Some(&config_path)).unwrap(),
+            Appearance::System
+        );
+
+        for (raw, expected) in [
+            ("system", Appearance::System),
+            ("light", Appearance::Light),
+            ("dark", Appearance::Dark),
+        ] {
+            fs::write(&config_path, format!("[gui]\nappearance = '{raw}'\n")).unwrap();
+            assert_eq!(
+                read_appearance_config(Some(&config_path)).unwrap(),
+                expected
+            );
+        }
+
+        assert!(Appearance::Dark.is_dark());
+        assert!(!Appearance::Light.is_dark());
+
+        for invalid in [
+            "gui = 1",
+            "[gui]\nappearance = 7",
+            "[gui]\nappearance = 'blue'",
+        ] {
+            fs::write(&config_path, invalid).unwrap();
+            assert!(
+                read_appearance_config(Some(&config_path)).is_err(),
+                "accepted invalid appearance config: {invalid}"
             );
         }
     }

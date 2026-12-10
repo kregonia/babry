@@ -111,6 +111,7 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
         cli::Command::Daemon => run_daemon(),
         cli::Command::DaemonStatus => daemon_status(),
         cli::Command::StopDaemon => stop_daemon(),
+        cli::Command::InstallDesktop => install_desktop(),
         cli::Command::Pin(path) => native_pin(&path, None),
         cli::Command::PinSurface(path) => native_pin(&path, None),
         cli::Command::PinClipboard => pin_clipboard(None),
@@ -222,6 +223,7 @@ fn capture_session(
     let niri_config = config::resolve_niri_config()?;
     let ocr_config = config::resolve_ocr_config()?;
     let tools_config = config::resolve_tools_config()?;
+    let dark = config::resolve_appearance()?.is_dark();
     let full = babry::core::RectPx::new(0, 0, source.width(), source.height());
     let source = Arc::new(source);
     let (candidates, selection) = if direct_edit {
@@ -267,6 +269,7 @@ fn capture_session(
         candidates,
         ocr_config,
         tools_config,
+        dark,
         x11,
     })
 }
@@ -281,6 +284,7 @@ struct EditorLaunch {
     candidates: Option<std::sync::mpsc::Receiver<Vec<smart_select::Candidate>>>,
     ocr_config: config::OcrConfig,
     tools_config: config::ToolsConfig,
+    dark: bool,
     x11: bool,
 }
 
@@ -296,6 +300,7 @@ fn launch_editor(launch: EditorLaunch) -> Result<(), String> {
             candidates: launch.candidates,
             ocr_config: launch.ocr_config,
             tools_config: launch.tools_config,
+            dark: launch.dark,
         });
     }
     editor::NativeEditor::run(editor::Session {
@@ -310,6 +315,7 @@ fn launch_editor(launch: EditorLaunch) -> Result<(), String> {
         output_info: Some(launch.selected),
         ocr_config: launch.ocr_config,
         tools_config: launch.tools_config,
+        dark: launch.dark,
     })
 }
 
@@ -329,6 +335,7 @@ fn edit_image_session(
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
     let ocr_config = config::resolve_ocr_config()?;
     let tools_config = config::resolve_tools_config()?;
+    let dark = config::resolve_appearance()?.is_dark();
     let selection = babry::core::RectPx::new(0, 0, source.width(), source.height());
     launch_editor(EditorLaunch {
         source,
@@ -340,6 +347,7 @@ fn edit_image_session(
         candidates: None,
         ocr_config,
         tools_config,
+        dark,
         x11: babry::clipboard::x11_session(),
     })
 }
@@ -522,12 +530,20 @@ fn stop_daemon() -> Result<(), String> {
     }
 }
 
+fn install_desktop() -> Result<(), String> {
+    let path = babry::desktop::install_force()?;
+    println!("已生成桌面快捷方式: {}", path.display());
+    Ok(())
+}
+
 fn run_daemon() -> Result<(), String> {
+    let _ = babry::desktop::ensure_installed();
     let server = daemon::Server::bind()?;
     let busy = Arc::new(AtomicBool::new(false));
     let current = std::env::current_exe().map_err(|error| error.to_string())?;
+    let tray = babry::tray::spawn(current.clone());
     let worker_busy = busy.clone();
-    server.run(|request| match request {
+    let result = server.run(|request| match request {
         daemon::Request::Status => daemon::Reply::ok(if busy.load(Ordering::Acquire) {
             "后台运行中：正在处理截图"
         } else {
@@ -545,6 +561,9 @@ fn run_daemon() -> Result<(), String> {
             {
                 return daemon::Reply::error("后台正在处理上一张截图，请先保存或取消");
             }
+            if let Some(tray) = &tray {
+                tray.set_busy(true);
+            }
             let mut command = vec!["--standalone".to_string()];
             if direct_edit {
                 command.push("--screen".into());
@@ -554,6 +573,7 @@ fn run_daemon() -> Result<(), String> {
             }
             command.extend(["--save-dir".into(), save_dir.to_string_lossy().into_owned()]);
             let busy = worker_busy.clone();
+            let tray_worker = tray.clone();
             match Command::new(&current)
                 .args(command)
                 .stdin(Stdio::null())
@@ -565,16 +585,26 @@ fn run_daemon() -> Result<(), String> {
                     thread::spawn(move || {
                         let _ = child.wait();
                         busy.store(false, Ordering::Release);
+                        if let Some(tray) = tray_worker {
+                            tray.set_busy(false);
+                        }
                     });
                     daemon::Reply::ok("截图请求已接收")
                 }
                 Err(error) => {
                     worker_busy.store(false, Ordering::Release);
+                    if let Some(tray) = &tray {
+                        tray.set_busy(false);
+                    }
                     daemon::Reply::error(format!("无法启动截图会话: {error}"))
                 }
             }
         }
-    })
+    });
+    if let Some(tray) = tray {
+        tray.shutdown();
+    }
+    result
 }
 
 #[cfg(test)]

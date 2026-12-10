@@ -179,6 +179,9 @@ pub fn run_with_cleanup(
     conn.map_window(window).map_err(|e| e.to_string())?;
     let mut surface = Surface::new(&conn, window, size)?;
     let mut fonts = Fonts::new();
+    let dark = babry::config::resolve_appearance()
+        .map(|a| a.is_dark())
+        .unwrap_or(true);
     let mut menu: Option<Menu> = None;
     let mut drag: Option<PinDrag> = None;
     let mut last_click: Option<(Instant, (i16, i16))> = None;
@@ -389,7 +392,7 @@ pub fn run_with_cleanup(
                         );
                         if hover != open.hover {
                             open.hover = hover;
-                            draw_menu(&conn, open, &mut fonts)?;
+                            draw_menu(&conn, open, &mut fonts, dark)?;
                         }
                     }
                 }
@@ -430,7 +433,7 @@ pub fn run_with_cleanup(
                             surface: Surface::new(&conn, menu_window, (rect.width, rect.height))?,
                             hover: None,
                         };
-                        draw_menu(&conn, &mut open, &mut fonts)?;
+                        draw_menu(&conn, &mut open, &mut fonts, dark)?;
                         menu = Some(open);
                     }
                     4 | 5 => {
@@ -564,12 +567,18 @@ fn draw_menu(
     conn: &x11rb::rust_connection::RustConnection,
     menu: &mut Menu,
     fonts: &mut Fonts,
+    dark: bool,
 ) -> Result<(), String> {
     let size = (menu.rect.width, menu.rect.height);
     let bytes = menu.surface.image.bytes_mut();
     // 没有透明窗口：先铺面板底色，圆角外也是同色。
+    let bg = if dark {
+        [24, 31, 44, 255]
+    } else {
+        [244, 248, 254, 255]
+    };
     for pixel in bytes.chunks_exact_mut(4) {
-        pixel.copy_from_slice(&[24, 31, 44, 255]);
+        pixel.copy_from_slice(&bg);
     }
     native_ui::draw_context_menu(
         bytes,
@@ -580,6 +589,7 @@ fn draw_menu(
         menu.hover,
         Some(MENU_ITEMS.len() - 1),
         fonts,
+        dark,
     )?;
     menu.surface.present(conn)
 }

@@ -6,13 +6,13 @@
 | --- | --- | --- |
 | 截图 | [工作台](../docs/images/workbench/home.png) | [工作台](../docs/images/workbench/home-dark.png) |
 | 常规设置 | [设置列表](../docs/images/workbench/general.png) | [设置列表](../docs/images/workbench/general-dark.png) |
-| 标注工具 | [画笔设置](../docs/images/workbench/tools-light.png) | [10 px 笔迹预览](../docs/images/workbench/saved-settings.png) |
+| 标注工具 | [画笔设置](../docs/images/workbench/tools-light.png) | [标注工具（深色）](../docs/images/workbench/saved-settings.png) |
 
-另见 [OCR 设置](../docs/images/workbench/ocr.png) 和 [原生底栏与形状菜单](../docs/images/workbench/toolbar.png)。图片均裁自真实窗口。
+另见 [OCR 设置](../docs/images/workbench/ocr.png)、[原生底栏（深色）](../docs/images/workbench/toolbar.png) 与 [原生底栏（浅色）](../docs/images/workbench/toolbar-light.png)。图片均截自真实窗口与原生渲染管线。
 
 ## 使用
 
-1. 在常规设置中更改外观、保存位置或 niri 边框。OCR 通过外部命令或 Unix Socket 提供；没有后端时不会显示不可用的识别按钮。
+1. 在常规设置中更改外观（跟随系统 / 浅色 / 深色）、保存位置或 niri 边框。主题与原生截图编辑工具栏同步生效；OCR 通过外部命令或 Unix Socket 提供，没有后端时不会显示不可用的识别按钮。
 2. 在标注工具页直接点选标签，拖动滑杆，再用左右键微调。实时样张用来比较效果，大笔宽会缩小展示。原生编辑器使用实际配置值。
 3. 点击「保存更改」或 `Ctrl+S` 写入 `$XDG_CONFIG_HOME/babry/config.toml`（通常为 `~/.config/babry/config.toml`）。未保存时可撤销；退出保护会避免丢失草稿。
 4. 在「截图」页启动区域或全屏截图。工作台会先退出，原生底栏保留拖动把手和独立子菜单；宽屏时快捷色与工具同排，窄屏回到参数行。
