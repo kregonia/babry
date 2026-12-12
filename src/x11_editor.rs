@@ -575,11 +575,7 @@ impl Editor {
     }
 
     fn update_cursor(&mut self, window: xproto::Window, position: (f64, f64)) {
-        let shape = if self.core.capturing {
-            Cursor::Default
-        } else {
-            self.core.cursor_for(position)
-        };
+        let shape = self.core.cursor_for(position);
         let glyph = cursor_key(shape);
         if self.cursor == Some(glyph) && window == self.window {
             return;
@@ -766,7 +762,7 @@ impl Editor {
         Ok(())
     }
 
-    /// 长截图期间：把整帧中工具栏和进度标签所在的部分叠在原屏幕上，分别显示到小窗口。
+    /// 长截图期间：把整帧中工具栏、预览框和进度标签所在的部分叠在原屏幕上，分别显示到小窗口。
     fn draw_patches(&mut self) -> Result<(), String> {
         let (w, h) = (self.output.width as i32, self.output.height as i32);
         let s = self.core.ui_selection();
@@ -777,6 +773,10 @@ impl Editor {
             &mut self.core.fonts,
             self.core.ui.grid,
         );
+        let preview = self
+            .core
+            .overview()
+            .map(|l| (l.panel.x, l.panel.y, l.panel.width, l.panel.height));
         let rects: Vec<RectPx> = [
             (
                 toolbar.x - SHADOW_MARGIN,
@@ -787,6 +787,7 @@ impl Editor {
             (label.x, label.y, label.width, label.height),
         ]
         .into_iter()
+        .chain(preview)
         .filter_map(|(x, y, rw, rh)| {
             let rect = RectPx::new(
                 x.floor() as i32,
@@ -872,10 +873,7 @@ impl Editor {
         let Some(capture) = self.capture.as_mut() else {
             return;
         };
-        if let Some(status) = capture.poll() {
-            self.core.capture_status = status;
-            self.core.dirty = true;
-        }
+        capture.poll(&mut self.core);
         if capture.is_finished() {
             let result = self.stop_capture();
             self.core.report(result);
@@ -906,9 +904,7 @@ impl Editor {
                 return Err(error);
             }
         };
-        self.core.capturing = true;
-        self.core.ui.longshot = true;
-        self.core.capture_status = capture.status();
+        self.core.begin_capture(capture.status());
         self.capture = Some(capture);
         // 选区外侧的四条边框，留 1 像素间隙，不会被截进结果。
         let (gap, t) = (1, 2);
@@ -962,8 +958,6 @@ impl Editor {
             return Ok(());
         };
         let result = capture.finish(&mut self.core);
-        self.core.capturing = false;
-        self.core.ui.longshot = false;
         self.clear_capture_ui();
         self.cache.invalidate();
         self.show_main()?;

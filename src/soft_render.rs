@@ -202,6 +202,9 @@ fn canvas_regions(core: &mut Core, screen: RectPx) -> Vec<RectPx> {
         }
     };
     add(selected);
+    if let Some(l) = core.overview() {
+        add(l.panel);
+    }
     add(ui.toolbar(core.logical, selected));
     if let Some(menu) = ui.menu {
         add(ui.menu_box(core.logical, selected, menu));
@@ -318,6 +321,36 @@ pub fn render_buffer(
             None,
         );
     }
+    // 被裁掉的部分仍可滚回查看和恢复，暗色遮罩只存在于编辑器。
+    if core.canvas && core.preview.is_some() {
+        let h = area.height as i32;
+        let a = (core.selection.y - origin.1).clamp(0, h);
+        let b = (core.selection.bottom() - origin.1).clamp(0, h);
+        for (y, rows) in [(0, a), (b, h - b)] {
+            if rows > 0 {
+                fill(
+                    &mut target,
+                    (
+                        area.x as f32,
+                        (area.y + y) as f32,
+                        area.width as f32,
+                        rows as f32,
+                    ),
+                    [5, 11, 22, 175],
+                );
+            }
+        }
+        for row in [core.selection.y, core.selection.bottom()] {
+            let y = row - origin.1;
+            if row > 0 && row < core.source.height() as i32 && (0..h).contains(&y) {
+                fill(
+                    &mut target,
+                    (area.x as f32, (area.y + y) as f32, area.width as f32, 2.),
+                    [50, 210, 165, 255],
+                );
+            }
+        }
+    }
     // 滚动条：长图画布窗口右侧的细条，表示当前可见的位置。
     if core.canvas && core.source.height() > area.height {
         let total = core.source.height() as f32;
@@ -336,7 +369,7 @@ pub fn render_buffer(
             [255, 255, 255, 150],
         );
     }
-    // 3) 选区遮罩、边框和手柄（长图画布的选区就是整张图，不显示）。
+    // 3) 选区遮罩、边框和手柄。长图画布用固定视窗，裁剪手柄单独绘制在预览框内。
     let scale = core.scale();
     let transform = Transform::from_scale(scale, scale);
     let s = core.ui_selection();
@@ -408,24 +441,30 @@ pub fn render_buffer(
     }
     // 5) 尺寸标签、工具栏、菜单、Tooltip 和提示横幅，与场景路径使用同一套磨砂绘制函数。
     let logical = core.logical;
-    let snapped = core.snapped;
+    if let (Some(layout), Some(page)) = (core.overview(), &core.preview) {
+        native_ui::overview::draw(
+            frame,
+            size,
+            transform,
+            layout,
+            page,
+            core.selection,
+            Some(core.visible()),
+            core.ui.dark,
+            &mut core.fonts,
+        )?;
+    }
+    let label = core.selection_label();
     let ui = &core.ui;
     let fonts = &mut core.fonts;
     let bg = Some(Backdrop::LiveFrame);
-    if !ui.editing {
-        let text = if snapped {
-            format!(
-                "{} × {} · 已吸附",
-                core.selection.width, core.selection.height
-            )
-        } else {
-            format!("{} × {}", core.selection.width, core.selection.height)
-        };
-        let b = native_ui::label_box(s, &text, fonts, ui.grid);
+    if let Some((text, snapped)) = label {
+        let b = native_ui::selection_label_box(s, &text, fonts, ui, logical);
         native_ui::draw_label(
             frame, size, transform, b, &text, fonts, bg, ui.dark, snapped,
         )?;
-    } else if !ui.picker.sampling {
+    }
+    if ui.editing && !ui.picker.sampling {
         native_ui::draw_toolbar(frame, size, transform, logical, s, ui, fonts, bg)?;
         if ui.menu.is_some() {
             native_ui::draw_menu(frame, size, transform, logical, s, ui, fonts, bg)?;
@@ -447,7 +486,7 @@ pub fn render_buffer(
     Ok(damage)
 }
 
-/// 长截图进行中：整帧透明，只在截图区域外画边框、进度和工具栏，
+/// 长截图进行中：整帧透明，只在截图区域外画边框、进度、预览和工具栏，
 /// 这样合成器截到的选区内容就是下方窗口本身。
 fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result<(), String> {
     frame.fill(0);
@@ -475,6 +514,20 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
     let logical = core.logical;
     let dark = core.ui.dark;
     let grid = core.ui.grid;
+    if let (Some(layout), Some(page)) = (core.overview(), &core.preview) {
+        native_ui::overview::draw(
+            frame,
+            size,
+            transform,
+            layout,
+            page,
+            core.preview_crop(page),
+            None,
+            dark,
+            &mut core.fonts,
+        )?;
+        clear_overlap(frame, size, core.selection, layout.panel, scale);
+    }
     let fonts = &mut core.fonts;
     let label = native_ui::label_box(s, &core.capture_status, fonts, grid);
     native_ui::draw_label(
@@ -641,6 +694,10 @@ mod tests {
             settings: Default::default(),
         });
         core.ui.longshot = true;
+        core.capturing = true;
+        core.preview = crate::stitch::Preview::from_image(&ShmImage::new(526, 2300, 2104).unwrap());
+        let overview = core.overview().unwrap();
+        assert!(overview.panel.x >= selection.right() as f32);
         let mut frame = vec![0; size.0 as usize * size.1 as usize * 4];
         for message in ["长截图准备中…", "已拼接 12000 px", "请滚动选区内的页面"]
         {

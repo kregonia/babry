@@ -138,6 +138,7 @@ impl UiPalette {
     }
 }
 
+pub mod overview;
 pub mod picker;
 pub mod reading;
 
@@ -335,6 +336,8 @@ pub struct EditorUi {
     pub ocr_result: Option<Box<reading::Panel>>,
     /// 长截图进行中：长截图按钮高亮并显示为“停止”。
     pub longshot: bool,
+    /// 拼接完成后，长截图按钮切换裁剪预览。
+    pub trim: Option<bool>,
     /// 控件对齐的逻辑网格步长；使控件边缘落在整数物理像素上。
     pub grid: f32,
     /// 工具栏与选区控件主题：true 为深色，false 为浅色。
@@ -370,6 +373,7 @@ impl EditorUi {
             ocr_busy: false,
             ocr_result: None,
             longshot: false,
+            trim: None,
             grid: 1.0,
             dark: true,
         }
@@ -880,7 +884,13 @@ impl EditorUi {
                 }
             }
             Action::Longshot => {
-                if self.longshot {
+                if let Some(shown) = self.trim {
+                    if shown {
+                        "收起裁剪预览"
+                    } else {
+                        "显示裁剪预览"
+                    }
+                } else if self.longshot {
                     "停止长截图"
                 } else {
                     "滚动长截图"
@@ -1503,6 +1513,40 @@ pub fn label_box(s: BoxF, text: &str, fonts: &mut Fonts, grid: f32) -> BoxF {
     }
 }
 
+/// 尺寸标签尽量留在框外。贴屏幕边缘时也要能看到层级和完整尺寸。
+pub fn selection_label_box(
+    s: BoxF,
+    text: &str,
+    fonts: &mut Fonts,
+    ui: &EditorUi,
+    screen: (u32, u32),
+) -> BoxF {
+    let mut b = label_box(s, text, fonts, ui.grid);
+    let w = screen.0 as f32;
+    let h = screen.1 as f32;
+    let clamp = |p: f32, limit: f32| snap(p, ui.grid).clamp(8., limit.max(8.));
+    b.x = clamp(b.x, w - b.width - 8.);
+    let toolbar = ui.editing.then(|| ui.toolbar(screen, s));
+    let ys = [
+        s.y - b.height - 8.,
+        s.y + s.height + 8.,
+        s.y + 8.,
+        s.y + s.height - b.height - 8.,
+    ];
+    let y = ys.into_iter().find(|&y| {
+        y >= 8.
+            && y + b.height <= h - 8.
+            && toolbar.is_none_or(|t| {
+                b.x + b.width <= t.x
+                    || b.x >= t.x + t.width
+                    || y + b.height <= t.y
+                    || y >= t.y + t.height
+            })
+    });
+    b.y = clamp(y.unwrap_or(b.y), h - b.height - 8.);
+    b
+}
+
 /// 提示/错误条的位置与尺寸。
 pub fn banner_box(screen: (u32, u32), text: &str, fonts: &mut Fonts, grid: f32) -> BoxF {
     let text_w = fonts.measure(text, 12.5, 500.0).0;
@@ -1836,7 +1880,7 @@ pub fn draw_toolbar(
         let selected = match slot.action {
             Action::Tool(2) => matches!(ui.tool, 2 | 4 | 5 | 13 | 14),
             Action::Tool(t) => ui.tool == t,
-            Action::Longshot => ui.longshot,
+            Action::Longshot => ui.longshot || ui.trim == Some(true),
             Action::Ocr => ui.ocr_busy,
             _ => false,
         };
@@ -1892,6 +1936,7 @@ pub fn draw_toolbar(
             },
             Action::Tool(8) if ui.effect == 1 => "blur",
             Action::Longshot if ui.longshot => "longshot-stop",
+            Action::Longshot if ui.trim.is_some() => "crop",
             _ => slot.icon,
         };
         let color = if slot.action == Action::Cancel {
@@ -2504,6 +2549,28 @@ mod shape_menu_tests {
         assert_eq!(ui.strength, 40);
         ui.set_strength(1);
         assert_eq!(ui.strength, 2);
+    }
+
+    #[test]
+    fn hierarchy_label_is_visible_near_screen_edges() {
+        let mut fonts = Fonts::new();
+        let ui = EditorUi {
+            grid: 4.,
+            ..Default::default()
+        };
+        for (x, y) in [(790., 10.), (790., 580.), (0., 0.)] {
+            let s = BoxF {
+                x,
+                y,
+                width: 10.,
+                height: 10.,
+            };
+            let b =
+                selection_label_box(s, "1152 × 720  ·  区域  12/14", &mut fonts, &ui, (800, 600));
+            assert!(b.x >= 8. && b.x + b.width <= 792.);
+            assert!(b.y >= 8. && b.y + b.height <= 592.);
+            assert!(b.y + b.height < s.y || b.y > s.y + s.height);
+        }
     }
 
     #[test]

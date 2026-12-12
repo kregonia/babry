@@ -150,6 +150,13 @@ pub fn definitions() -> Vec<Icon> {
             ],
         ),
         Icon::new(
+            "crop",
+            &[IconShape::Path(
+                "M6 3v13a2 2 0 0 0 2 2h13M3 6h13a2 2 0 0 1 2 2v13",
+                1.9,
+            )],
+        ),
+        Icon::new(
             "longshot-stop",
             &[IconShape::Rect(6.5, 6.5, 11.0, 11.0, 2.5, 0.0)],
         ),

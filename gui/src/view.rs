@@ -342,7 +342,7 @@ impl Center {
                     .child(text(
                         match self.page {
                             Page::Home => "新建截图，或继续标注已有图片",
-                            Page::General => "保存后于下次截图生效，无需重启后台",
+                            Page::General => "管理界面外观、保存位置和截图选项",
                             Page::Brushes => "配置工具的默认值与可用范围",
                             Page::Ocr => "安装、切换和管理本地识别引擎",
                         },
@@ -582,8 +582,36 @@ impl Center {
             .child(section("智能选区 · Wayland / niri", border, t))
             .child(section(
                 "OCR 文字识别",
-                group(t).child(self.ocr_rows(p, t, cx)),
+                group(t)
+                    .child(self.ocr_autostart_row(p, t, cx))
+                    .child(divider(t))
+                    .child(self.ocr_rows(p, t, cx)),
                 t,
+            ))
+    }
+    fn ocr_autostart_row(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        let hint = match p.draft.catalog.selected() {
+            None => "选择并启用引擎后生效",
+            Some(_) if p.draft.ocr_enabled == Some(false) => "启用 OCR 后生效",
+            Some(profile)
+                if profile.engine.is_none() && p.worker.is_none() && !p.worker_pending() =>
+            {
+                "自定义引擎需在配置中填写启停命令"
+            }
+            Some(_) => "下次启动生效，手动启停不影响此项",
+        };
+        list_row()
+            .child(desc("OCR 随 Babry 启动", hint, t))
+            .child(toggle(
+                "ocr-autostart",
+                p.draft.autostart,
+                t,
+                cx.listener(|s, _, _, cx| {
+                    if let Ok(p) = &mut s.model {
+                        p.draft.autostart = !p.draft.autostart;
+                    }
+                    s.changed(cx);
+                }),
             ))
     }
     fn ocr_rows(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {

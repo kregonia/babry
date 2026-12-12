@@ -12,16 +12,16 @@
 
 ### 1. 安装 Babry
 
-**Linux x86-64 完整版（含工作台）**：从 [v0.6.2 Release](https://github.com/kregonia/babry/releases/tag/v0.6.2) 下载 `babry-amd64-linux-v0.6.2.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.6.3 Release](https://github.com/kregonia/babry/releases/tag/v0.6.3) 下载 `babry-amd64-linux-v0.6.3.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.6.2.tar.gz &&
-./babry-amd64-linux-v0.6.2/install.sh
+tar -xzf babry-amd64-linux-v0.6.3.tar.gz &&
+./babry-amd64-linux-v0.6.3/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.6.2/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.6.3/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
 
 NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 
@@ -147,7 +147,7 @@ include_border = true   # true 默认含完整边框；false 默认纯窗口内�
 # input = "file"        # "file"（默认，支持 {image} 或追加临时 PNG） / "stdin"
 # format = "auto"       # "auto"（默认，优先尝试 JSON） / "json" / "text"
 # timeout_ms = 3000  # 单次 OCR 请求总超时（毫秒）
-# background = true  # 默认常驻，可在「OCR 识别」页杀死或启动当前引擎
+autostart = true     # 设为 false 可关闭 OCR 随 Babry 启动
 # 自定义后台示例，识别命令 command 或 socket 仍需单独设置
 # start_command = "systemctl --user start my-ocr.service"
 # kill_command = "systemctl --user stop my-ocr.service"
@@ -176,7 +176,11 @@ BABRY_SAVE_DIR=~/Pictures/Babry babry
 
 ### OCR 后台
 
-选好内置引擎后，Babry 默认在后台加载并复用当前模型。在设置的「OCR 识别」页点击「杀死」会结束该进程并记住关闭状态。点击「启动」恢复常驻。大型模型首次加载可能超过默认的 3 秒识别超时，请等到状态变为「运行中」再试。自定义服务的启停命令见 [后台运行](../gui/README.md#后台运行)。
+在「常规设置」或「OCR 识别」页切换 **OCR 随 Babry 启动**，然后点击「保存更改」。两个页面共用 `[ocr]` 下的 `autostart`，默认开启。关闭后，Babry 下次启动时不预加载 OCR，已启用的 OCR 按钮仍可使用。安装或切换引擎会保留这项选择。旧版配置只有 `background` 时，沿用它的值。
+
+「OCR 识别」页的「启动」和「杀死」只改变当前后台进程。保存开关不会立即启停进程。要同时停止当前引擎并关闭自启动，请关闭开关、保存，再点「杀死」。使用 `babry --daemon` 时，手动停止后再次截图或打开设置不会触发预加载，重启 Babry 后台时才按开关决定。未运行常驻后台时，每次独立启动工作台或截图都会检查开关。
+
+内置引擎会复用已运行的进程，未运行时可按次识别。首次加载大型模型可能超过默认的 3 秒超时，可手动启动并等待「运行中」，或调整识别超时。自定义服务的启停命令见 [后台运行](../gui/README.md#后台运行)。
 
 ### 常驻后台加速唤起
 
@@ -215,12 +219,42 @@ exec-once = babry --daemon
 
 ### 选区阶段
 
-1. 移动鼠标：从已缓存的候选中选择边界可靠的区域，微小移动保持当前框。
-2. 滚轮向上：扩大到父区域；向下：缩小到鼠标所在的子区域。
-3. 单击：确认当前候选，包括滚轮选择的层级，进入编辑阶段。
+1. **移动鼠标**时优先选中最上层浮窗内的控件。指针在 2 个逻辑像素内轻微抖动时保持当前选框，慢慢移动超过阈值仍可换框。
+2. **向上滚动**逐级扩大选区，直到全屏。保持指针位置向下滚动，就能沿原路径缩回。滚动后，指针在选框内移动不超过 24 个逻辑像素时保留手动选定的层级。
+3. **单击**或按 `Enter` 确认当前选框。即使后台分析刚好完成，也会保留已确认的区域。
 4. 按住拖动：移动超过 3px 后切换为手动框选；松开后确认区域。
 5. 确认选区后，拖动边框或角点微调大小；选区阶段拖动始终进入手动框选，避免智能候选边缘抢走操作。
 6. `Esc`：取消截图。
+
+薄荷色标签显示选区的实际像素尺寸、类型和滚轮层级。下图的 `1/4` 表示当前选中四层中的最小区域。向上滚动会逐级扩大，直至全屏。Wayland 下切换层级时四角和标签会短暂过渡，选区边界立即生效。
+
+![Ghostty 中的代码块被吸附为 752 × 222 的区域，当前位于第 1 层，共 4 层](images/selection-level.png)
+
+#### 按像素微调
+
+选区确认前后都可以使用下列快捷键。进入编辑后，先退出标注工具并取消选中的标注。分数缩放下仍按导出图片的物理像素调整。
+
+| 按键 | 效果 |
+| --- | --- |
+| 方向键 | 整体移动 1 像素 |
+| `Shift` + 方向键 | 整体移动 10 像素 |
+| `Ctrl` + 方向键 | 将对应边向外扩展 1 像素 |
+| `Ctrl` + `Shift` + 方向键 | 将对应边向内收回 1 像素 |
+
+例如，按 `Ctrl` + `→` 将右边界向右扩展 1 像素，左边界保持原位。按 `Ctrl` + `Shift` + `→` 可以收回这一像素。编辑时拖动边角也会显示实时尺寸。在长图画布中，按住 `Ctrl` 搭配上下方向键可以恢复顶部或底部，加按 `Shift` 可以裁掉对应的一行。
+
+Wayland 下也可以通过 `babry --nudge move|expand|shrink left|right|up|down [PX]` 操作当前有键盘焦点的截图。方向指移动方向或要调整的那条边，步长为 1 到 65535 个物理像素，省略时为 1。碰到图像边缘会停下，至少保留一个像素。
+
+```bash
+babry --nudge move left 10       # 选区向左平移 10 像素
+babry --nudge expand right       # 右侧多留 1 像素
+babry --nudge shrink down 120    # 从底部裁掉 120 像素
+babry --nudge expand down 10     # 从底部恢复 10 像素
+```
+
+长截图停止后支持 `expand` 和 `shrink` 调整上、下边界。没有选区、正在拼接或正在操作标注时，命令返回非零状态，不会启动截图。建议把命令绑定到[合成器快捷键](#合成器快捷键配置)，这样执行命令时截图窗口仍持有焦点。
+
+#### 识别原理
 
 每次截图只在后台分析一次。分析期间可以先吸附到 niri 窗口，也可以直接拖动框选。分析完成后会根据最近一次鼠标移动更新悬停目标，已确认的选区不受影响。
 
@@ -232,6 +266,12 @@ exec-once = babry --daemon
 窗口内额外用相邻长分隔线生成整宽行和整高列，覆盖工具栏、列表行、侧栏和分栏；贴着窗口边框的区域也把边框当作真实边缘。焦点窗口作为首帧默认选区，悬停其他窗口时再选择该窗口内的具体控件。
 
 niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只有浮动窗口和新版 niri 才返回）。Babry 会结合 niri 配置中的 `gaps` / `focus-ring` 宽度（以及 `border { on; }` 的 IPC 内偏移），用列/行索引、`tile_size` 和居中设置重建可见几何。各列都能放下时默认从左侧间距开始排列，支持 `center-focused-column "always"` 与 `always-center-single-column`。无法确定滚动偏移时以焦点列为锚点，再在整屏定位后回到原图以 1px 分辨率联合对齐窗口内容与边框；可用 `[niri]` 配置项选择默认“含完整边框”或“纯窗口内容”，并在选区阶段通过滚轮在两者之间切换。新版 niri 返回精确位置时直接使用。
+
+niri 和 Hyprland 返回精确窗口位置时，Babry 会分别换算四条边的物理坐标，避免分数缩放下的取整偏差。浮窗内的按钮和面板独立参与命中判断，滚轮切换时会跳过被遮挡的下层窗口。多个浮窗重叠时，Babry 根据焦点及最近的焦点记录推测前后顺序，结果可能与实际堆叠顺序有差异。
+
+**窗口里的内容也可以直接选中。** 在终端里，把鼠标放到一段连续输出上，Babry 会尝试把命令和缩进的多行结果放进同一个选框。空行通常会分隔两组输出。网页中可以从代码块或插图扩大到外层卡片。在有清晰实线边框的表格上，向上滚动可依次选取单元格、整行和整张表。
+
+这些判断仅依赖截图中的字形间距、留白、背景和分隔线，完全在本地完成，无需安装 OCR。没有空行的命令、无边框表格、合并单元格和复杂背景可能无法准确分组。此时可以滚轮调整，或直接拖动框选。
 
 密集表格可能产生大量候选。精修前，Babry 将每个分析区域分成 8×8 格，按格轮流保留小控件。合并后优先保留合成器提供的窗口，包括焦点窗口、边框和内容区，再用剩余名额保留控件，通常最多保留 768 个候选。相同跨度的边缘只需测量一次。
 
@@ -249,7 +289,7 @@ niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只�
 - **直线和箭头**：在形状菜单中选择；按住 `Shift` 吸附到 45° 的整数倍。
 - **移动标注**：不选工具时按住已有的图形、线条、文字、序号或笔迹拖动即可平移，空白处拖动仍移动选区；移动可撤销/重做。橡皮擦和马赛克/模糊不参与选择。
 - **旋转和缩放标注**：点中标注后出现选中框，拖四角以中心等比缩放（线宽不变，文字和序号字号随之缩放），拖顶部圆形手柄旋转，按住 `Shift` 吸附 15°；可撤销/重做，`Esc` 取消选中。
-- **长截图**：点击工具栏的长截图按钮开始，按钮变为停止。编辑器和工具栏保持在原处，选区外侧显示边框和进度，选区内的滚轮和键盘交给下方窗口，照常向下滚动页面；再次点击按钮停止。拼接结果放在原选区的位置和大小里，滚轮上下翻页，选区外仍是原截图的遮罩，可以继续用工具栏标注、保存、复制或贴图。吸顶标题栏和底部固定栏只保留一份；连续两帧对不上时会提示“滚动过快”，往回滚一点即可接上。只支持向下滚动，结果最高 40000 px。启用内存限额时，开始采集前会按剩余预算和选区宽度降低上限。达到上限会自动结束并保留已拼接的内容。若剩余预算不足以开始，请缩小选区或关闭部分贴图。
+- **长截图**　点长截图后向下滚动，在选区旁的预览框里拖动上下手柄[裁剪长图](#长截图预览与裁剪)。再次点击停止，保留刚才的裁剪范围。
 - **OCR（按配置显示）**：在设置页启用识别引擎，或在配置文件设置 `[ocr]` 的 `command` 或 `socket` 后，工具栏自动出现 OCR 按钮（未配置或 `enabled = false` 时默认隐藏）。点击后会把当前选区与已标注内容导出为临时 PNG（或经 `stdin` / Unix socket 发送）传给外部 OCR 程序：
   - 支持纯文本输出，也支持 `babry-ocr/v1` JSON（`{"text": "...", "blocks": [{"text": "...", "box": [x, y, w, h], "confidence": 0.98}]}`）；
   - 识别完成后自动复制全文，默认显示可选文本面板。拖动可跨行选字，按住 Shift 点击可扩展选择。按 Ctrl+C 或点复制按钮复制选中内容，Ctrl+A 全选。滚轮可浏览长文本，Esc 关闭面板。
@@ -265,6 +305,21 @@ niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只�
 - **笔迹预览**　宽屏下可在参数行选择预设粗细或字号，右侧显示颜色和粗细示意。窄屏下工具与色板会换行。
 - **历史**：`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Ctrl+Y` 重做。
 - **导出**：`Ctrl+S` 保存，`Ctrl+C` 复制，工具栏上的图钉用于贴图。
+
+#### 长截图预览与裁剪
+
+1. 框选一个滚动区域，点击工具栏的长截图按钮。选区旁会出现实时预览框，鼠标放回选区内即可向下滚动。四周都放不下预览时，Babry 会等到停止后再显示裁剪面板，避免把预览截入成品。
+2. **边截边裁**　把上方绿色手柄往下拖去掉页头，把下方手柄往上拖去掉多余的页尾。变暗的部分不参与导出，面板底部显示实际保留的像素高度。
+3. **继续滚动**　默认情况下，下边界跟随新内容增长。手动往上拉后，保留范围会固定，后续拼接的内容仍可恢复。点「跟随底部」或把下手柄拉回末尾，恢复跟随并保留上边界。窄版预览框中使用向下箭头按钮。点「重置」可以恢复全部内容。
+4. **停止后检查**　再次点击长截图按钮。画布沿用刚才的裁剪范围，你仍可调整手柄、重置或点击缩略图跳转。蓝色细框标出当前视窗。工具栏上的裁剪按钮可收起或展开面板，收起后仍按保留范围导出。
+
+![同一测试页从左到右依次为实时拼接、上下裁剪、继续滚动和停止后的画布](images/longshot-preview.png)
+
+图中先截到 5430 px，再拖动两个手柄保留 3799 px。继续滚动时，新增内容出现在下方暗区。停止后，导出高度仍为 3799 px。
+
+目前只向下追加，吸顶标题栏和底部固定栏各保留一份。如果画面短时间对不上，Babry 会自动重试。看到「画面未接上」时，向上回滚一点，等预览重新增长后再往下滚。已经拼好的内容会保留。
+
+长图最高 40000 px，启用内存限额时会根据剩余预算和选区宽度降低上限。达到上限后自动结束并保留已拼接的内容。若剩余预算不足以开始，请缩小选区或关闭部分贴图。
 
 ### 贴图阶段
 
@@ -299,7 +354,7 @@ babry --output DP-1 --pin image.png
 
 - 显示器来自 RandR 1.5，截图使用 MIT-SHM 直接写入共享内存（不可用时退回 GetImage）。X11 没有逐显示器缩放，逻辑尺寸等于物理尺寸。
 - 编辑器是覆盖整个显示器的 override-redirect 窗口。支持 MIT-SHM 时，画笔和长图使用局部刷新。其他情况下使用整帧合成。
-- 长截图期间隐藏全屏窗口，只把工具栏、进度和边框放在选区外的小窗口里，选区内的输入直接到达下方窗口。
+- 长截图期间隐藏全屏窗口，只把工具栏、进度、预览和边框放在选区外的小窗口里，选区内的输入直接到达下方窗口。
 - 复制由一个独立的 `babry --x11-clipboard` 进程持有 CLIPBOARD 并提供 `image/png`（大图用 INCR 分块），其他程序复制新内容后它自动退出，不需要 `xclip`。
 - 当前限制：没有窗口级智能选区（只用 CV）；文字工具不支持 XIM 输入法，只能直接输入键盘字符。
 
@@ -312,22 +367,36 @@ babry --output DP-1 --pin image.png
 
 ## 合成器快捷键配置
 
-编辑器和贴图都是 layer-shell 表面，不需要窗口规则。在 niri 中推荐配置：
+编辑器和贴图都是 layer-shell 表面，不需要窗口规则。在 [niri](https://niri-wm.github.io/niri/Configuration:-Key-Bindings.html) 中可将以下绑定合并到现有的 `binds`。微调快捷键会全局生效，请选择未占用的组合。
 
 ```kdl
 binds {
     Mod+Shift+S { spawn "babry"; }
     Mod+Shift+F { spawn "babry" "--screen"; }
     Mod+Shift+V { spawn "babry" "--pin-clipboard"; }
+    Mod+Alt+Left { spawn "babry" "--nudge" "move" "left" "1"; }
+    Mod+Alt+Down { spawn "babry" "--nudge" "shrink" "down" "10"; }
+    Mod+Alt+Up { spawn "babry" "--nudge" "expand" "down" "10"; }
 }
 ```
 
-在 Hyprland 中可配置：
+使用 Hyprland 的 `hyprland.conf` 时，可使用以下绑定。按住微调组合键会重复执行。
 
 ```ini
 bind = SUPER SHIFT, S, exec, babry
 bind = SUPER SHIFT, F, exec, babry --screen
 bind = SUPER SHIFT, V, exec, babry --pin-clipboard
+binde = SUPER ALT, left, exec, babry --nudge move left 1
+binde = SUPER ALT, down, exec, babry --nudge shrink down 10
+binde = SUPER ALT, up, exec, babry --nudge expand down 10
+```
+
+使用 [Hyprland Lua 配置](https://wiki.hypr.land/configuring/core/binds/flags/) 时，同样的微调操作可以写成以下形式。
+
+```lua
+hl.bind("SUPER + ALT + Left", hl.dsp.exec_cmd("babry --nudge move left 1"), { repeating = true })
+hl.bind("SUPER + ALT + Down", hl.dsp.exec_cmd("babry --nudge shrink down 10"), { repeating = true })
+hl.bind("SUPER + ALT + Up", hl.dsp.exec_cmd("babry --nudge expand down 10"), { repeating = true })
 ```
 
 ## 字体配置

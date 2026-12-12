@@ -7,11 +7,11 @@ use babry::{
     kde,
     screencopy::Grabber,
     shm_image::ShmImage,
-    stitch::{Frame, MAX_HEIGHT, Push, Stitcher},
+    stitch::{Frame, MAX_HEIGHT, Preview, Push, Stitcher},
 };
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
@@ -19,8 +19,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// 取帧间隔；约 12 帧每秒足够跟上滚轮，同时限制 CPU。
-const FRAME_INTERVAL: Duration = Duration::from_millis(80);
+/// 滚动期间缩短间隔以保留更多重叠，停下后恢复低频取帧。
+const IDLE_INTERVAL: Duration = Duration::from_millis(80);
+const ACTIVE_INTERVAL: Duration = Duration::from_millis(33);
+const ACTIVE_WINDOW: Duration = Duration::from_millis(300);
+const GAP_DELAY: Duration = Duration::from_millis(400);
 /// 等待编辑器表面从屏幕上消失后再取第一帧。
 const SETTLE: Duration = Duration::from_millis(250);
 
@@ -29,6 +32,26 @@ const SETTLE: Duration = Duration::from_millis(250);
 pub struct Progress {
     pub height: u32,
     pub push: Push,
+    gap: bool,
+}
+
+/// 以取帧时间为准，不受界面刷新频率、合成器延迟或一次取走多帧的影响。
+#[derive(Default)]
+struct Gap {
+    since: Option<Instant>,
+    samples: u32,
+}
+
+impl Gap {
+    fn update(&mut self, push: Push, now: Instant) -> bool {
+        if push != Push::Lost {
+            *self = Self::default();
+            return false;
+        }
+        self.samples = self.samples.saturating_add(1);
+        let start = *self.since.get_or_insert(now);
+        self.samples >= 3 && now.duration_since(start) >= GAP_DELAY
+    }
 }
 
 /// 把物理像素选区换算为输出逻辑坐标，向内取整，保证边框落在截图区域之外。
@@ -172,17 +195,29 @@ fn spawn_worker(
     mut source: Source,
     stop: Arc<AtomicBool>,
     progress: Sender<Progress>,
+    preview: Arc<Mutex<Option<Preview>>>,
     limit: u32,
 ) -> JoinHandle<Result<Stitcher, String>> {
     thread::spawn(move || {
         let trace = std::env::var_os("BABRY_TRACE").is_some();
         let mut stitcher = Stitcher::with_limit(limit);
+        let mut gap = Gap::default();
+        let mut warning_visible = false;
         thread::sleep(SETTLE);
+        let mut active_until = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             let started = Instant::now();
             let frame = source.frame()?;
             let grabbed = started.elapsed();
             let push = stitcher.push(frame);
+            let warn = gap.update(push, started);
+            if trace && warn != warning_visible {
+                eprintln!("babry: 长截图重叠中断 {warn}");
+                warning_visible = warn;
+            }
+            if matches!(push, Push::Started | Push::Appended(_)) || gap.samples == 1 {
+                active_until = started + ACTIVE_WINDOW;
+            }
             if trace && push != Push::Unchanged {
                 eprintln!(
                     "babry: 长截图 {push:?} 高度 {} 取帧 {:.1}ms 拼接 {:.1}ms",
@@ -191,14 +226,27 @@ fn spawn_worker(
                     (started.elapsed() - grabbed).as_secs_f64() * 1000.0
                 );
             }
+            if matches!(push, Push::Started | Push::Appended(_)) {
+                // 只替换最新缩略图，编辑器忙时不积压历史预览。
+                let thumbnail = stitcher.preview();
+                if let Ok(mut slot) = preview.lock() {
+                    *slot = thumbnail;
+                }
+            }
             let _ = progress.send(Progress {
                 height: stitcher.height(),
                 push,
+                gap: warn,
             });
             if stitcher.is_full() {
                 break;
             }
-            if let Some(rest) = FRAME_INTERVAL.checked_sub(started.elapsed()) {
+            let interval = if started < active_until {
+                ACTIVE_INTERVAL
+            } else {
+                IDLE_INTERVAL
+            };
+            if let Some(rest) = interval.checked_sub(started.elapsed()) {
                 thread::sleep(rest);
             }
         }
@@ -211,9 +259,9 @@ pub struct Capture {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<Result<Stitcher, String>>>,
     progress: Receiver<Progress>,
+    preview: Arc<Mutex<Option<Preview>>>,
     first: u32,
     last: Option<Progress>,
-    lost: u32,
 }
 
 impl Capture {
@@ -234,32 +282,47 @@ impl Capture {
         )?;
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, progress) = mpsc::channel();
-        let worker = spawn_worker(source, stop.clone(), sender, limit);
+        let preview = Arc::new(Mutex::new(None));
+        let worker = spawn_worker(source, stop.clone(), sender, preview.clone(), limit);
         Ok(Self {
             stop,
             worker: Some(worker),
             progress,
             first: 0,
+            preview,
             last: None,
-            lost: 0,
         })
     }
 
-    /// 取走新进度，返回需要显示的状态文字（无变化时为 `None`）。
-    /// 偶尔一帧对不上很常见（尤其 KDE 截整屏较慢），连续两帧丢失才提示。
-    pub fn poll(&mut self) -> Option<String> {
+    /// 取走新进度和最新预览，只在画面或状态变化时请求重绘。
+    pub fn poll(&mut self, core: &mut babry::editor_core::Core) {
         let mut changed = false;
         while let Ok(progress) = self.progress.try_recv() {
-            match progress.push {
-                Push::Started => self.first = progress.height,
-                Push::Lost => self.lost += 1,
-                Push::Appended(_) => self.lost = 0,
-                _ => {}
+            if progress.push == Push::Started {
+                self.first = progress.height;
             }
             self.last = Some(progress);
             changed = true;
         }
-        changed.then(|| self.status())
+        // 拖动时保持手柄下的缩放比例与面板位置不变。后台照常拼接，
+        // 松开后取最新缩略图；X11 也不会在拖动中销毁接收按键的小窗口。
+        if matches!(
+            core.pointer_drag,
+            Some(babry::editor_core::PointerDrag::Trim { .. })
+        ) {
+            return;
+        }
+        if let Some(thumb) = self.preview.lock().ok().and_then(|mut s| s.take()) {
+            core.preview = Some(thumb);
+            core.dirty = true;
+        }
+        if changed {
+            let text = self.status();
+            if text != core.capture_status {
+                core.capture_status = text;
+                core.dirty = true;
+            }
+        }
     }
 
     pub fn status(&self) -> String {
@@ -268,7 +331,9 @@ impl Capture {
         };
         match progress.push {
             Push::Full => format!("已达上限 {} px", progress.height),
-            _ if self.lost >= 2 => "滚动过快，请回滚一点".into(),
+            Push::Mismatch => "画面尺寸变化，等待恢复".into(),
+            Push::Lost if progress.gap => "画面未接上，请向上回滚一点".into(),
+            Push::Rewound => "已回到上方，向下滚动继续".into(),
             _ if progress.height <= self.first => "请滚动选区内的页面".into(),
             _ => format!("已拼接 {} px", progress.height),
         }
@@ -282,6 +347,7 @@ impl Capture {
     /// 停止取帧，将已采集内容交给画布。
     pub fn finish(mut self, core: &mut babry::editor_core::Core) -> Result<(), String> {
         self.stop.store(true, Ordering::Relaxed);
+        core.end_capture();
         let stitcher = self
             .worker
             .take()
@@ -291,6 +357,9 @@ impl Capture {
         let full = stitcher.is_full();
         let image = stitcher.finish_image()?;
         let height = image.height();
+        if std::env::var_os("BABRY_TRACE").is_some() {
+            eprintln!("babry: 长图画布 {}x{height}", image.width());
+        }
         core.enter_canvas(image);
         if full {
             core.ui.set_notice(
@@ -312,6 +381,31 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_requires_sustained_consecutive_misses_and_clears_on_recovery() {
+        let mut gap = Gap::default();
+        let start = Instant::now();
+        let time = |ms| start + Duration::from_millis(ms);
+        for recovered in [
+            Push::Unchanged,
+            Push::Rewound,
+            Push::Appended(2),
+            Push::Mismatch,
+            Push::Full,
+        ] {
+            assert!(!gap.update(Push::Lost, time(0)));
+            assert!(!gap.update(Push::Lost, time(600)));
+            assert!(!gap.update(recovered, time(610)));
+            assert!(!gap.update(Push::Lost, time(650)));
+            assert!(!gap.update(Push::Lost, time(690)));
+            assert!(!gap.update(Push::Lost, time(710)));
+            assert!(!gap.update(Push::Lost, time(1049)));
+            assert!(gap.update(Push::Lost, time(1050)));
+            assert!(gap.update(Push::Lost, time(1090)));
+            assert!(!gap.update(recovered, time(1120)));
+        }
+    }
 
     #[test]
     fn memory_limit_accounts_for_frame_size_and_live_buffers() {

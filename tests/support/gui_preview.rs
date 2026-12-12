@@ -261,7 +261,18 @@ fn gpui_settings_capture_and_memory() {
     desk.click(nav(186.));
     pause(120);
     desk.shot(&dir.join("ocr.png"));
-    desk.click(ui(w - inset - 36., 148.));
+    // 尚未安装引擎也可以先关闭自启动。下方的复制选项在小窗口里需要滚动。
+    desk.click(ui(w - inset - 34., 85.));
+    if h < 580. {
+        desk.move_to(ui(rail + inset + 40., 150.));
+        if let Some(input) = &desk.input {
+            input.scroll(12);
+        } else {
+            xdo(&desk.display, &["click", "--repeat", "12", "5"]);
+        }
+        pause(300);
+    }
+    desk.click(ui(w - inset - 36., (h - 114.).min(460.)));
     desk.click(nav(122.));
     desk.click(ui(w - inset - 32., 105.));
     pause(140);
@@ -269,7 +280,9 @@ fn gpui_settings_capture_and_memory() {
     pause(100);
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(
-        saved.contains("dark") && saved.contains("after_copy = \"close\""),
+        saved.contains("dark")
+            && saved.contains("autostart = false")
+            && saved.contains("after_copy = \"close\""),
         "外观或 OCR 设置未保存：{saved}"
     );
     desk.key(1, "Escape", false);

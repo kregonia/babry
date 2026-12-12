@@ -244,7 +244,10 @@ impl Editor {
         if screen {
             command.arg("--screen");
         }
-        command.stdout(Stdio::null()).stderr(log);
+        command
+            .env("BABRY_TRACE", "1")
+            .stdout(Stdio::null())
+            .stderr(log);
         if std::env::var_os("BABRY_TEST_WAYLAND_LOG").is_some() {
             command.env("WAYLAND_DEBUG", "1");
         }
@@ -503,16 +506,29 @@ fn niri_window_seeds_and_inner_candidates_drive_selection() {
     let (_temp, dir) = directory("niri-selection");
     let output = compositor::select_output(&compositor::outputs().unwrap(), None).unwrap();
     let before = capture(&output.name);
-    let seeds = compositor::window_regions(&output, (before.width(), before.height()));
+    let seeds = compositor::window_seeds(&output, (before.width(), before.height()));
     assert!(
         seeds.len() >= 2,
         "niri 应给出至少两个可见窗口种子: {seeds:?}"
     );
-    let candidates = smart_select::detect(&before, &seeds);
+    let candidates = smart_select::detect_windows(&before, &seeds);
     // 选一个位于非焦点窗口内、足够大的小控件，避免点到窗口边框或整窗。
     let target = candidates
         .iter()
         .filter(|candidate| !candidate.seed && candidate.quality >= 0.8)
+        .filter(|candidate| {
+            let r = candidate.rect;
+            let point = (
+                (r.x + r.width as i32 / 2) as f32,
+                (r.y + r.height as i32 / 2) as f32,
+            );
+            // 重叠区域可能实际属于上层浮窗，不能拿被遮住的控件测试鼠标操作。
+            smart_select::at(
+                &candidates,
+                point,
+                RectPx::new(0, 0, before.width(), before.height()),
+            ) == r
+        })
         .filter(|candidate| {
             (40..=400).contains(&candidate.rect.width)
                 && (24..=240).contains(&candidate.rect.height)
@@ -521,21 +537,7 @@ fn niri_window_seeds_and_inner_candidates_drive_selection() {
             seeds
                 .iter()
                 .skip(1)
-                .any(|window| contains_rect(*window, candidate.rect))
-        })
-        // 尺寸过滤只用于挑测试目标。中心若还覆盖更小的文字或子控件，
-        // 悬停可以正确地命中子控件，不能拿外层框的尺寸做断言。
-        .filter(|candidate| {
-            let rect = candidate.rect;
-            let center = babry::core::PointPx {
-                x: (rect.x + rect.width as i32 / 2) as f32,
-                y: (rect.y + rect.height as i32 / 2) as f32,
-            };
-            !candidates.iter().any(|other| {
-                other.rect.contains(center)
-                    && u64::from(other.rect.width) * u64::from(other.rect.height)
-                        < u64::from(rect.width) * u64::from(rect.height)
-            })
+                .any(|window| contains_rect(window.inner, candidate.rect))
         })
         .min_by_key(|candidate| u64::from(candidate.rect.width) * u64::from(candidate.rect.height))
         .map(|candidate| candidate.rect)
@@ -551,7 +553,11 @@ fn niri_window_seeds_and_inner_candidates_drive_selection() {
     pause(500);
     input.key(46, "s", true);
     editor.wait();
-    assert_size(&newest_export(&export), seeds[0], "initial selection");
+    assert_size(
+        &newest_export(&export),
+        seeds[0].preferred,
+        "initial selection",
+    );
 
     // 2) 悬停到另一个窗口内的小控件，导出应为该控件。
     let hover_dir = dir.join("hover");
@@ -562,6 +568,16 @@ fn niri_window_seeds_and_inner_candidates_drive_selection() {
         f64::from(target.x + target.width as i32 / 2) / scale,
         f64::from(target.y + target.height as i32 / 2) / scale,
     );
+    // 重跑测试时，指针可能已经停在目标。先从目标的另一侧移入，
+    // 让合成器发出 motion，避免只收到保留焦点窗口的 enter 事件。
+    let width = f64::from(output.width);
+    let from_x = if center.0 < width / 2.0 {
+        width * 0.8
+    } else {
+        width * 0.2
+    };
+    input.move_to(from_x, center.1);
+    pause(100);
     input.move_to(center.0, center.1);
     pause(300);
     input.key(46, "s", true);
@@ -572,4 +588,42 @@ fn niri_window_seeds_and_inner_candidates_drive_selection() {
         "hovered candidate",
     );
     println!("niri 窗口种子与窗口内候选通过: {}", dir.display());
+}
+
+fn run_nudge(args: &[&str]) -> std::process::Output {
+    Command::new(binary())
+        .arg("--nudge")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn assert_nudge(args: &[&str]) {
+    let result = run_nudge(args);
+    assert!(
+        result.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+#[ignore = "needs an idle Wayland session with virtual keyboard support"]
+fn cli_nudges_active_selection_at_physical_resolution() {
+    let (_temp, dir) = directory("nudge");
+    let output = compositor::select_output(&compositor::outputs().unwrap(), None).unwrap();
+    let before = capture(&output.name);
+    let input = Input::new((output.width, output.height));
+    let mut editor = Editor::start(&dir, true);
+    assert_nudge(&["shrink", "left", "25"]);
+    assert_nudge(&["shrink", "down", "17"]);
+    assert_nudge(&["expand", "left", "6"]);
+    assert_nudge(&["move", "left", "4"]);
+    assert_nudge(&["expand", "right"]);
+    input.key(46, "s", true);
+    editor.wait();
+    let result = newest_export(&dir.join("export"));
+    assert_eq!(result.width(), before.width() - 18);
+    assert_eq!(result.height(), before.height() - 17);
+    assert!(!run_nudge(&["move", "left"]).status.success());
 }

@@ -36,7 +36,7 @@ include_border = true
 # input = "file"          # "file"（默认，支持 {image} 占位符或末尾追加临时 PNG 路径）或 "stdin"（向标准输入传入 PNG 字节）
 # format = "auto"         # "auto"（默认，优先尝试 babry-ocr/v1 JSON，否则按纯文本处理） / "json" / "text"
 # timeout_ms = 3000       # 单次 OCR 请求总超时，默认 3 秒
-# background = true       # 当前引擎默认随 Babry 启动并常驻。设置页的杀死 / 启动按钮会更新此项。
+autostart = true         # 设为 false 可关闭 OCR 随 Babry 启动。手动启停不会改写此项。
 # 自定义引擎如需后台管理，请配对填写下面两条可信的 Shell 命令。
 # start_command = "systemctl --user start my-ocr.service"
 # kill_command = "systemctl --user stop my-ocr.service"

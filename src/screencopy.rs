@@ -244,7 +244,7 @@ pub fn dispatch_until<S>(
     state: &mut S,
     deadline: Instant,
 ) -> Result<bool, String> {
-    dispatch(queue, state, Some(deadline), -1)
+    dispatch(queue, state, Some(deadline), -1, -1)
 }
 
 /// 同时等待 Wayland 和智能选区线程，无需周期性唤醒空闲编辑器。
@@ -253,14 +253,15 @@ pub fn dispatch_or_wake<S>(
     state: &mut S,
     wake: std::os::fd::RawFd,
 ) -> Result<bool, String> {
-    dispatch(queue, state, None, wake)
+    dispatch(queue, state, None, wake, -1)
 }
 
-fn dispatch<S>(
+pub fn dispatch<S>(
     queue: &mut EventQueue<S>,
     state: &mut S,
     deadline: Option<Instant>,
     wake: std::os::fd::RawFd,
+    control: std::os::fd::RawFd,
 ) -> Result<bool, String> {
     if queue
         .dispatch_pending(state)
@@ -282,13 +283,13 @@ fn dispatch<S>(
             .as_millis()
             .min(60_000) as i32
     });
-    let mut fds = [guard.connection_fd().as_raw_fd(), wake].map(|fd| libc::pollfd {
+    let mut fds = [guard.connection_fd().as_raw_fd(), wake, control].map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
     });
     // SAFETY: 数组在等待期间有效，poll 会忽略负数。
-    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait) };
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait) };
     if ready < 0 {
         let error = std::io::Error::last_os_error();
         return if error.kind() == std::io::ErrorKind::Interrupted {
@@ -301,7 +302,7 @@ fn dispatch<S>(
         return Ok(false);
     }
     if fds[0].revents == 0 {
-        // 只有选区结果可读，丢弃读取守卫，避免在 Wayland 连接上阻塞。
+        // 只有外部事件可读，丢弃读取守卫，避免在 Wayland 连接上阻塞。
         return Ok(true);
     }
     match guard.read() {

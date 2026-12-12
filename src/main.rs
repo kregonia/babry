@@ -90,7 +90,13 @@ fn main() {
         // exec 已关闭工作台连接；等待合成器结束退场动画再截图。
         presentation::settle();
     }
+    // 高频快捷键在编辑器关闭时只返回退出状态，避免刷屏通知。
+    let quiet = matches!(command, cli::Command::Nudge(_));
     if let Err(error) = dispatch(command) {
+        if quiet {
+            eprintln!("babry: {error}");
+            std::process::exit(1);
+        }
         let _ = Command::new("notify-send")
             .args(["--app-name", "babry", "Babry", &error])
             .stdin(Stdio::null())
@@ -115,6 +121,7 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
         }
         cli::Command::Gui => open_gui(false),
         cli::Command::Settings => open_gui(true),
+        cli::Command::Nudge(nudge) => babry::nudge::send(nudge),
         cli::Command::ListOutputs => list_outputs(),
         cli::Command::Daemon => run_daemon(),
         cli::Command::DaemonStatus => daemon_status(),
@@ -381,7 +388,7 @@ fn debug_selection(source: &Path, directory: &Path) -> Result<(), String> {
         .map(|c| {
             serde_json::json!({
                 "x": c.rect.x, "y": c.rect.y, "width": c.rect.width, "height": c.rect.height,
-                "quality": c.quality, "seed": c.seed, "primary": c.primary,
+                "quality": c.quality, "seed": c.seed, "primary": c.primary, "layer": c.layer,
             })
         })
         .collect();
@@ -539,9 +546,9 @@ fn install_desktop() -> Result<(), String> {
 fn run_daemon() -> Result<(), String> {
     let _ = babry::desktop::ensure_installed();
     let server = daemon::Server::bind()?;
-    if let Ok(config) = config::resolve_ocr_config() {
-        babry::ocr_worker::launch(&config);
-    }
+    let ocr_startup = config::resolve_ocr_config()
+        .ok()
+        .and_then(|config| babry::ocr_worker::launch_daemon(&config));
     let busy = Arc::new(AtomicBool::new(false));
     let current = std::env::current_exe().map_err(|error| error.to_string())?;
     let tray = babry::tray::spawn(current.clone());
@@ -607,9 +614,12 @@ fn run_daemon() -> Result<(), String> {
     if let Some(tray) = tray {
         tray.shutdown();
     }
+    if let Some(startup) = ocr_startup {
+        let _ = startup.join();
+    }
     if let Ok(config) = config::resolve_ocr_config()
-        && let Some(worker) = babry::ocr_worker::Worker::active(&config)
-        && let Err(e) = worker.set(false)
+        && let Some(worker) = babry::ocr_worker::Worker::enabled(&config)
+        && let Err(e) = worker.stop_managed()
     {
         eprintln!("Babry OCR: {e}");
     }

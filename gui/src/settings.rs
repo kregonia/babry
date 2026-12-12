@@ -56,7 +56,7 @@ pub struct Values {
     pub tools: ToolsConfig,
     pub catalog: crate::profiles::Catalog,
     pub timeout_ms: u64,
-    pub background: bool,
+    pub autostart: bool,
     pub ocr_enabled: Option<bool>,
     pub after_copy: OcrAfterCopy,
 }
@@ -105,7 +105,7 @@ impl Settings {
             tools,
             catalog: crate::profiles::Catalog::read(&doc)?,
             timeout_ms: ocr.timeout_ms,
-            background: ocr.background,
+            autostart: ocr.autostart,
             ocr_enabled: ocr.enabled,
             after_copy: ocr.after_copy,
         };
@@ -118,9 +118,9 @@ impl Settings {
         })
     }
     pub fn active_worker(&self) -> Option<babry::ocr_worker::Worker> {
-        self.worker
-            .clone()
-            .filter(|_| self.original.background && self.original.ocr_enabled != Some(false))
+        self.worker.clone().filter(|_| {
+            self.original.ocr_enabled != Some(false) && self.original.catalog.active.is_some()
+        })
     }
     pub fn dirty(&self) -> bool {
         self.draft != self.original
@@ -133,17 +133,8 @@ impl Settings {
             || self.original.ocr_enabled != self.draft.ocr_enabled
     }
 
-    pub fn save_background(&mut self, enabled: bool) -> Result<(), String> {
-        if self.original.background == enabled {
-            return Ok(());
-        }
-        // Do not commit unrelated edits made while an asynchronous action ran.
-        let mut pending = std::mem::replace(&mut self.draft, self.original.clone());
-        self.draft.background = enabled;
-        let result = self.save();
-        pending.background = self.original.background;
-        self.draft = pending;
-        result
+    pub fn autostart(&self) -> bool {
+        self.original.autostart
     }
     pub fn save(&mut self) -> Result<(), String> {
         if !self.dirty() {
@@ -207,8 +198,12 @@ impl Settings {
         if b.catalog != a.catalog {
             b.catalog.patch(&a.catalog, &mut doc)?;
         }
-        if b.background != a.background {
-            set(&mut doc, &["ocr"], "background", Value::from(b.background))?;
+        if b.autostart != a.autostart {
+            set(&mut doc, &["ocr"], "autostart", Value::from(b.autostart))?;
+            // 已有旧键时同步它，方便与 0.6.2 共用配置，同时保留注释。
+            if doc.get("ocr").and_then(|o| o.get("background")).is_some() {
+                set(&mut doc, &["ocr"], "background", Value::from(b.autostart))?;
+            }
         }
         if b.timeout_ms != a.timeout_ms {
             set(
@@ -336,6 +331,36 @@ mod tests {
         );
     }
     #[test]
+    fn autostart_is_editable_before_install_and_preserves_legacy_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut prefs = Settings::load(path.clone()).unwrap();
+        assert!(prefs.draft.autostart);
+        prefs.draft.autostart = false;
+        prefs.revert();
+        assert!(prefs.draft.autostart);
+        assert!(!path.exists());
+        prefs.draft.autostart = false;
+        prefs.save().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("autostart = false"));
+        assert!(!text.contains("background"));
+        assert!(!config::validate_file(&path).unwrap().2.is_available());
+        let legacy = "[ocr]\ncommand = 'read-image'\nbackground = false # previous choice\n";
+        fs::write(&path, legacy).unwrap();
+        let mut prefs = Settings::load(path.clone()).unwrap();
+        assert!(!prefs.draft.autostart);
+        prefs.draft.timeout_ms = 30_000;
+        prefs.save().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().starts_with(legacy));
+        prefs.draft.autostart = true;
+        prefs.save().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("background = true # previous choice"));
+        assert!(text.contains("autostart = true"));
+        assert!(Settings::load(path).unwrap().draft.autostart);
+    }
+    #[test]
     fn custom_background_commands_follow_the_profile() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -351,13 +376,12 @@ status_command = "systemctl --user is-active --quiet example-ocr"
         .unwrap();
         let mut prefs = Settings::load(path.clone()).unwrap();
         let old = prefs.active_worker().unwrap();
-        prefs.draft.timeout_ms = 30000;
+        prefs.draft.autostart = false;
         assert!(!prefs.worker_pending());
-        prefs.save_background(false).unwrap();
         assert!(prefs.dirty());
-        assert!(prefs.active_worker().is_none());
-        assert_eq!(config::validate_file(&path).unwrap().2.timeout_ms, 3000);
-        prefs.save_background(true).unwrap();
+        assert!(prefs.autostart());
+        prefs.save().unwrap();
+        assert!(!prefs.autostart());
         assert_eq!(prefs.active_worker().as_ref(), Some(&old));
         prefs.draft.catalog.edit(Some(3), "识别服务", "").unwrap();
         prefs.draft.catalog.active = Some(2);
@@ -367,6 +391,8 @@ status_command = "systemctl --user is-active --quiet example-ocr"
         prefs.draft.catalog.active = Some(3);
         prefs.save().unwrap();
         assert_eq!(prefs.active_worker(), Some(old));
+        assert!(!prefs.autostart());
+        assert!(!Settings::load(path.clone()).unwrap().draft.autostart);
         assert_eq!(
             Settings::load(path)
                 .unwrap()

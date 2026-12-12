@@ -112,6 +112,7 @@ pub struct NativeEditor {
     output_info: Option<compositor::OutputInfo>,
     capture: Option<Capture>,
     core: Core,
+    adjustment: Option<babry::nudge::Receiver>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_manager: Option<CursorShapeManager>,
@@ -261,6 +262,7 @@ impl NativeEditor {
             None
         };
         let mut editor = Self {
+            adjustment: None,
             registry_state,
             seat_state,
             output_state,
@@ -305,14 +307,8 @@ impl NativeEditor {
             _output: output,
         };
         while !editor.core.exit {
-            if editor.capture.is_some() {
-                // 长截图期间定时醒来，刷新进度文字。
-                let deadline = Instant::now() + Duration::from_millis(100);
-                screencopy::dispatch_until(&mut queue, &mut editor, deadline)
-                    .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
-            } else if let Some(wake) = editor.core.job_fd() {
-                screencopy::dispatch_or_wake(&mut queue, &mut editor, wake)
-                    .map_err(|error| format!("等待导出或识别失败: {error}"))?;
+            let deadline = if editor.capture.is_some() {
+                Some(Instant::now() + Duration::from_millis(100))
             } else if editor
                 .core
                 .ui
@@ -320,18 +316,29 @@ impl NativeEditor {
                 .as_ref()
                 .is_some_and(|notice| notice.expires_at.is_some())
             {
-                // 自动消失的提示条需要定时唤醒事件循环。
-                let deadline = Instant::now() + Duration::from_millis(50);
-                screencopy::dispatch_until(&mut queue, &mut editor, deadline)
-                    .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
-            } else if let Some(pending) = &editor.core.candidates_pending {
-                let wake = pending.ready.as_raw_fd();
-                screencopy::dispatch_or_wake(&mut queue, &mut editor, wake)
-                    .map_err(|error| format!("等待选区分析失败: {error}"))?;
+                Some(Instant::now() + Duration::from_millis(50))
             } else {
-                queue
-                    .blocking_dispatch(&mut editor)
-                    .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
+                None
+            };
+            let wake = editor
+                .core
+                .job_fd()
+                .or_else(|| {
+                    editor
+                        .core
+                        .candidates_pending
+                        .as_ref()
+                        .map(|p| p.ready.as_raw_fd())
+                })
+                .unwrap_or(-1);
+            let control = editor
+                .adjustment
+                .as_ref()
+                .map_or(-1, |a| a.socket.as_raw_fd());
+            screencopy::dispatch(&mut queue, &mut editor, deadline, wake, control)
+                .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
+            if let Some(inbox) = &editor.adjustment {
+                inbox.drain(|n| editor.core.nudge(n));
             }
             editor.poll_longshot(&qh);
             editor.draw(&qh)?;
@@ -384,7 +391,7 @@ impl NativeEditor {
         let result = scene.update(
             SceneInput {
                 selection: core.selection,
-                snapped: core.snapped,
+                label: core.selection_label(),
                 ui: &core.ui,
                 marks: &core.marks,
                 committed: overlay.committed,
@@ -416,8 +423,10 @@ impl NativeEditor {
                 started.elapsed().as_secs_f64() * 1000.0
             );
         }
-        self.core.dirty = !complete || banner_changed;
-        if changed || banner_changed || !self.presented {
+        // 动画由合成器帧回调推进。即使本帧取整后位置未变，也要请求下一帧。
+        let animating = scene.animating();
+        self.core.dirty = !complete || banner_changed || animating;
+        if changed || banner_changed || !self.presented || animating {
             let surface = self.layer.wl_surface();
             surface.frame(qh, surface.clone());
             self.layer.commit();
@@ -443,10 +452,7 @@ impl NativeEditor {
         let Some(capture) = self.capture.as_mut() else {
             return;
         };
-        if let Some(status) = capture.poll() {
-            self.core.capture_status = status;
-            self.core.dirty = true;
-        }
+        capture.poll(&mut self.core);
         // 达到上限时转入长图画布，取帧出错时恢复原截图。
         if capture.is_finished() {
             let result = self.stop_capture();
@@ -496,9 +502,7 @@ impl NativeEditor {
             buffers: Vec::new(),
             cache: SoftCache::default(),
         });
-        self.core.capturing = true;
-        self.core.ui.longshot = true;
-        self.core.capture_status = capture.status();
+        self.core.begin_capture(capture.status());
         self.capture = Some(capture);
         // 不再抢键盘，用户也可以用 PageDown/空格滚动页面。
         self.layer
@@ -513,8 +517,6 @@ impl NativeEditor {
         };
         let result = capture.finish(&mut self.core);
         // 无论成功与否都恢复正常输入；失败时退回原截图的冻结画面。
-        self.core.capturing = false;
-        self.core.ui.longshot = false;
         self.layer
             .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         self.layer.wl_surface().set_input_region(None);
@@ -525,7 +527,7 @@ impl NativeEditor {
         result
     }
 
-    /// 长截图期间只有工具栏接收指针，其余区域的滚轮和点击落到下方窗口。
+    /// 长截图期间只有工具栏和预览框接收指针，其余区域的滚轮和点击落到下方窗口。
     fn update_input_region(&mut self) {
         let (Some(compositor), true) = (self.compositor.as_ref(), self.core.capturing) else {
             return;
@@ -533,16 +535,21 @@ impl NativeEditor {
         let Ok(region) = smithay_client_toolkit::compositor::Region::new(compositor) else {
             return;
         };
-        let b = self
+        let toolbar = self
             .core
             .ui
             .toolbar(self.core.logical, self.core.ui_selection());
-        region.add(
-            b.x.floor() as i32,
-            b.y.floor() as i32,
-            b.width.ceil() as i32 + 1,
-            b.height.ceil() as i32 + 1,
-        );
+        let panel = self.core.overview().map(|layout| layout.panel);
+        for b in std::iter::once(toolbar).chain(panel) {
+            let x = b.x.floor() as i32;
+            let y = b.y.floor() as i32;
+            region.add(
+                x,
+                y,
+                (b.x + b.width).ceil() as i32 - x,
+                (b.y + b.height).ceil() as i32 - y,
+            );
+        }
         self.layer
             .wl_surface()
             .set_input_region(Some(region.wl_region()));
@@ -835,6 +842,7 @@ impl SeatHandler for NativeEditor {
             self.cursor_device = None;
         }
         if capability == Capability::Keyboard {
+            self.adjustment = None;
             self.keyboard = None;
         }
     }
@@ -852,6 +860,9 @@ impl KeyboardHandler for NativeEditor {
         _: &[u32],
         _: &[Keysym],
     ) {
+        if !self.core.canvas || self.core.preview.is_some() {
+            self.adjustment = babry::nudge::Receiver::active();
+        }
     }
     fn leave(
         &mut self,
@@ -861,6 +872,7 @@ impl KeyboardHandler for NativeEditor {
         _: &wl_surface::WlSurface,
         _: u32,
     ) {
+        self.adjustment = None;
         self.held = (false, false);
     }
     fn press_key(

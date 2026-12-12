@@ -3,6 +3,7 @@
 //! 分析分两层：整屏粗分析保留桌面、显示器和完整的大面板；每个合成器窗口再以自身
 //! 矩形为边界单独分析，像素分辨率相对窗口而不是屏幕，因此按钮、输入框、列表行等
 //! 小区域也能达到可检测的尺寸。两层候选共用同一套父子层级，滚轮仍可逐级切换。
+mod content;
 use crate::{compositor::WindowSeed, core::RectPx, shm_image::ShmImage};
 use std::{os::unix::net::UnixStream, sync::mpsc};
 
@@ -27,6 +28,7 @@ impl Pending {
                 quality: 1.,
                 seed: true,
                 primary: i == 0,
+                layer: layer(seeds.as_slice(), i),
             })
             .collect();
         let (ready, signal) = UnixStream::pair().map_err(|e| e.to_string())?;
@@ -59,6 +61,8 @@ pub struct Candidate {
     pub seed: bool,
     /// 焦点窗口：首帧和后台分析完成后的默认选择。
     pub primary: bool,
+    /// 0 为桌面和平铺窗口，浮窗及其内部候选共享更高的层级。
+    pub layer: usize,
 }
 
 /// 分析参数。整屏和窗口的分析分辨率、阈值和最小尺寸必须分别设定：
@@ -136,6 +140,47 @@ pub fn detect(image: &ShmImage, seeds: &[RectPx]) -> Vec<Candidate> {
     detect_windows(image, &wrapped)
 }
 
+fn layer(seeds: &[WindowSeed], index: usize) -> usize {
+    if seeds[index].floating {
+        seeds.len() - index
+    } else {
+        0
+    }
+}
+
+fn window_candidates(
+    items: &mut Vec<Candidate>,
+    seeds: &[WindowSeed],
+    index: usize,
+    inner: RectPx,
+    bounds: RectPx,
+    quality: f32,
+) {
+    let seed = seeds[index];
+    let outer = WindowSeed::outer_for(inner, seed.outer_pad, bounds);
+    let (preferred, alternate) = if seed.prefer_outer {
+        (outer, inner)
+    } else {
+        (inner, outer)
+    };
+    let preferred = Candidate {
+        rect: preferred,
+        quality: if outer == inner { quality } else { 0.94 },
+        seed: true,
+        primary: index == 0,
+        layer: layer(seeds, index),
+    };
+    items.push(preferred);
+    if outer != inner {
+        items.push(Candidate {
+            rect: alternate,
+            quality: 0.88,
+            primary: false,
+            ..preferred
+        });
+    }
+}
+
 /// 结合合成器窗口内容与可选外扩边框，生成精确到原图 1px 的候选矩形集合。
 pub fn detect_windows(image: &ShmImage, seeds: &[WindowSeed]) -> Vec<Candidate> {
     let (width, height) = (image.width(), image.height());
@@ -144,57 +189,44 @@ pub fn detect_windows(image: &ShmImage, seeds: &[WindowSeed]) -> Vec<Candidate> 
         let mut fallback = Vec::new();
         for (index, seed) in seeds.iter().enumerate() {
             let inner = seed.inner.clamp_to(full);
-            let outer = WindowSeed::outer_for(inner, seed.outer_pad, full);
-            if outer != inner {
-                let (preferred, alternate) = if seed.prefer_outer {
-                    (outer, inner)
-                } else {
-                    (inner, outer)
-                };
-                fallback.push(Candidate {
-                    rect: preferred,
-                    quality: 0.94,
-                    seed: true,
-                    primary: index == 0,
-                });
-                fallback.push(Candidate {
-                    rect: alternate,
-                    quality: 0.88,
-                    seed: true,
-                    primary: false,
-                });
-            } else {
-                fallback.push(Candidate {
-                    rect: inner,
-                    quality: 0.92,
-                    seed: true,
-                    primary: index == 0,
-                });
-            }
+            window_candidates(&mut fallback, seeds, index, inner, full, 0.92);
         }
         return fallback;
     }
     let global = Grid::new(image, full, SCREEN);
     let (mut candidates, snapped_inners) = global.snap_window_seeds(seeds);
     // 窗口内部分析：基于对齐后的纯窗口内容区域以窗口尺寸归一化，细小的控件不会在整屏缩小时消失。
-    let mut analyzed: Vec<RectPx> = snapped_inners
+    let mut analyzed: Vec<_> = snapped_inners
         .into_iter()
-        .map(|rect| rect.clamp_to(full))
-        .filter(|rect| rect.width >= 48 && rect.height >= 48)
-        .filter(|rect| rect.width < width * 98 / 100 || rect.height < height * 98 / 100)
+        .filter(|(rect, _)| rect.width >= 48 && rect.height >= 48)
+        .filter(|(rect, z)| {
+            *z > 0 || rect.width < width * 98 / 100 || rect.height < height * 98 / 100
+        })
         .collect();
     // 重叠或堆叠窗口可能被其他候选隔开，按原顺序只分析一次。
+    // 完全被一个浮窗盖住的下层窗口不再重复分析相同的截图像素。
+    let overlays: Vec<_> = analyzed.iter().copied().filter(|(_, z)| *z > 0).collect();
     let mut seen = std::collections::HashSet::new();
-    analyzed.retain(|r| seen.insert((r.x, r.y, r.width, r.height)));
+    analyzed.retain(|&(r, z)| {
+        !overlays
+            .iter()
+            .any(|&(cover, top)| top > z && contains_rect(cover, r))
+            && seen.insert((r.x, r.y, r.width, r.height, z))
+    });
     // 精修前预留三倍名额用于去重，整屏和窗口均分。单个网格最多占两倍，
     // 多窗口平铺时仍给每个窗口至少四分之一份，避免挤掉其他窗口的小控件。
     let budget =
         (3 * MAX_CANDIDATES / (1 + analyzed.len())).clamp(MAX_CANDIDATES / 4, 2 * MAX_CANDIDATES);
-    candidates.extend(global.refined_regions(budget));
+    candidates.extend(global.refined_regions(budget, analyzed.is_empty()));
     drop(global);
-    for rect in analyzed {
-        candidates.extend(Grid::new(image, rect, WINDOW).refined_regions(budget));
+    for (rect, z) in analyzed {
+        let mut local = Grid::new(image, rect, WINDOW).refined_regions(budget, true);
+        for item in &mut local {
+            item.layer = z;
+        }
+        candidates.extend(local);
     }
+    content::add_tables(image, &mut candidates);
     deduplicate(&mut candidates);
     limit_candidates(&mut candidates, full, MAX_CANDIDATES);
     candidates.sort_by_key(area);
@@ -246,21 +278,74 @@ fn limit_candidates(items: &mut Vec<Candidate>, bounds: RectPx, limit: usize) {
     items.truncate(keep);
 }
 
-pub fn at(candidates: &[Candidate], point: (f32, f32), fallback: RectPx) -> RectPx {
-    candidates
-        .iter()
-        .filter(|candidate| {
-            candidate.rect.contains(crate::core::PointPx {
-                x: point.0,
-                y: point.1,
-            }) && (candidate.seed || candidate.quality >= 0.52)
-        })
-        .min_by(|a, b| candidate_rank(a).total_cmp(&candidate_rank(b)))
-        .map(|candidate| candidate.rect)
-        .unwrap_or(fallback)
+fn hit(c: &Candidate, p: crate::core::PointPx) -> bool {
+    c.rect.contains(p) && (c.seed || c.quality >= 0.52)
 }
 
-/// 滚轮切换：正方向扩大到包含当前框的最小父区域，负方向缩小到最大子区域。
+pub fn at(candidates: &[Candidate], point: (f32, f32), fallback: RectPx) -> RectPx {
+    let p = crate::core::PointPx {
+        x: point.0,
+        y: point.1,
+    };
+    candidates
+        .iter()
+        .filter(|c| hit(c, p))
+        .min_by(|a, b| {
+            b.layer
+                .cmp(&a.layer)
+                .then_with(|| candidate_rank(a).total_cmp(&candidate_rank(b)))
+        })
+        .map_or(fallback, |c| c.rect)
+}
+
+/// 仅在滚轮操作时构造指针下的一条嵌套路径。两个相交但互不包含的
+/// 候选不能同时成为父节点，否则来回滚一格会落到不同控件。
+fn hierarchy(
+    candidates: &[Candidate],
+    point: (f32, f32),
+    current: RectPx,
+    bounds: RectPx,
+) -> Vec<RectPx> {
+    let p = crate::core::PointPx {
+        x: point.0,
+        y: point.1,
+    };
+    let mut hits: Vec<_> = candidates.iter().filter(|c| hit(c, p)).collect();
+    let z = hits.iter().map(|c| c.layer).max().unwrap_or(0);
+    hits.retain(|c| c.layer == z);
+    let best = hits
+        .iter()
+        .min_by(|a, b| candidate_rank(a).total_cmp(&candidate_rank(b)))
+        .map_or(bounds, |c| c.rect);
+    hits.retain(|c| c.seed || c.quality >= 0.72 || c.rect == best || c.rect == current);
+    hits.sort_by_key(|c| area(c));
+    let pivot = if current != bounds && hits.iter().any(|c| c.rect == current) {
+        current
+    } else {
+        best
+    };
+    let mut path = vec![pivot];
+    let mut child = pivot;
+    for c in hits.iter().rev() {
+        if c.rect != child && contains_rect(child, c.rect) {
+            child = c.rect;
+            path.push(child);
+        }
+    }
+    path.reverse();
+    let mut parent = pivot;
+    for c in hits {
+        if c.rect != parent && contains_rect(c.rect, parent) {
+            parent = c.rect;
+            path.push(parent);
+        }
+    }
+    if parent != bounds {
+        path.push(bounds);
+    }
+    path
+}
+
 pub fn step(
     candidates: &[Candidate],
     point: (f32, f32),
@@ -268,26 +353,7 @@ pub fn step(
     bounds: RectPx,
     direction: i32,
 ) -> RectPx {
-    let point = crate::core::PointPx {
-        x: point.0,
-        y: point.1,
-    };
-    let area = |r: RectPx| u64::from(r.width) * u64::from(r.height);
-    let hits = candidates
-        .iter()
-        .map(|candidate| candidate.rect)
-        .filter(|rect| rect.contains(point) && *rect != current);
-    if direction > 0 {
-        hits.filter(|rect| contains_rect(*rect, current))
-            .min_by_key(|rect| area(*rect))
-            .unwrap_or(bounds)
-    } else if direction < 0 {
-        hits.filter(|rect| contains_rect(current, *rect))
-            .max_by_key(|rect| area(*rect))
-            .unwrap_or(current)
-    } else {
-        current
-    }
+    Cursor::default().step(candidates, point, current, bounds, direction)
 }
 
 fn contains_rect(parent: RectPx, child: RectPx) -> bool {
@@ -297,14 +363,33 @@ fn contains_rect(parent: RectPx, child: RectPx) -> bool {
         && parent.bottom() >= child.bottom()
 }
 
-/// 悬停状态：滚轮选定层级后，小幅移动不会跳回默认候选。
 #[derive(Default)]
 pub struct Cursor {
     anchor: Option<(f32, f32)>,
     manual: bool,
+    path: Vec<RectPx>,
 }
 
 impl Cursor {
+    /// 从最小区域起计数，沿用滚轮实际经过的路径。
+    pub fn level(&self, current: RectPx) -> Option<(usize, usize)> {
+        let n = self.path.len();
+        if n < 2 {
+            return None;
+        }
+        self.path
+            .iter()
+            .position(|r| *r == current)
+            .map(|i| (i + 1, n))
+    }
+
+    pub fn candidates_changed(&mut self) {
+        self.path.clear();
+        if !self.manual {
+            self.anchor = None;
+        }
+    }
+
     pub fn hover(
         &mut self,
         candidates: &[Candidate],
@@ -312,21 +397,38 @@ impl Cursor {
         current: RectPx,
         bounds: RectPx,
     ) -> RectPx {
+        self.hover_scaled(candidates, point, current, bounds, 1.)
+    }
+
+    pub fn hover_scaled(
+        &mut self,
+        candidates: &[Candidate],
+        point: (f32, f32),
+        current: RectPx,
+        bounds: RectPx,
+        scale: f32,
+    ) -> RectPx {
         let inside = current.contains(crate::core::PointPx {
             x: point.0,
             y: point.1,
         });
-        if self.manual
-            && inside
-            && self
-                .anchor
-                .is_some_and(|a| (a.0 - point.0).hypot(a.1 - point.1) <= 12.0)
-        {
-            return current;
+        if let Some((x, y)) = self.anchor {
+            let distance = (x - point.0).hypot(y - point.1);
+            // 锚点不随抖动前移，慢速移动越过阈值后仍可切换。
+            if (self.manual && inside && distance <= 24. * scale)
+                || (!self.manual && distance <= 2. * scale)
+            {
+                return current;
+            }
         }
         self.manual = false;
         self.anchor = Some(point);
-        at(candidates, point, bounds)
+        let next = at(candidates, point, bounds);
+        // 同一区域内移动时复用路径。离开手动层级时也要重新定位最内层。
+        if next != current || self.path.first() != Some(&next) {
+            self.path = hierarchy(candidates, point, next, bounds);
+        }
+        next
     }
 
     pub fn step(
@@ -337,12 +439,32 @@ impl Cursor {
         bounds: RectPx,
         direction: i32,
     ) -> RectPx {
+        if direction == 0 {
+            return current;
+        }
+        // 即使滚动时鼠标略微挪动，只要仍在原路径最内层就可原路返回。
+        let same_path = self.path.first().is_some_and(|r| {
+            r.contains(crate::core::PointPx {
+                x: point.0,
+                y: point.1,
+            }) && (self.anchor == Some(point) || at(candidates, point, bounds) == *r)
+        });
+        if !same_path {
+            self.path = hierarchy(candidates, point, current, bounds);
+        }
         self.manual = true;
         self.anchor = Some(point);
-        step(candidates, point, current, bounds, direction)
+        let Some(i) = self.path.iter().position(|r| *r == current) else {
+            return at(candidates, point, bounds);
+        };
+        let next = if direction > 0 {
+            i + 1
+        } else {
+            i.saturating_sub(1)
+        };
+        self.path.get(next).copied().unwrap_or(current)
     }
 }
-
 struct Span {
     start: usize,
     end: usize,
@@ -397,10 +519,12 @@ impl<'a> Grid<'a> {
         let ah = ((bh as f32 * scale).round() as usize).clamp(4, bh);
         let mut luma = vec![0u8; aw * ah];
         let mut rgb = vec![[0u8; 3]; aw * ah];
+        let columns: Vec<_> = (0..aw)
+            .map(|x| bounds.x as u32 + (x * bw / aw) as u32)
+            .collect();
         for y in 0..ah {
-            let sy = bounds.y as u32 + (y * bh / ah).min(bh - 1) as u32;
-            for x in 0..aw {
-                let sx = bounds.x as u32 + (x * bw / aw).min(bw - 1) as u32;
+            let sy = bounds.y as u32 + (y * bh / ah) as u32;
+            for (x, &sx) in columns.iter().enumerate() {
                 let [r, g, b, _] = image.rgba(sx, sy);
                 rgb[y * aw + x] = [r, g, b];
                 luma[y * aw + x] =
@@ -478,16 +602,20 @@ impl<'a> Grid<'a> {
         )
     }
 
-    fn refined_regions(&self, budget: usize) -> Vec<Candidate> {
-        let mut regions = self.regions();
+    fn refined_regions(&self, budget: usize, content: bool) -> Vec<Candidate> {
+        let mut enclosed = Vec::new();
+        let mut regions = self.regions(&mut enclosed);
         regions.retain(|c| c.quality >= 0.5);
         limit_candidates(&mut regions, self.bounds, budget);
         let radius = (self.bounds.width as f32 / self.aw as f32).ceil() as i32 + 2;
         refine_regions(self.image, &mut regions, radius, self.bounds);
+        if content {
+            self.add_text_blocks(&mut regions, &enclosed);
+        }
         regions
     }
 
-    fn regions(&self) -> Vec<Candidate> {
+    fn regions(&self, enclosed: &mut Vec<RectPx>) -> Vec<Candidate> {
         let h_scores = line_scores(&self.gy, self.aw, self.ah, self.threshold, true);
         let v_scores = line_scores(&self.gx, self.aw, self.ah, self.threshold, false);
         let mut h_lines = local_lines(&h_scores, 2, self.profile.min_line);
@@ -563,13 +691,31 @@ impl<'a> Grid<'a> {
                     quality: (self.profile.base_quality + average * 0.45).min(0.95),
                     seed: false,
                     primary: false,
+                    layer: 0,
                 });
             }
         }
         if self.profile.bands {
             candidates.extend(self.bands(&h_lines, &v_lines));
         }
-        candidates.extend(self.flat_regions());
+        let flat = self.flat_regions(enclosed);
+        // 长分隔线会把相邻卡片中恰好等高的元素拼成横跨两列的伪区域。
+        // 已有完整的背景矩形时，去掉只沿单轴向外延伸的组合框。
+        if candidates.len() <= MAX_CANDIDATES && flat.len() <= 128 {
+            candidates.retain(|c| {
+                !flat.iter().any(|f| {
+                    let (a, b) = (c.rect, f.rect);
+                    let near = |x: i32, y: i32| x.abs_diff(y) <= 4;
+                    f.quality >= 0.8
+                        && near(a.y, b.y)
+                        && near(a.bottom(), b.bottom())
+                        && a.x <= b.x + 4
+                        && a.right() >= b.right() - 4
+                        && a.width > b.width + 8
+                })
+            });
+        }
+        candidates.extend(flat);
         candidates
     }
 
@@ -592,6 +738,7 @@ impl<'a> Grid<'a> {
                 quality: self.profile.base_quality + 0.25 * a.score.min(b.score),
                 seed: false,
                 primary: false,
+                layer: 0,
             });
         }
         let mut columns: Vec<&Line> = v_lines.iter().collect();
@@ -607,6 +754,7 @@ impl<'a> Grid<'a> {
                 quality: self.profile.base_quality + 0.25 * a.score.min(b.score),
                 seed: false,
                 primary: false,
+                layer: 0,
             });
         }
         result
@@ -614,7 +762,7 @@ impl<'a> Grid<'a> {
 
     /// 颜色一致的连通区域：面板、输入框、按钮和代码块通常是纯色背景上的文字。
     /// 外接矩形需要被区域本身大面积填充，且四条边都由区域像素构成，排除不规则色块。
-    fn flat_regions(&self) -> Vec<Candidate> {
+    fn flat_regions(&self, holes: &mut Vec<RectPx>) -> Vec<Candidate> {
         let (aw, ah) = (self.aw, self.ah);
         let n = aw * ah;
         let mut parent = Vec::with_capacity(n);
@@ -639,11 +787,19 @@ impl<'a> Grid<'a> {
                 parent.push(label);
             }
         }
-        let mut counts = vec![0u32; n];
+        // 上面总将较大编号合并到较小编号。顺序扫描时，父节点已换成紧凑编号，
+        // 一次查表即可找到最终区域，计数表也只需为实际连通域分配空间。
+        let mut counts = Vec::new();
         for i in 0..n {
-            let root = find(&mut parent, i as u32);
-            parent[i] = root;
-            counts[root as usize] += 1;
+            let previous = parent[i] as usize;
+            if previous == i {
+                parent[i] = counts.len() as u32;
+                counts.push(1u32);
+            } else {
+                let id = parent[previous];
+                parent[i] = id;
+                counts[id as usize] += 1;
+            }
         }
         let min_pixels = (n as u32 / self.profile.flat_div.max(1)).max(self.profile.flat_min_area);
         // (根, 像素数, 左, 上, 右, 下)
@@ -655,16 +811,18 @@ impl<'a> Grid<'a> {
                 *slot = (regions.len() - 1) as u32 | 0x8000_0000;
             }
         }
-        for y in 0..ah {
-            for x in 0..aw {
-                let id = counts[parent[y * aw + x] as usize];
+        for (y, row) in parent.chunks_exact(aw).enumerate() {
+            let mut x = 0;
+            for run in row.chunk_by(|a, b| a == b) {
+                let id = counts[run[0] as usize];
                 if id & 0x8000_0000 != 0 {
                     let region = &mut regions[(id & 0x7fff_ffff) as usize];
                     region.2 = region.2.min(x);
                     region.3 = region.3.min(y);
-                    region.4 = region.4.max(x);
-                    region.5 = region.5.max(y);
+                    region.4 = region.4.max(x + run.len() - 1);
+                    region.5 = y;
                 }
+                x += run.len();
             }
         }
         let mut result = Vec::new();
@@ -677,7 +835,7 @@ impl<'a> Grid<'a> {
                 continue;
             }
             let fill = count as f32 / (w * h) as f32;
-            if fill < 0.5 {
+            if fill < 0.2 {
                 continue;
             }
             let member = |x: usize, y: usize| parent[y * aw + x] == root;
@@ -696,11 +854,26 @@ impl<'a> Grid<'a> {
             if weakest < 0.35 || average < 0.6 {
                 continue;
             }
+            let start = holes.len();
+            if w >= 64 && h >= 40 {
+                self.enclosed_content([left, top, right, bottom], member, holes);
+            }
+            if fill < 0.5 && start == holes.len() {
+                continue;
+            }
+            result.extend(holes[start..].iter().map(|&rect| Candidate {
+                rect,
+                quality: 0.95,
+                seed: false,
+                primary: false,
+                layer: 0,
+            }));
             result.push(Candidate {
                 rect: self.region(left, top, right + 1, bottom + 1),
                 quality: (self.profile.base_quality + fill * 0.2 + average * 0.25).min(0.95),
                 seed: false,
                 primary: false,
+                layer: 0,
             });
         }
         result
@@ -708,16 +881,35 @@ impl<'a> Grid<'a> {
 
     /// 合成器给的窗口尺寸是准确的，只有位置可能因顶栏、滚动偏移而偏差；
     /// 先在粗网格做大范围平移定位，再回到原图以 1px 步长联合对齐内容与外围边框。
-    fn snap_window_seeds(&self, seeds: &[WindowSeed]) -> (Vec<Candidate>, Vec<RectPx>) {
+    fn snap_window_seeds(&self, seeds: &[WindowSeed]) -> (Vec<Candidate>, Vec<(RectPx, usize)>) {
         let (width, height) = (self.image.width(), self.image.height());
         let full = RectPx::new(0, 0, width, height);
         let step_x = (width as f32 / self.aw as f32).ceil() as i32;
         let step_y = (height as f32 / self.ah as f32).ceil() as i32;
         let mut candidates = Vec::new();
         let mut inners = Vec::new();
+        let mut tiled_anchor: Option<(RectPx, RectPx)> = None;
         for (index, window_seed) in seeds.iter().enumerate() {
             let rect = window_seed.inner.clamp_to(full);
             if rect.width <= 8 || rect.height <= 8 {
+                continue;
+            }
+            if window_seed.exact_position {
+                inners.push((rect, layer(seeds, index)));
+                window_candidates(&mut candidates, seeds, index, rect, full, 0.96);
+                continue;
+            }
+            // 横向滚动时，左右只露出一截的列没有成对的竖边。保持屏幕
+            // 截断边不动，等高且同行的列沿用已对齐的平铺窗口纵坐标，
+            // 避免把顶栏或邻窗的焦点框误认为该列的边缘。
+            if let Some((original, aligned)) = tiled_anchor
+                && rect.y == original.y
+                && rect.height == original.height
+                && (rect.x == 0 || rect.right() == full.right())
+            {
+                let clipped = RectPx::new(rect.x, aligned.y, rect.width, rect.height);
+                inners.push((clipped, layer(seeds, index)));
+                window_candidates(&mut candidates, seeds, index, clipped, full, 0.92);
                 continue;
             }
             let to_analysis = |v: i32, full_dim: u32, analysis: usize| {
@@ -810,37 +1002,16 @@ impl<'a> Grid<'a> {
             );
             // 宽高来自合成器，平移不应改变；贴边时由 clamp 截断。
             let snapped_inner = RectPx::new(fx, fy, rect.width, rect.height).clamp_to(full);
-            let snapped_outer = WindowSeed::outer_for(snapped_inner, window_seed.outer_pad, full);
-            let has_distinct_outer = snapped_outer != snapped_inner;
-            let strong = average >= 0.45 || has_distinct_outer;
-            inners.push(snapped_inner);
-            if has_distinct_outer {
-                let (preferred, alternate) = if window_seed.prefer_outer {
-                    (snapped_outer, snapped_inner)
-                } else {
-                    (snapped_inner, snapped_outer)
-                };
-                candidates.push(Candidate {
-                    rect: preferred,
-                    quality: 0.94,
-                    seed: true,
-                    primary: index == 0,
-                });
-                candidates.push(Candidate {
-                    rect: alternate,
-                    quality: 0.88,
-                    seed: true,
-                    primary: false,
-                });
-            } else {
-                candidates.push(Candidate {
-                    rect: snapped_inner,
-                    quality: if strong { 0.92 } else { 0.5 + average * 0.4 },
-                    // 低对比度只影响评分，不改变合成器提供的窗口身份。
-                    seed: true,
-                    primary: index == 0,
-                });
+            if !window_seed.floating && rect.x > 0 && rect.right() < full.right() {
+                tiled_anchor.get_or_insert((rect, snapped_inner));
             }
+            inners.push((snapped_inner, layer(seeds, index)));
+            let quality = if average >= 0.45 {
+                0.92
+            } else {
+                0.5 + average * 0.4
+            };
+            window_candidates(&mut candidates, seeds, index, snapped_inner, full, quality);
         }
         (candidates, inners)
     }
@@ -1191,7 +1362,8 @@ fn deduplicate(candidates: &mut Vec<Candidate>) {
     let mut result: Vec<Candidate> = Vec::with_capacity(candidates.len());
     for candidate in candidates.drain(..) {
         if let Some(existing) = result.iter_mut().find(|other| {
-            !(other.seed && candidate.seed && other.rect != candidate.rect)
+            other.layer == candidate.layer
+                && !(other.seed && candidate.seed && other.rect != candidate.rect)
                 && iou(candidate.rect, other.rect) > 0.92
         }) {
             // 合成器给的窗口尺寸比图像证据更可靠：与种子重叠时保留种子矩形，
@@ -1238,6 +1410,7 @@ mod tests {
             quality: 0.9,
             seed,
             primary: false,
+            layer: 0,
         }
     }
 
@@ -1343,6 +1516,69 @@ mod tests {
                 (window.width, window.height)
             );
         }
+    }
+
+    #[test]
+    fn wheel_backtracks_through_crossing_panels_without_stopping_on_weak_strips() {
+        let screen = RectPx::new(0, 0, 1000, 900);
+        let window = RectPx::new(50, 50, 900, 800);
+        let card = RectPx::new(120, 200, 200, 100);
+        let strip = RectPx::new(75, 200, 360, 110);
+        let column = RectPx::new(210, 80, 350, 650);
+        let mut weak = candidate(strip, false);
+        weak.quality = 0.56;
+        let items = [
+            candidate(window, true),
+            weak,
+            candidate(card, false),
+            candidate(column, false),
+        ];
+        let mut cursor = Cursor::default();
+        let p = (235., 246.);
+        assert_eq!(cursor.hover(&items, p, screen, screen), card);
+        assert_eq!(cursor.step(&items, p, card, screen, 1), window);
+        assert_eq!(cursor.step(&items, (236., 245.), window, screen, -1), card);
+        assert_eq!(cursor.step(&items, p, card, screen, -1), card);
+        // A different point must not reuse the previous path.
+        assert_eq!(
+            cursor.step(&items, (510., 400.), window, screen, -1),
+            column
+        );
+    }
+
+    #[test]
+    fn hover_dead_zone_is_scaled_but_does_not_accumulate() {
+        let screen = RectPx::new(0, 0, 600, 200);
+        let a = RectPx::new(0, 0, 300, 200);
+        let b = RectPx::new(300, 0, 300, 200);
+        let items = [candidate(a, true), candidate(b, true)];
+        let mut cursor = Cursor::default();
+        let hover = |c: &mut Cursor, x, r| c.hover_scaled(&items, (x, 100.), r, screen, 1.5);
+        assert_eq!(hover(&mut cursor, 299., screen), a);
+        assert_eq!(hover(&mut cursor, 300., a), a);
+        assert_eq!(hover(&mut cursor, 302., a), a);
+        assert_eq!(hover(&mut cursor, 303., a), b);
+        assert_eq!(cursor.step(&items, (303., 100.), b, screen, 1), screen);
+        assert_eq!(hover(&mut cursor, 335., screen), screen);
+        assert_eq!(hover(&mut cursor, 341., screen), b);
+    }
+
+    #[test]
+    fn exact_window_does_not_follow_a_stronger_edge() {
+        let image = image_from(640, 400, |x, y| {
+            if (212..412).contains(&x) && (105..245).contains(&y) {
+                200
+            } else {
+                30
+            }
+        });
+        let rect = RectPx::new(140, 105, 200, 140);
+        let seed = WindowSeed {
+            exact_position: true,
+            ..WindowSeed::plain(rect)
+        };
+        let items = detect_windows(&image, &[seed]);
+        assert_eq!(items.iter().find(|c| c.primary).unwrap().rect, rect);
     }
 
     #[test]
@@ -1461,6 +1697,61 @@ mod tests {
     }
 
     #[test]
+    fn embedded_picture_does_not_split_into_text_blocks() {
+        // 在白色卡片里放入一幅带有三行重复纹理的深色图。
+        let image = image_from(600, 400, |x, y| {
+            if (80..520).contains(&x) && (115..335).contains(&y) {
+                if (160..300).contains(&x) && (160..220).contains(&y) && x % 7 < 3 && y % 20 < 12 {
+                    180
+                } else {
+                    30
+                }
+            } else if (48..552).contains(&x) && (40..360).contains(&y) {
+                245
+            } else {
+                205
+            }
+        });
+        let full = RectPx::new(0, 0, 600, 400);
+        let grid = Grid::new(&image, full, WINDOW);
+        let mut raw = Vec::new();
+        grid.add_text_blocks(&mut raw, &[]);
+        assert!(!raw.is_empty(), "样本应能触发文字分组");
+        let regions = grid.refined_regions(MAX_CANDIDATES, true);
+        assert_eq!(
+            at(&regions, (206., 185.), full),
+            RectPx::new(80, 115, 440, 220)
+        );
+    }
+
+    #[test]
+    fn clipped_columns_stay_at_the_screen_edges_and_follow_the_focused_row() {
+        let image = image_from(960, 540, |x, y| {
+            if (200..760).contains(&x) && (30..510).contains(&y) {
+                210
+            } else if y < 12 || (x < 200 && x > 16 && y < 492) {
+                150
+            } else {
+                25
+            }
+        });
+        let seeds = [
+            RectPx::new(200, 28, 560, 480),
+            RectPx::new(0, 28, 184, 480),
+            RectPx::new(776, 28, 184, 480),
+        ]
+        .map(WindowSeed::plain);
+        let items = detect_windows(&image, &seeds);
+        for x in [0, 776] {
+            assert!(
+                items
+                    .iter()
+                    .any(|c| c.seed && c.rect == RectPx::new(x, 30, 184, 480))
+            );
+        }
+    }
+
+    #[test]
     fn niri_focus_ring_snaps_to_exact_pixel_and_supports_both_border_preferences() {
         let (w, h) = (2560u32, 1440u32);
         let bounds = RectPx::new(0, 0, w, h);
@@ -1500,6 +1791,7 @@ mod tests {
             inner: estimated_inner,
             outer_pad: [5, 5, 5, 5],
             prefer_outer: true,
+            ..WindowSeed::plain(estimated_inner)
         };
         let candidates = detect_windows(&image, &[with_border_seed]);
         let primary = candidates.iter().find(|c| c.primary).expect("primary");
@@ -1519,6 +1811,7 @@ mod tests {
             inner: estimated_inner,
             outer_pad: [5, 5, 5, 5],
             prefer_outer: false,
+            ..WindowSeed::plain(estimated_inner)
         };
         let candidates = detect_windows(&image, &[content_only_seed]);
         let primary = candidates.iter().find(|c| c.primary).expect("primary");

@@ -12,6 +12,7 @@ use crate::{
     marks::{self, Mark},
     native_ui::reading::{Hit as ReadingHit, Panel as ReadingPanel},
     native_ui::{self, Action, BoxF, Menu, NoticeKind, Pick, ToolSlot, Track, picker},
+    nudge::{Direction, Nudge, Operation},
     ocr,
     shm_image::ShmImage,
     smart_select,
@@ -196,6 +197,12 @@ pub enum Handle {
 
 #[derive(Clone, Copy, Debug)]
 pub enum PointerDrag {
+    Trim {
+        top: bool,
+        start: f64,
+        origin: i32,
+        ratio: f64,
+    },
     Select {
         start: (f64, f64),
     },
@@ -234,6 +241,23 @@ pub enum PointerDrag {
     },
 }
 
+/// 滚动时 selection 仍是屏幕上的取帧区域。这里的行号相对于完整长图，
+/// 下边界为 None 时随新内容增长，手动向上拖动后固定在指定行。
+#[derive(Default)]
+struct LiveTrim {
+    top: i32,
+    bottom: Option<i32>,
+}
+
+impl LiveTrim {
+    fn rect(&self, width: u32, height: u32) -> RectPx {
+        let end = height as i32;
+        let top = self.top.clamp(0, end - 1);
+        let bottom = self.bottom.unwrap_or(end).clamp(top + 1, end);
+        RectPx::new(0, top, width, (bottom - top) as u32)
+    }
+}
+
 pub struct Core {
     pub source: Arc<ShmImage>,
     /// 屏幕物理尺寸（截图模式下等于图像尺寸）。
@@ -241,7 +265,7 @@ pub struct Core {
     pub logical: (u32, u32),
     /// 屏幕物理 (0, 0) 对应的图像坐标；只有长图画布会滚动。
     pub view: (i32, i32),
-    /// 长图画布：选区固定为整张图，滚轮滚动视图。
+    /// 长图画布：视窗位置固定，选区为实际导出范围。
     pub canvas: bool,
     /// 长图画布在屏幕上的窗口（屏幕物理像素），即开始长截图时的选区。
     pub window: RectPx,
@@ -257,6 +281,8 @@ pub struct Core {
     /// 仅记录分析未结束时的真实移动，首次 Enter 仍保留焦点窗口。
     pending_motion: Option<(f64, f64)>,
     pub hover: smart_select::Cursor,
+    /// 键盘微调时的指针锚点，避免手抖马上触发重新吸附。
+    nudge_anchor: Option<(f64, f64)>,
     pub ui: native_ui::EditorUi,
     pub fonts: Fonts,
     pub marks: Vec<Mark>,
@@ -283,10 +309,12 @@ pub struct Core {
     pub exit: bool,
     /// 工具栏长截图按钮发出的请求，由前端处理。
     pub longshot: Option<LongshotRequest>,
-    /// 正在滚动长截图：只显示边框和工具栏，选区内的输入交给下方窗口。
+    /// 滚动时只有预览框和工具栏接收输入，截图区域交给下方窗口。
     pub capturing: bool,
     /// 长截图期间显示在选区上方的进度文字。
     pub capture_status: String,
+    pub preview: Option<crate::stitch::Preview>,
+    live_trim: LiveTrim,
     pub dirty: bool,
     /// 需要重绘的图像区域（标注变化），由前端取走。
     pub damaged: Vec<RectPx>,
@@ -338,6 +366,7 @@ impl Core {
             hovered: false,
             pending_motion: None,
             hover: smart_select::Cursor::default(),
+            nudge_anchor: None,
             ui: {
                 let mut ui = native_ui::EditorUi::with_tools(init.settings.tools);
                 ui.editing = init.direct_edit || init.canvas;
@@ -369,6 +398,8 @@ impl Core {
             longshot: None,
             capturing: false,
             capture_status: String::new(),
+            preview: None,
+            live_trim: LiveTrim::default(),
             dirty: true,
             damaged: Vec::new(),
             source: init.source,
@@ -393,9 +424,39 @@ impl Core {
         core
     }
 
+    pub fn begin_capture(&mut self, status: String) {
+        self.live_trim = LiveTrim::default();
+        self.capturing = true;
+        self.ui.longshot = true;
+        self.capture_status = status;
+        self.dirty = true;
+    }
+
+    /// 达到拼接上限或取帧失败时，鼠标可能仍按在手柄上。
+    pub fn end_capture(&mut self) {
+        self.capturing = false;
+        self.ui.longshot = false;
+        self.capture_status.clear();
+        self.preview = None;
+        self.pointer_drag = None;
+        self.ui.pressed = None;
+        self.dirty = true;
+    }
+
+    pub fn preview_crop(&self, page: &crate::stitch::Preview) -> RectPx {
+        if self.capturing {
+            self.live_trim.rect(page.width, page.height)
+        } else {
+            self.selection
+        }
+    }
+
     /// 长截图结束：拼接结果放进原选区的位置和大小里，作为可滚动的页面继续编辑；
     /// 选区外仍显示原截图的遮罩，与普通截图编辑页一致。已有标注按选区原点平移。
     pub fn enter_canvas(&mut self, image: ShmImage) {
+        self.nudge_anchor = None;
+        self.preview = crate::stitch::Preview::from_image(&image);
+        self.ui.trim = self.preview.as_ref().map(|_| true);
         self.commit_pending();
         self.clear_ocr();
         self.picked = None;
@@ -418,10 +479,9 @@ impl Core {
         self.backdrop = Some(std::mem::replace(&mut self.source, Arc::new(image)));
         self.history_epoch = self.history_epoch.wrapping_add(1);
         self.canvas = true;
-        self.capturing = false;
-        self.ui.longshot = false;
-        self.capture_status.clear();
-        self.selection = RectPx::new(0, 0, self.source.width(), self.source.height());
+        // 停止时可能又拼进最后一帧，以最终画布的尺寸解析跟随中的下边界。
+        self.selection =
+            std::mem::take(&mut self.live_trim).rect(self.source.width(), self.source.height());
         // 页面宽度可能因逻辑坐标取整比原选区少一两个像素，窗口取二者较小值。
         self.window = RectPx::new(
             window.x,
@@ -429,9 +489,103 @@ impl Core {
             window.width.min(self.source.width()),
             window.height.min(self.source.height()),
         );
-        self.view = (-self.window.x, -self.window.y);
+        let start = self
+            .selection
+            .y
+            .min((self.source.height() - self.window.height) as i32);
+        self.view = (-self.window.x, start - self.window.y);
         self.ui.editing = true;
         self.damage(Some(self.selection));
+    }
+
+    pub fn overview(&self) -> Option<native_ui::overview::Layout> {
+        if !self.capturing
+            && (self.ui.trim != Some(true)
+                || self.ui.ocr_result.is_some()
+                || self.ui.picker.sampling)
+        {
+            return None;
+        }
+        let area = self.ui_selection();
+        let page = self.preview.as_ref()?;
+        native_ui::overview::Layout::new(
+            self.logical,
+            area,
+            self.ui.toolbar(self.logical, area),
+            (page.width, page.height),
+            self.capturing,
+        )
+    }
+
+    fn reveal_row(&mut self, row: i32) {
+        let limit = (self.source.height() as i32 - self.window.height as i32).max(0);
+        self.view.1 = (row - self.window.height as i32 / 2).clamp(0, limit) - self.window.y;
+        self.dirty = true;
+    }
+
+    // 裁剪仅修改导出矩形，画布、原像素和标注一直使用未裁剪的页面坐标。
+    fn trim_to(&mut self, top: bool, row: i32) {
+        let Some(page) = self.preview.as_ref() else {
+            return;
+        };
+        let r = self.preview_crop(page);
+        let end = page.height as i32;
+        let (a, b) = if top {
+            (row.clamp(0, r.bottom() - 1), r.bottom())
+        } else {
+            (r.y, row.clamp(r.y + 1, end))
+        };
+        if self.capturing {
+            self.live_trim.top = a;
+            self.live_trim.bottom = (b < end).then_some(b);
+            self.dirty = true;
+        } else {
+            self.selection = RectPx::new(0, a, r.width, (b - a) as u32);
+            self.reveal_row(if top { a } else { b });
+        }
+    }
+
+    fn press_overview(&mut self, position: (f64, f64)) -> bool {
+        if self.ui.menu.is_some() {
+            return false;
+        }
+        let Some(layout) = self.overview().filter(|l| l.panel.contains(position)) else {
+            return false;
+        };
+        let Some(page) = self.preview.as_ref() else {
+            return false;
+        };
+        let crop = self.preview_crop(page);
+        let height = page.height;
+        if !self.capturing {
+            self.commit_pending();
+            self.clear_ocr();
+            self.pick(None);
+        }
+        self.ui.pressed = None;
+        if layout.reset.contains(position) {
+            if self.capturing {
+                self.live_trim = LiveTrim::default();
+            } else {
+                self.selection = self.bounds();
+            }
+        } else if self.capturing
+            && self.live_trim.bottom.is_some()
+            && layout.follow().contains(position)
+        {
+            self.live_trim.bottom = None;
+        } else if let Some(top) = layout.edge(position, crop, height) {
+            self.pointer_drag = Some(PointerDrag::Trim {
+                top,
+                start: position.1,
+                origin: if top { crop.y } else { crop.bottom() },
+                ratio: height as f64 / layout.image.height as f64,
+            });
+        } else if self.canvas && layout.image.contains(position) {
+            self.reveal_row(layout.row(position.1, height));
+        }
+        self.dirty = true;
+        true
     }
 
     /// 指针进入表面。
@@ -448,6 +602,8 @@ impl Core {
 
     pub fn pointer_leave(&mut self) {
         self.pending_motion = None;
+        self.hover = Default::default();
+        self.nudge_anchor = None;
         self.ui.pointer = (-1.0, -1.0);
         self.dirty = true;
     }
@@ -458,6 +614,13 @@ impl Core {
         }
         let previous = self.ui.pointer;
         self.ui.pointer = position;
+        if let Some((x, y)) = self.nudge_anchor {
+            if (x - position.0).hypot(y - position.1) <= 2. {
+                return;
+            }
+            self.nudge_anchor = None;
+            self.dirty = true;
+        }
         if let Some(panel) = &mut self.ui.ocr_result {
             if panel.dragging {
                 panel.drag(position);
@@ -473,7 +636,7 @@ impl Core {
         } else {
             // 长图内单纯移动光标时只需更新系统指针，不必重绘页面。
             let s = self.ui_selection();
-            if !self.canvas
+            if (!self.canvas && !self.capturing)
                 || self.ui.menu.is_some()
                 || self.ui.hit(self.logical, s, previous) != self.ui.hit(self.logical, s, position)
             {
@@ -545,9 +708,11 @@ impl Core {
             return;
         }
         self.poll_candidates();
-        if steps != 0 {
+        if steps != 0 && self.pointer_drag.is_none() {
+            self.nudge_anchor = None;
             let point = self.to_physical(position);
             // 向上滚动扩大到父区域，向下缩小到子区域。
+            let old_level = self.hover.level(self.selection);
             let next = self.hover.step(
                 &self.candidates,
                 point,
@@ -555,7 +720,11 @@ impl Core {
                 self.bounds(),
                 -steps,
             );
+            self.dirty |= old_level != self.hover.level(next);
             if next != self.selection {
+                // 先滚轮再收到异步检测结果时，也要保留用户选定的层级。
+                self.hovered = true;
+                self.pending_motion = None;
                 self.selection = next;
                 self.snapped = self.selection != self.bounds();
                 self.dirty = true;
@@ -1110,6 +1279,17 @@ impl Core {
         let physical = self.to_physical(position);
         let (w, h) = (self.source.width() as i32, self.source.height() as i32);
         match drag {
+            PointerDrag::Trim {
+                top,
+                start,
+                origin,
+                ratio,
+            } => {
+                self.trim_to(
+                    top,
+                    origin.saturating_add(((position.1 - start) * ratio).round() as i32),
+                );
+            }
             PointerDrag::Select { start } => {
                 self.snapped = false;
                 self.clear_ocr();
@@ -1166,8 +1346,11 @@ impl Core {
                 if matches!(edge, 4 | 7 | 8) {
                     bottom = (bottom + dy).clamp(0, h);
                 }
-                let (l, r) = (left.min(right), left.max(right).max(left.min(right) + 1));
-                let (t, b) = (top.min(bottom), top.max(bottom).max(top.min(bottom) + 1));
+                // 对边恰好贴住屏幕末端时，最后一像素也必须留在图内。
+                let l = left.min(right).min(w - 1);
+                let t = top.min(bottom).min(h - 1);
+                let r = left.max(right).max(l + 1);
+                let b = top.max(bottom).max(t + 1);
                 self.selection = RectPx::new(l, t, (r - l) as u32, (b - t) as u32);
             }
             PointerDrag::Mark => self.update_mark(position),
@@ -1450,7 +1633,11 @@ impl Core {
             }
             Action::Cancel => self.exit = true,
             // 第一次点击开始长截图，再次点击停止；长图画布中不再嵌套长截图。
-            Action::Longshot if self.canvas => {}
+            Action::Longshot if self.canvas => {
+                if let Some(show) = self.ui.trim.as_mut() {
+                    *show = !*show;
+                }
+            }
             Action::Longshot => {
                 self.ui.menu = None;
                 self.commit_pending();
@@ -1497,6 +1684,20 @@ impl Core {
             if panel.bounds.contains(position) {
                 return Cursor::Default;
             }
+        }
+        if let Some(PointerDrag::Trim { top, .. }) = self.pointer_drag {
+            return Cursor::Resize(if top { 2 } else { 4 });
+        }
+        if let Some(layout) = self.overview()
+            && layout.panel.contains(position)
+            && self.ui.menu.is_none()
+            && let Some(page) = &self.preview
+        {
+            return match layout.edge(position, self.preview_crop(page), page.height) {
+                Some(true) => Cursor::Resize(2),
+                Some(false) => Cursor::Resize(4),
+                None => Cursor::Default,
+            };
         }
         if let Some(PointerDrag::Move { .. } | PointerDrag::MoveMark { .. }) = self.pointer_drag {
             return Cursor::Grabbing;
@@ -1645,6 +1846,7 @@ impl Core {
             Ok(candidates) => {
                 self.candidates_pending = None;
                 self.candidates = candidates;
+                self.hover.candidates_changed();
                 let motion = self.pending_motion.take();
                 if self.ui.editing
                     || self.export_pending.is_some()
@@ -1696,10 +1898,15 @@ impl Core {
     fn apply_hover(&mut self, position: (f64, f64)) {
         self.hovered = true;
         let point = self.to_physical(position);
-        let next = self
-            .hover
-            .hover(&self.candidates, point, self.selection, self.bounds());
-        if next != self.selection {
+        let old_level = self.hover.level(self.selection);
+        let next = self.hover.hover_scaled(
+            &self.candidates,
+            point,
+            self.selection,
+            self.bounds(),
+            self.scale(),
+        );
+        if next != self.selection || old_level != self.hover.level(next) {
             self.selection = next;
             self.snapped = !self.ui.editing && self.selection != self.bounds();
             self.dirty = true;
@@ -1710,7 +1917,8 @@ impl Core {
         if self.export_pending.is_some() {
             return;
         }
-        self.poll_candidates();
+        self.nudge_anchor = None;
+        // 按下时锁住屏幕上可见的选框，不能临时换成刚到达的 CV 结果。
         self.ui.error = None;
         if let Some(panel) = &mut self.ui.ocr_result {
             if let Some(hit) = panel.hit(position) {
@@ -1747,6 +1955,9 @@ impl Core {
         let screen = self.logical;
         let selected = self.ui_selection();
         let hit = self.ui.hit(screen, selected, position);
+        if hit.is_none() && self.press_overview(position) {
+            return;
+        }
         if self.capturing && !matches!(hit, Some(Action::Longshot | Action::Cancel | Action::Grip))
         {
             return;
@@ -1941,19 +2152,117 @@ impl Core {
         } else if matches!(
             drag,
             Some(PointerDrag::Select { .. } | PointerDrag::Resize { .. })
-        ) && self.selection.width > 2
-            && self.selection.height > 2
+        ) && self.selection.width > 0
+            && self.selection.height > 0
         {
-            self.ui.editing = true;
+            // 对已经调好的窄选区，点击也可确认。新拖出的框仍排除误触。
+            let click = matches!(drag,Some(PointerDrag::Select{start}) if
+                (start.0-position.0).abs().max((start.1-position.1).abs()) < 3.);
+            if click || (self.selection.width > 2 && self.selection.height > 2) {
+                self.ui.editing = true;
+            }
         }
         self.dirty = true;
+    }
+
+    /// 两种渲染后端使用同一尺寸、窗口类型和滚轮层级。
+    pub fn selection_label(&self) -> Option<(String, bool)> {
+        if self.canvas
+            || (self.ui.editing
+                && self.nudge_anchor.is_none()
+                && !matches!(self.pointer_drag, Some(PointerDrag::Resize { .. })))
+        {
+            return None;
+        }
+        let r = self.selection;
+        let dims = format!("{} × {}", r.width, r.height);
+        if self.pointer_drag.is_some() || self.nudge_anchor.is_some() {
+            return Some((dims, false));
+        }
+        let level = self.hover.level(r);
+        if !self.snapped && level.is_none() {
+            return Some((dims, false));
+        }
+        let kind = if r == self.bounds() {
+            "全屏"
+        } else if self.candidates.iter().any(|c| c.seed && c.rect == r) {
+            "窗口"
+        } else {
+            "区域"
+        };
+        let text = if let Some((i, n)) = level {
+            format!("{dims}  ·  {kind}  {i}/{n}")
+        } else {
+            format!("{dims}  ·  {kind}")
+        };
+        Some((text, true))
+    }
+
+    fn nudge_key(&mut self, direction: Direction) {
+        let op = match (self.ctrl, self.shift) {
+            (false, _) => Operation::Move,
+            (true, false) => Operation::Expand,
+            (true, true) => Operation::Shrink,
+        };
+        let pixels = if self.shift && !self.ctrl { 10 } else { 1 };
+        self.nudge(Nudge {
+            op,
+            direction,
+            pixels,
+        });
+    }
+
+    pub fn nudge(&mut self, adjustment: Nudge) -> bool {
+        if self.exit
+            || self.capturing
+            || self.selection.width == 0
+            || self.selection.height == 0
+            || self.pointer_drag.is_some()
+            || self.ui.menu.is_some()
+            || self.ui.tool != 0
+            || self.picked.is_some()
+            || self.ui.picker.sampling
+            || self.ocr_pending.is_some()
+            || self.export_pending.is_some()
+            || self.ui.ocr_result.is_some()
+            || self.text_editing
+            || self.ui.number_input.is_some()
+            || self.ui.picker.input.is_some()
+        {
+            return false;
+        }
+        if self.canvas {
+            if self.preview.is_none()
+                || adjustment.op == Operation::Move
+                || !matches!(adjustment.direction, Direction::Up | Direction::Down)
+            {
+                return false;
+            }
+            let top = adjustment.direction == Direction::Up;
+            let rect = adjustment.apply(self.selection, self.bounds());
+            self.ui.trim = Some(true);
+            self.trim_to(top, if top { rect.y } else { rect.bottom() });
+            return true;
+        }
+        let next = adjustment.apply(self.selection, self.bounds());
+        if next == self.selection {
+            return true;
+        }
+        self.dirty = true;
+        self.selection = next;
+        self.hovered = true;
+        self.pending_motion = None;
+        self.snapped = false;
+        self.hover = Default::default();
+        self.nudge_anchor = Some(self.ui.pointer);
+        true
     }
 
     pub fn key(&mut self, key: Keysym, utf8: Option<&str>) {
         if self.export_pending.is_some() {
             return;
         }
-        self.poll_candidates();
+        // 确认、保存和微调都以当前显示的选框为准。
         let (ctrl, shift) = (self.ctrl, self.shift);
         self.dirty = true;
         if let Some(panel) = &mut self.ui.ocr_result {
@@ -2068,6 +2377,10 @@ impl Core {
                     self.exit = true;
                 }
             }
+            Keysym::Left => self.nudge_key(Direction::Left),
+            Keysym::Right => self.nudge_key(Direction::Right),
+            Keysym::Up => self.nudge_key(Direction::Up),
+            Keysym::Down => self.nudge_key(Direction::Down),
             Keysym::z | Keysym::Z if ctrl && shift => self.redo(),
             Keysym::z | Keysym::Z if ctrl => self.undo(),
             Keysym::y | Keysym::Y if ctrl => self.redo(),
@@ -2079,7 +2392,10 @@ impl Core {
                 let result = self.copy();
                 self.report(result);
             }
-            Keysym::Return | Keysym::KP_Enter if !self.ui.editing => self.ui.editing = true,
+            Keysym::Return | Keysym::KP_Enter if !self.ui.editing => {
+                self.nudge_anchor = None;
+                self.ui.editing = true;
+            }
             _ => {}
         }
     }
@@ -2089,27 +2405,30 @@ pub fn selection_edge(selection: BoxF, position: (f64, f64)) -> u8 {
     let (x, y) = (position.0 as f32, position.1 as f32);
     let (left, top) = (selection.x, selection.y);
     let (right, bottom) = (left + selection.width, top + selection.height);
-    let near = |a: f32, b: f32| (a - b).abs() <= 8.0;
-    let inside_x = x >= left - 8.0 && x <= right + 8.0;
-    let inside_y = y >= top - 8.0 && y <= bottom + 8.0;
-    if near(x, left) && near(y, top) {
-        5
-    } else if near(x, right) && near(y, top) {
-        6
-    } else if near(x, right) && near(y, bottom) {
-        7
-    } else if near(x, left) && near(y, bottom) {
-        8
-    } else if near(x, left) && inside_y {
-        1
-    } else if near(y, top) && inside_x {
-        2
-    } else if near(x, right) && inside_y {
-        3
-    } else if near(y, bottom) && inside_x {
-        4
-    } else {
-        0
+    if x < left - 8. || x > right + 8. || y < top - 8. || y > bottom + 8. {
+        return 0;
+    }
+    // 窄选区两侧的热区可能重叠，按距离选边，避免总是拖到左上角。
+    let nearest = |v: f32, a: f32, b: f32| {
+        let (d1, d2) = ((v - a).abs(), (v - b).abs());
+        if d1.min(d2) > 8. {
+            0
+        } else if d1 <= d2 {
+            1
+        } else {
+            2
+        }
+    };
+    match (nearest(x, left, right), nearest(y, top, bottom)) {
+        (1, 1) => 5,
+        (2, 1) => 6,
+        (2, 2) => 7,
+        (1, 2) => 8,
+        (1, 0) => 1,
+        (0, 1) => 2,
+        (2, 0) => 3,
+        (0, 2) => 4,
+        _ => 0,
     }
 }
 
@@ -2303,8 +2622,275 @@ mod tests {
                 quality: 1.0,
                 seed: true,
                 primary: rect == LEFT,
+                layer: 0,
             })
             .to_vec()
+    }
+
+    #[test]
+    fn live_handles_pin_rows_without_changing_the_capture_region() {
+        let (mut core, _, _) = setup();
+        core.ui.editing = true;
+        core.begin_capture(String::new());
+        let image = |h| ShmImage::new(500, h, 2000).unwrap();
+        let update = |core: &mut Core, h| {
+            core.preview = crate::stitch::Preview::from_image(&image(h));
+        };
+        let crop = |c: &Core| c.preview_crop(c.preview.as_ref().unwrap());
+        let point = |c: &Core, row| {
+            let layout = c.overview().unwrap();
+            (
+                f64::from(layout.panel.x + layout.panel.width / 2.),
+                f64::from(layout.y(row, c.preview.as_ref().unwrap().height)),
+            )
+        };
+        let drag = |c: &mut Core, start, end, cursor| {
+            let from = point(c, start);
+            let to = point(c, end);
+            assert_eq!(c.cursor_for(from), cursor);
+            c.handle_press(from);
+            c.pointer_motion(to);
+            c.handle_release(to);
+            assert_eq!(c.selection, LEFT);
+            assert_eq!(c.view, (0, 0));
+        };
+        update(&mut core, 1200);
+        drag(&mut core, 0, 250, Cursor::Resize(2));
+        update(&mut core, 2400);
+        assert_eq!(crop(&core), RectPx::new(0, 250, 500, 2150));
+        drag(&mut core, 2400, 1800, Cursor::Resize(4));
+        update(&mut core, 3200);
+        assert_eq!(crop(&core), RectPx::new(0, 250, 500, 1550));
+        let button = core.overview().unwrap().follow();
+        let click = |c: &mut Core, b: BoxF| {
+            let p = (f64::from(b.x + 12.), f64::from(b.y + 12.));
+            c.handle_press(p);
+            c.handle_release(p);
+        };
+        click(&mut core, button);
+        update(&mut core, 3600);
+        assert_eq!(crop(&core), RectPx::new(0, 250, 500, 3350));
+        drag(&mut core, 3600, 3100, Cursor::Resize(4));
+        drag(&mut core, 3100, 3600, Cursor::Resize(4));
+        update(&mut core, 3900);
+        assert_eq!(crop(&core).bottom(), 3900);
+        let reset = core.overview().unwrap().reset;
+        click(&mut core, reset);
+        assert_eq!(crop(&core), RectPx::new(0, 0, 500, 3900));
+
+        drag(&mut core, 0, 900, Cursor::Resize(2));
+        drag(&mut core, 3900, 2450, Cursor::Resize(4));
+        core.end_capture();
+        core.enter_canvas(image(4050));
+        assert_eq!(core.window, LEFT);
+        assert_eq!(core.selection, RectPx::new(0, 900, 500, 1550));
+        assert_eq!(core.visible().y, 900);
+        assert_eq!(core.snapshot().source.height(), 4050);
+        let reset = core.overview().unwrap().reset;
+        click(&mut core, reset);
+        assert_eq!(core.selection, core.bounds());
+    }
+
+    #[test]
+    fn live_trim_resolves_the_last_frame_and_clears_after_failure() {
+        let (mut core, _, _) = setup();
+        core.ui.editing = true;
+        let image = |h| ShmImage::new(500, h, 2000).unwrap();
+        core.begin_capture(String::new());
+        core.preview = crate::stitch::Preview::from_image(&image(1200));
+        core.trim_to(false, 700);
+        core.trim_to(true, 1500);
+        let crop = core.preview_crop(core.preview.as_ref().unwrap());
+        assert_eq!(crop, RectPx::new(0, 699, 500, 1));
+        let layout = core.overview().unwrap();
+        let y = f64::from(layout.y(crop.y, 1200));
+        let x = f64::from(layout.panel.x + layout.panel.width / 2.);
+        assert_eq!(core.cursor_for((x - 16., y)), Cursor::Resize(2));
+        assert_eq!(core.cursor_for((x + 16., y)), Cursor::Resize(4));
+        core.handle_press((x - 16., y));
+        core.end_capture();
+        assert!(core.pointer_drag.is_none());
+        assert!(core.overview().is_none());
+        assert_eq!(core.selection, LEFT);
+        core.begin_capture(String::new());
+        core.preview = crate::stitch::Preview::from_image(&image(1500));
+        core.trim_to(true, 180);
+        core.end_capture();
+        core.enter_canvas(image(1650));
+        assert_eq!(core.selection, RectPx::new(0, 180, 500, 1470));
+    }
+
+    #[test]
+    fn longshot_handles_trim_the_export_without_destroying_pixels() {
+        let (mut core, _, _) = setup();
+        let mut page = ShmImage::new(500, 2400, 2000).unwrap();
+        for (y, row) in page.bytes_mut().chunks_exact_mut(2000).enumerate() {
+            row[..4].copy_from_slice(&[0, 0, y as u8, 255]);
+        }
+        core.enter_canvas(page);
+        let layout = core.overview().unwrap();
+        let x = f64::from(layout.image.x + layout.image.width / 2.);
+        let point = |f: f64| {
+            (
+                x,
+                f64::from(layout.image.y) + f * f64::from(layout.image.height),
+            )
+        };
+        core.handle_press(point(1.));
+        core.pointer_motion(point(0.75));
+        core.handle_release(point(0.75));
+        assert_eq!(core.selection, RectPx::new(0, 0, 500, 1800));
+        core.handle_press(point(0.));
+        core.handle_release(point(0.25));
+        assert_eq!(core.selection, RectPx::new(0, 600, 500, 1200));
+        assert!(core.nudge(Nudge {
+            op: Operation::Shrink,
+            direction: Direction::Down,
+            pixels: 7
+        }));
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.selection, RectPx::new(0, 600, 500, 1193));
+        assert_eq!(snapshot.source.height(), 2400);
+        let mut bytes = Vec::new();
+        export::encode_png(
+            &mut bytes,
+            &snapshot.source,
+            snapshot.selection,
+            &[],
+            &mut core.fonts,
+        )
+        .unwrap();
+        let png = ShmImage::read_png_bytes(&bytes).unwrap();
+        assert_eq!((png.width(), png.height()), (500, 1193));
+        assert_eq!(png.rgba(0, 0)[0], 600u32 as u8);
+        assert_eq!(png.rgba(0, 1192)[0], 1792u32 as u8);
+        let reset = (layout.reset.x as f64 + 10., layout.reset.y as f64 + 10.);
+        core.handle_press(reset);
+        core.handle_release(reset);
+        assert_eq!(core.selection, core.bounds());
+        core.set_ui_from_action(Action::Longshot);
+        assert!(core.overview().is_none());
+        core.set_ui_from_action(Action::Longshot);
+        assert!(core.overview().is_some());
+    }
+
+    #[test]
+    fn label_follows_the_same_levels_as_the_wheel() {
+        let (mut core, tx, _signal) = setup();
+        let mut items = windows();
+        items.push(Candidate {
+            rect: RectPx::new(70, 70, 160, 90),
+            seed: false,
+            primary: false,
+            quality: 0.95,
+            layer: 0,
+        });
+        tx.send(items).unwrap();
+        core.poll_candidates();
+        let p = (100., 100.);
+        core.pointer_motion(p);
+        for (step, expected) in [
+            (0, "区域  1/3"),
+            (-1, "窗口  2/3"),
+            (-1, "全屏  3/3"),
+            (1, "窗口  2/3"),
+            (1, "区域  1/3"),
+        ] {
+            if step != 0 {
+                core.axis(p, step, 15. * step as f64);
+            }
+            let (text, snap) = core.selection_label().unwrap();
+            assert!(snap && text.ends_with(expected), "{text} != {expected}");
+        }
+        core.key(Keysym::Return, None);
+        assert!(core.selection_label().is_none());
+    }
+
+    #[test]
+    fn arrows_adjust_physical_pixels_and_survive_late_detection() {
+        let (mut core, tx, _signal) = setup();
+        core.pointer_enter((100., 100.));
+        core.selection = RectPx::new(32, 30, 120, 60);
+        core.key(Keysym::Left, None);
+        core.shift = true;
+        core.key(Keysym::Down, None);
+        tx.send(windows()).unwrap();
+        core.poll_candidates();
+        core.pointer_motion((101., 101.));
+        assert_eq!(core.selection, RectPx::new(31, 40, 120, 60));
+        assert_eq!(
+            core.selection_label(),
+            Some(("120 × 60".to_string(), false))
+        );
+        core.ctrl = true;
+        core.key(Keysym::Up, None);
+        core.shift = false;
+        core.key(Keysym::Right, None);
+        assert_eq!(core.selection, RectPx::new(31, 41, 121, 59));
+        core.key(Keysym::Return, None);
+        assert!(core.selection_label().is_none());
+        core.key(Keysym::Left, None);
+        assert_eq!(core.selection, RectPx::new(30, 41, 122, 59));
+        assert!(core.selection_label().is_some());
+        core.pointer_motion((120., 120.));
+        assert!(core.selection_label().is_none());
+    }
+
+    #[test]
+    fn adjustment_stays_in_bounds_and_respects_active_tools() {
+        let (mut core, _, _) = setup();
+        core.ui.editing = true;
+        core.ctrl = true;
+        core.selection = core.bounds();
+        for key in [Keysym::Left, Keysym::Right, Keysym::Up, Keysym::Down] {
+            core.key(key, None);
+        }
+        assert_eq!(core.selection, core.bounds());
+        let pixel = RectPx::new(999, 599, 1, 1);
+        core.selection = pixel;
+        core.shift = true;
+        for key in [Keysym::Left, Keysym::Right, Keysym::Up, Keysym::Down] {
+            core.key(key, None);
+        }
+        assert_eq!(core.selection, pixel);
+        core.ctrl = false;
+        core.ui.tool = marks::PEN;
+        core.key(Keysym::Left, None);
+        core.ui.tool = 0;
+        core.canvas = true;
+        core.key(Keysym::Up, None);
+        assert_eq!(core.selection, pixel);
+    }
+
+    #[test]
+    fn click_confirms_a_single_pixel_after_keyboard_adjustment() {
+        let (mut core, _, _) = setup();
+        core.selection = RectPx::new(10, 10, 2, 1);
+        core.ctrl = true;
+        core.shift = true;
+        core.key(Keysym::Right, None);
+        core.handle_press((8., 8.));
+        core.handle_release((8., 8.));
+        assert!(core.ui.editing);
+        assert_eq!(core.selection, RectPx::new(10, 10, 1, 1));
+    }
+
+    #[test]
+    fn thin_selection_uses_nearest_corner_and_clamps_at_final_pixel() {
+        let (mut core, _, _) = setup();
+        core.ui.editing = true;
+        core.selection = RectPx::new(990, 590, 10, 10);
+        let s = core.ui_selection();
+        assert_eq!(selection_edge(s, (799., 479.)), 7);
+        assert_eq!(selection_edge(s, (792., 472.)), 5);
+        core.pointer_drag = Some(PointerDrag::Resize {
+            start: (792., 472.),
+            origin: core.selection,
+            edge: 5,
+        });
+        core.update_pointer_drag((800., 480.));
+        assert_eq!(core.selection, RectPx::new(999, 599, 1, 1));
+        assert_eq!(core.selection_label(), Some(("1 × 1".to_owned(), false)));
     }
 
     #[test]
@@ -2343,11 +2929,45 @@ mod tests {
                 quality: 1.,
                 seed: false,
                 primary: false,
+                layer: 0,
             });
             tx.send(result).unwrap();
             core.poll_candidates();
             assert_eq!(core.selection, if confirmed { RIGHT } else { control });
         }
+    }
+
+    #[test]
+    fn click_confirms_the_displayed_window_even_if_cv_just_finished() {
+        let (mut core, tx, _signal) = setup();
+        core.candidates = windows();
+        let point = (560., 240.);
+        core.pointer_motion(point);
+        let mut result = windows();
+        result.push(Candidate {
+            rect: RectPx::new(680, 280, 40, 40),
+            quality: 1.,
+            seed: false,
+            primary: false,
+            layer: 0,
+        });
+        tx.send(result).unwrap();
+        core.handle_press(point);
+        core.poll_candidates();
+        core.handle_release(point);
+        assert!(core.ui.editing);
+        assert_eq!(core.selection, RIGHT);
+    }
+
+    #[test]
+    fn wheel_before_first_motion_wins_over_pending_default() {
+        let (mut core, tx, _signal) = setup();
+        core.candidates = windows();
+        core.axis((100., 100.), -1, -15.);
+        assert_eq!(core.selection, core.bounds());
+        tx.send(windows()).unwrap();
+        core.poll_candidates();
+        assert_eq!(core.selection, core.bounds());
     }
 
     #[test]

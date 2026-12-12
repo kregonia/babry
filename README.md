@@ -26,7 +26,7 @@
 | 你的桌面 | 安装方式 |
 | --- | --- |
 | **Arch Linux** | 用 `yay -S babry-bin` 或 `paru -S babry-bin` 安装 [AUR 完整版](https://aur.archlinux.org/packages/babry-bin) |
-| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.6.2/babry-amd64-linux-v0.6.2.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.6.2/SHA256SUMS)，按下方步骤安装 |
+| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.6.3/babry-amd64-linux-v0.6.3.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.6.3/SHA256SUMS)，按下方步骤安装 |
 | **NixOS** | `nix run github:kregonia/babry` 直接截图，或 [启用 NixOS 模块](docs/guide.md#快速开始)。Flake 仅提供原生版 |
 | **自行编译** | [构建工作台与编辑器](docs/guide.md#快速开始)，或在仓库根目录运行 `cargo build --release --locked` 只构建原生版 |
 
@@ -37,12 +37,12 @@
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.6.2.tar.gz &&
-./babry-amd64-linux-v0.6.2/install.sh
+tar -xzf babry-amd64-linux-v0.6.3.tar.gz &&
+./babry-amd64-linux-v0.6.3/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.6.2/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.6.2) 仅含原生编辑器和命令行。
+安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.6.3/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.6.3) 仅含原生编辑器和命令行。
 
 </details>
 
@@ -54,9 +54,10 @@ tar -xzf babry-amd64-linux-v0.6.2.tar.gz &&
 
 | 想做什么 | 操作 |
 | --- | --- |
-| 截一张卡片 | 悬停吸附，单击确认。拖边框或角点微调，未选中工具时拖动内部可整体移动 |
+| 截一张卡片 | 悬停后向上滚到整张卡片，向下滚回内部控件。单击或按 <kbd>Enter</kbd> 确认 |
+| 微调选区 | 用方向键移动 1 像素，按住 <kbd>Ctrl</kbd> 向外扩展对应边，加按 <kbd>Shift</kbd> 向内收回。[选区快捷键](docs/guide.md#按像素微调) |
 | 标出操作顺序 | 选序号工具连续点击，或用箭头指向目标。文字工具在画布上直接输入，<kbd>Ctrl</kbd> + <kbd>Enter</kbd> 确认 |
-| 截完整页面 | 选中单个滚动区域，点长截图，缓慢向下滚动，再点一次停止。在原位置浏览、标注和导出 |
+| 截完整页面 | 选中一个滚动区域，点长截图，向下滚动时在侧边实时预览。拖动上下手柄[边截边裁](docs/guide.md#长截图预览与裁剪)，停止后仍可调整或重置 |
 | 留一份对照 | 点图钉把截图置顶。滚轮缩放，<kbd>0</kbd> 还原，<kbd>E</kbd> 重新编辑，<kbd>Esc</kbd> 关闭 |
 | 减少重复操作 | 运行 `babry --daemon`，左击托盘图标直接截图，右击打开菜单。[登录时自动启动](docs/guide.md#常驻后台加速唤起) |
 
@@ -90,7 +91,7 @@ tar -xzf babry-amd64-linux-v0.6.2.tar.gz &&
 | **Tesseract** | 使用 CPU，含简体中文与英文数据，下载约 12 MB |
 | **自定义** | 接入本地命令或 Unix Socket，可配置自己的启动、停止与状态查询命令 |
 
-**v0.6.2** 默认让当前启用的内置引擎随 Babry 启动，后续识别复用已加载的模型。在「OCR 后台」点「杀死」可释放内存，点「启动」恢复常驻。默认超时为 **3 秒**，首次加载大型模型时，等到显示「运行中」再试。
+在「常规设置」或「OCR 识别」中切换 **OCR 随 Babry 启动**，点击「保存更改」后，下次启动生效。默认开启，也可在 `[ocr]` 下设置 `autostart = false`。在「OCR 后台」点「杀死」或「启动」可立即管理当前进程。默认超时为 **3 秒**，首次加载大型模型时，等到显示「运行中」再试。[后台设置说明](docs/guide.md#ocr-后台)
 
 模型按需下载，识别在本机执行。Paddle 预设支持按设备检测 CUDA、ROCm 和 XPU，加速不可用时尝试回退 CPU。[安装条件、设备选择与后台配置](gui/README.md#ocr-引擎)
 
@@ -116,6 +117,7 @@ tar -xzf babry-amd64-linux-v0.6.2.tar.gz &&
 ```sh
 babry                       # 智能选区
 babry --screen              # 全屏截图并编辑
+babry --nudge shrink down 20 # 从当前选区或长图底部裁掉 20 像素
 babry --edit image.png      # 标注已有图片
 babry --pin-clipboard       # 把剪贴板里的图片或文字贴到桌面
 babry --settings            # 管理主题、保存位置、工具与 OCR

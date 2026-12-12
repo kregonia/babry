@@ -13,6 +13,7 @@ pub mod kde;
 pub mod marks;
 pub mod native_pin;
 pub mod native_ui;
+pub mod nudge;
 pub mod ocr;
 mod ocr_text;
 pub mod ocr_worker;

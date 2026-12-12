@@ -123,7 +123,9 @@ impl Center {
         cx: &mut Context<Self>,
     ) {
         let new = self.model.as_ref().ok().and_then(Settings::active_worker);
-        if old == new && !restart {
+        let autostart = self.model.as_ref().is_ok_and(Settings::autostart);
+        // 只改启动偏好时不干预当前进程。切换引擎时才按已保存的偏好预热。
+        if old == new && !(restart && autostart) {
             return;
         }
         self.manager.observed = None;
@@ -134,9 +136,9 @@ impl Center {
                 if old != new
                     && let Some(w) = old
                 {
-                    w.set(false)?;
+                    w.stop_managed()?;
                 }
-                if let Some(w) = new {
+                if autostart && let Some(w) = new {
                     w.set(true)?;
                 }
                 Ok(())
@@ -185,8 +187,6 @@ impl Center {
                         return Err("后台状态发生变化，请重试".into());
                     }
                     s.manager.observed = Some((worker, Ok(state)));
-                    let p = s.model.as_mut().map_err(|e| e.clone())?;
-                    p.save_background(start)?;
                     Ok("")
                 });
                 s.finish_ocr(result, cx);
@@ -293,7 +293,6 @@ impl Center {
                         .iter()
                         .position(|p| p.engine == Some(engine));
                     p.draft.ocr_enabled = Some(true);
-                    p.draft.background = true;
                     if pending {
                         return Ok("已安装，请保存更改以启用");
                     }
@@ -458,7 +457,6 @@ impl Center {
                                 if let Ok(p) = &mut s.model {
                                     p.draft.catalog.active = Some(i);
                                     p.draft.ocr_enabled = Some(true);
-                                    p.draft.background = true;
                                 }
                                 s.changed(cx);
                             }),
@@ -533,7 +531,7 @@ impl Center {
                     .child(text("~/.config/babry/ocr/", 11.5, t.muted).flex_1())
                     .child(button(
                         "new-ocr",
-                        "＋ 自定义 OCR",
+                        "+ 自定义 OCR",
                         false,
                         t,
                         cx.listener(|s, _, _, cx| s.edit_profile(None, cx)),
@@ -566,7 +564,12 @@ impl Center {
         );
         col()
             .gap(px(10.))
-            .child(group(t).child(self.worker_row(p, t, cx)))
+            .child(
+                group(t)
+                    .child(self.ocr_autostart_row(p, t, cx))
+                    .child(divider(t))
+                    .child(self.worker_row(p, t, cx)),
+            )
             .child(section("识别引擎 · 推理设备", list, t))
             .child(
                 group(t)
@@ -574,11 +577,6 @@ impl Center {
                     .child(divider(t))
                     .child(timeout),
             )
-            .child(text(
-                "当前引擎默认随 Babry 启动并常驻。手动停止后可再次启动。",
-                11.5,
-                t.muted,
-            ))
     }
 }
 

@@ -255,7 +255,11 @@ fn run_command(
     let mut cmd = build_command(spec, image_path, config.input)?;
     cmd.env(
         "BABRY_OCR_BACKGROUND",
-        if config.background { "1" } else { "0" },
+        if crate::ocr_worker::Worker::use_background(config) {
+            "1"
+        } else {
+            "0"
+        },
     )
     .env("BABRY_OCR_WIDTH", width.to_string())
     .env("BABRY_OCR_HEIGHT", height.to_string())

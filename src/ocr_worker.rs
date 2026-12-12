@@ -80,10 +80,17 @@ impl Controls {
         Ok(self.tracked_pid()?.is_some())
     }
 
-    fn change(&self, start: bool) -> io::Result<()> {
+    fn change(&self, start: bool, managed_only: bool) -> io::Result<()> {
         let path = self.state_file()?;
         let _guard = locked(&path.with_extension("lock"))?;
+        // 自动清理只处理 Babry 启动的服务，不停止用户自行运行的自定义引擎。
+        if managed_only && !path.is_file() {
+            return Ok(());
+        }
         if self.running()? == start {
+            if !start {
+                let _ = fs::remove_file(path);
+            }
             return Ok(());
         }
         if start && self.status.is_none() {
@@ -119,7 +126,10 @@ impl Controls {
             )));
         }
         wait_for(|| Ok(self.running()? == start))?;
-        if !start {
+        if start {
+            // status_command 可能管理独立的服务，无法用子进程 PID 记录归属。
+            fs::write(path, "managed")?;
+        } else {
             let _ = fs::remove_file(path);
         }
         Ok(())
@@ -200,11 +210,34 @@ impl Worker {
             && fs::read_to_string(dir.join(".babry-ocr")).ok()? == id)
             .then(|| Self::Builtin(dir.into()))
     }
-    pub fn active(config: &OcrConfig) -> Option<Self> {
-        if config.is_available() && config.background {
+    pub fn enabled(config: &OcrConfig) -> Option<Self> {
+        if config.is_available() {
             Self::configured(config)
         } else {
             None
+        }
+    }
+    fn for_startup(config: &OcrConfig) -> Option<Self> {
+        if config.autostart {
+            Self::enabled(config)
+        } else {
+            None
+        }
+    }
+
+    /// 按次识别也要复用手动启动的内置引擎。停止后仅执行本次识别，
+    /// 不让适配器按持久化的自启动偏好重新拉起常驻进程。
+    pub(crate) fn use_background(config: &OcrConfig) -> bool {
+        match Self::configured(config) {
+            Some(Self::Builtin(dir)) => busy(&dir).unwrap_or(false),
+            _ => config.autostart,
+        }
+    }
+
+    pub fn stop_managed(&self) -> io::Result<()> {
+        match self {
+            Self::Custom(c) => c.change(false, true),
+            Self::Builtin(dir) => stop_builtin(dir),
         }
     }
     pub fn state(&self) -> io::Result<State> {
@@ -229,7 +262,7 @@ impl Worker {
 
     pub fn set(&self, start: bool) -> io::Result<()> {
         match self {
-            Self::Custom(c) => c.change(start),
+            Self::Custom(c) => c.change(start, false),
             Self::Builtin(dir) if !start => stop_builtin(dir),
             Self::Builtin(dir) => {
                 let _guard = locked(&dir.join("control.lock"))?;
@@ -327,13 +360,30 @@ fn upgrade(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// 同一常驻会话只在启动时预热一次。手动停止后，打开设置、由工作台
+/// 进入截图或由后台接收下一次截图请求，都不应擅自重启 OCR。
 pub fn launch(config: &OcrConfig) {
-    if let Some(worker) = Worker::active(config) {
+    if std::env::var_os("BABRY_PANEL_HANDOFF").is_none()
+        && let Some(worker) = Worker::for_startup(config)
+    {
         thread::spawn(move || {
-            if let Err(e) = worker.set(true) {
-                eprintln!("Babry OCR: {e}");
+            if matches!(
+                crate::daemon::send(&crate::daemon::Request::Status),
+                Ok(None)
+            ) {
+                start(worker);
             }
         });
+    }
+}
+
+pub fn launch_daemon(config: &OcrConfig) -> Option<thread::JoinHandle<()>> {
+    Worker::for_startup(config).map(|worker| thread::spawn(move || start(worker)))
+}
+
+fn start(worker: Worker) {
+    if let Err(e) = worker.set(true) {
+        eprintln!("Babry OCR: {e}");
     }
 }
 
@@ -351,13 +401,15 @@ mod tests {
             controls: Controls::parse(Some("start"), Some("stop"), None).unwrap(),
             ..Default::default()
         };
-        assert!(Worker::active(&cfg).is_some());
+        assert!(Worker::for_startup(&cfg).is_some());
         cfg.enabled = Some(false);
-        assert!(Worker::active(&cfg).is_none());
+        assert!(Worker::for_startup(&cfg).is_none());
+        assert!(Worker::enabled(&cfg).is_none());
         cfg.enabled = Some(true);
-        cfg.background = false;
-        assert!(Worker::active(&cfg).is_none());
-        assert!(Worker::configured(&cfg).is_some());
+        cfg.autostart = false;
+        assert!(Worker::for_startup(&cfg).is_none());
+        assert!(Worker::enabled(&cfg).is_some());
+        assert!(launch_daemon(&cfg).is_none());
     }
 
     #[test]

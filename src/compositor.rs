@@ -286,6 +286,7 @@ struct NiriTile {
     offset: (f64, f64),
     window: (f64, f64),
     exact: Option<(f64, f64)>,
+    floating: bool,
     focused: bool,
 }
 
@@ -410,6 +411,10 @@ pub struct WindowSeed {
     /// 相对于 `inner` 向四个方向扩展的物理像素 `[left, top, right, bottom]`。
     pub outer_pad: [u32; 4],
     pub prefer_outer: bool,
+    /// 合成器给了精确位置时，不允许图像对齐将其移到另一个相似窗口。
+    pub exact_position: bool,
+    /// 浮窗按从前到后的顺序传给检测器，独立于平铺窗口的几何重建。
+    pub floating: bool,
 }
 
 impl WindowSeed {
@@ -419,6 +424,8 @@ impl WindowSeed {
             inner: rect,
             outer_pad: [0; 4],
             prefer_outer: false,
+            exact_position: false,
+            floating: false,
         }
     }
 
@@ -904,9 +911,20 @@ fn build_niri_seed(
     let to_edges = |lx: f64, ly: f64, lw: f64, lh: f64| -> (i32, i32, i32, i32) {
         let left = (lx * sx).round() as i32;
         let top = (ly * sy).round() as i32;
-        let width = (lw * sx).round().max(0.0) as i32;
-        let height = (lh * sy).round().max(0.0) as i32;
-        (left, top, left + width, top + height)
+        // 旧版 niri 的居中位置是估值，可能刚好落在半像素上。误差不能
+        // 传给已知的物理宽高，否则 1673px 的窗口会被扩成 1674px。
+        if tile.exact.is_none() {
+            return (
+                left,
+                top,
+                left + (lw * sx).round() as i32,
+                top + (lh * sy).round() as i32,
+            );
+        }
+        // 精确坐标下，共用一条逻辑边的窗口必须得到同一个物理像素坐标。
+        let right = ((lx + lw) * sx).round() as i32;
+        let bottom = ((ly + lh) * sy).round() as i32;
+        (left, top, right, bottom)
     };
     let (il, it, ir, ib) = to_edges(ix_l, iy_l, iw_l, ih_l);
     let (ol, ot, or, ob) = to_edges(ox_l, oy_l, ow_l, oh_l);
@@ -949,6 +967,8 @@ fn build_niri_seed(
         inner,
         outer_pad,
         prefer_outer: include_border,
+        exact_position: tile.exact.is_some(),
+        floating: tile.floating,
     })
 }
 
@@ -965,6 +985,63 @@ pub fn window_seeds(output: &OutputInfo, physical: (u32, u32)) -> Vec<WindowSeed
     window_seeds_with_config(output, physical, &niri_config)
 }
 
+fn hypr_seeds(
+    clients: &[Value],
+    monitor: Option<&Value>,
+    output: &OutputInfo,
+    bounds: RectPx,
+) -> Vec<WindowSeed> {
+    let active = monitor.and_then(|m| m["activeWorkspace"]["id"].as_i64());
+    let special = monitor
+        .and_then(|m| m["specialWorkspace"]["id"].as_i64())
+        .filter(|id| *id != 0);
+    let mut visible: Vec<_> = clients
+        .iter()
+        .filter(|w| {
+            if w["hidden"] == true || w["mapped"] == false {
+                return false;
+            }
+            let workspace = w["workspace"]["id"].as_i64();
+            w["pinned"] == true
+                || active.is_none()
+                || workspace.is_none()
+                || workspace == active
+                || workspace == special
+        })
+        .collect();
+    visible.sort_by_key(|w| {
+        (
+            w["focused"] != true,
+            w["focusHistoryID"].as_u64().unwrap_or(u64::MAX),
+        )
+    });
+    let sx = f64::from(bounds.width) / f64::from(output.width);
+    let sy = f64::from(bounds.height) / f64::from(output.height);
+    visible
+        .into_iter()
+        .filter_map(|w| {
+            let x = w["at"][0].as_f64()? - f64::from(output.x);
+            let y = w["at"][1].as_f64()? - f64::from(output.y);
+            let left = (x * sx).round() as i32;
+            let top = (y * sy).round() as i32;
+            let right = ((x + w["size"][0].as_f64()?) * sx).round() as i32;
+            let bottom = ((y + w["size"][1].as_f64()?) * sy).round() as i32;
+            let rect = RectPx::new(
+                left,
+                top,
+                right.saturating_sub(left).max(0) as u32,
+                bottom.saturating_sub(top).max(0) as u32,
+            )
+            .clamp_to(bounds);
+            (rect.width > 2 && rect.height > 2).then_some(WindowSeed {
+                exact_position: true,
+                floating: w["floating"] == true || w["pinned"] == true,
+                ..WindowSeed::plain(rect)
+            })
+        })
+        .collect()
+}
+
 pub fn window_seeds_with_config(
     output: &OutputInfo,
     physical: (u32, u32),
@@ -974,60 +1051,47 @@ pub fn window_seeds_with_config(
     let sy = physical.1 as f64 / f64::from(output.height);
     let bounds = RectPx::new(0, 0, physical.0, physical.1);
     let mut seeds = Vec::new();
-    let mut add = |x: f64, y: f64, w: f64, h: f64| {
-        let rect = RectPx::new(
-            ((x - f64::from(output.x)) * sx).round() as i32,
-            ((y - f64::from(output.y)) * sy).round() as i32,
-            (w * sx).round().max(0.) as u32,
-            (h * sy).round().max(0.) as u32,
-        )
-        .clamp_to(bounds);
-        if rect.width > 2 && rect.height > 2 {
-            seeds.push(WindowSeed::plain(rect));
-        }
-    };
     match Backend::detect() {
         Ok(Backend::Hyprland) => {
-            if let Ok(v) = hypr_query("clients")
-                && let Some(list) = v.as_array()
+            if let Ok(clients) = hypr_query("clients")
+                && let Some(list) = clients.as_array()
             {
-                // 焦点窗口排在最前，作为默认选择。
-                let mut visible: Vec<&Value> = list
-                    .iter()
-                    .filter(|w| w["hidden"] != true && w["mapped"] != false)
-                    .collect();
-                visible.sort_by_key(|w| w["focused"] != true);
-                for w in visible {
-                    if let (Some(x), Some(y), Some(width), Some(height)) = (
-                        w["at"][0].as_f64(),
-                        w["at"][1].as_f64(),
-                        w["size"][0].as_f64(),
-                        w["size"][1].as_f64(),
-                    ) {
-                        add(x, y, width, height)
-                    }
-                }
+                let monitors = hypr_query("monitors").unwrap_or_default();
+                let monitor = monitors
+                    .as_array()
+                    .and_then(|all| all.iter().find(|m| m["name"] == output.name));
+                seeds = hypr_seeds(list, monitor, output, bounds);
             }
         }
         Ok(Backend::Niri) => {
             let layout_config = resolve_niri_layout();
             let external_ring = resolve_niri_external_ring(niri_config, &layout_config);
             // 只取截图输出上当前活动工作区的窗口，避免其他显示器的坐标混入。
-            let workspace = niri_query("Workspaces").ok().and_then(|v| {
-                v["Workspaces"].as_array().and_then(|list| {
-                    list.iter()
-                        .find(|w| w["output"] == output.name.as_str() && w["is_active"] == true)
-                        .and_then(|w| w["id"].as_u64())
-                })
-            });
+            let workspaces = niri_query("Workspaces").unwrap_or_default();
+            let Some(workspace) = workspaces["Workspaces"].as_array().and_then(|list| {
+                list.iter()
+                    .find(|w| w["output"] == output.name && w["is_active"] == true)
+            }) else {
+                // IPC 查询失败时只使用当前截图，不能引入其他工作区的隐藏窗口。
+                return seeds;
+            };
+            let Some(id) = workspace["id"].as_u64() else {
+                return seeds;
+            };
             let mut tiles = Vec::new();
             if let Ok(v) = niri_query("Windows")
                 && let Some(list) = v["Windows"].as_array()
             {
-                for window in list {
-                    if workspace.is_some() && window["workspace_id"].as_u64() != workspace {
-                        continue;
-                    }
+                let mut visible: Vec<_> = list
+                    .iter()
+                    .filter(|w| w["workspace_id"].as_u64() == Some(id))
+                    .collect();
+                // IPC 不给出完整的 Z 序。多个浮窗按最近焦点时间估计前后顺序。
+                visible.sort_by_key(|w| {
+                    let time = &w["focus_timestamp"];
+                    std::cmp::Reverse((time["secs"].as_u64(), time["nanos"].as_u64()))
+                });
+                for window in visible {
                     let layout = &window["layout"];
                     let (Some(width), Some(height)) = (
                         layout["tile_size"][0].as_f64(),
@@ -1061,6 +1125,10 @@ pub fn window_seeds_with_config(
                     let exact = layout["tile_pos_in_workspace_view"][0]
                         .as_f64()
                         .zip(layout["tile_pos_in_workspace_view"][1].as_f64());
+                    let floating = window["is_floating"] == true;
+                    if floating && exact.is_none() {
+                        continue;
+                    }
                     tiles.push(NiriTile {
                         column,
                         row,
@@ -1069,7 +1137,10 @@ pub fn window_seeds_with_config(
                         offset,
                         window: window_size,
                         exact,
-                        focused: window["is_focused"] == true,
+                        floating,
+                        focused: window["is_focused"] == true
+                            || (workspace["active_window_id"].is_u64()
+                                && workspace["active_window_id"] == window["id"]),
                     });
                 }
             }
@@ -1112,8 +1183,81 @@ mod tests {
             offset: (0.0, 0.0),
             window: (width, height),
             exact: None,
+            floating: false,
             focused,
         }
+    }
+
+    #[test]
+    fn centered_estimate_preserves_the_reported_physical_size() {
+        let focused = tile(2, 1338.4, 1086.4, true);
+        let seed = build_niri_seed(
+            &focused,
+            ((2048. - 1338.4) / 2., 49.6, 1338.4, 1086.4),
+            (2048., 1152.),
+            (1.25, 1.25),
+            RectPx::new(0, 0, 2560, 1440),
+            4.,
+            true,
+        )
+        .unwrap();
+        assert_eq!((seed.inner.width, seed.inner.height), (1673, 1358));
+        assert_eq!(seed.outer_pad, [5; 4]);
+    }
+
+    #[test]
+    fn exact_fractional_neighbors_share_one_edge() {
+        let mut a = tile(1, 101., 80., true);
+        a.exact = Some((1., 1.));
+        let mut b = tile(2, 100., 80., false);
+        b.exact = Some((102., 1.));
+        let get = |t: &NiriTile| {
+            let (x, y) = t.exact.unwrap();
+            build_niri_seed(
+                t,
+                (x, y, t.width, t.height),
+                (400., 240.),
+                (1.25, 1.25),
+                RectPx::new(0, 0, 500, 300),
+                0.,
+                false,
+            )
+            .unwrap()
+        };
+        assert_eq!(get(&a).inner.right(), get(&b).inner.x);
+        assert!(get(&a).exact_position);
+    }
+
+    #[test]
+    fn hyprland_filters_hidden_workspaces_and_preserves_special_and_pinned_windows() {
+        let monitor = serde_json::json!({"activeWorkspace":{"id":2},"specialWorkspace":{"id":-98}});
+        let output = OutputInfo {
+            name: "DP-1".into(),
+            width: 800,
+            height: 600,
+            x: 800,
+            y: 0,
+            scale: 1.25,
+            focused: true,
+        };
+        let clients = serde_json::json!([
+            {"at":[800,0],"size":[100,80],"workspace":{"id":1}},
+            {"at":[800,0],"size":[100,80],"workspace":{"id":2},"hidden":true},
+            {"at":[810,0],"size":[100,80],"workspace":{"id":2},"focusHistoryID":2},
+            {"at":[900,0],"size":[100,80],"workspace":{"id":-98},"focusHistoryID":0,"floating":true},
+            {"at":[980,0],"size":[100,80],"workspace":{"id":1},"pinned":true},
+            {"at":[100,0],"size":[100,80],"workspace":{"id":2}}
+        ]);
+        let seeds = hypr_seeds(
+            clients.as_array().unwrap(),
+            Some(&monitor),
+            &output,
+            RectPx::new(0, 0, 1000, 750),
+        );
+        assert_eq!(seeds.len(), 3);
+        assert_eq!(seeds[0].inner.x, 125);
+        assert!(seeds[0].floating && seeds[2].floating);
+        assert!(seeds.iter().all(|s| s.exact_position));
     }
 
     #[test]

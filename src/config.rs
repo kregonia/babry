@@ -220,7 +220,8 @@ pub enum OcrAfterCopy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrConfig {
-    pub background: bool,
+    /// 仅决定是否随 Babry 启动，当前进程状态由 OCR 后台管理器检测。
+    pub autostart: bool,
     pub controls: Option<crate::ocr_worker::Controls>,
     pub enabled: Option<bool>,
     pub command: Option<OcrCommand>,
@@ -234,7 +235,7 @@ pub struct OcrConfig {
 impl Default for OcrConfig {
     fn default() -> Self {
         Self {
-            background: true,
+            autostart: true,
             controls: None,
             enabled: None,
             command: None,
@@ -345,8 +346,14 @@ fn parse_ocr_config(
     let base = path.parent().expect("config file has a directory");
     let mut config = OcrConfig::default();
 
-    if let Some(value) = ocr_table.get("background") {
-        config.background = value.as_bool().ok_or("ocr.background 必须是布尔值")?;
+    // 0.6.2 通过 background 记录用户上一次的手动启停选择。
+    for key in ["autostart", "background"] {
+        if let Some(value) = ocr_table.get(key) {
+            config.autostart = value
+                .as_bool()
+                .ok_or_else(|| format!("ocr.{key} 必须是布尔值"))?;
+            break;
+        }
     }
     let field = |name| -> Result<Option<&str>, String> {
         ocr_table
@@ -1136,6 +1143,26 @@ mod tests {
     }
 
     #[test]
+    fn ocr_autostart_defaults_on_and_honors_legacy_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (settings, expected) in [
+            ("", true),
+            ("autostart = true", true),
+            ("autostart = false", false),
+            ("background = false", false),
+            ("background = true\nautostart = false", false),
+            ("autostart = true\nbackground = false", true),
+        ] {
+            fs::write(&path, format!("[ocr]\ncommand = 'reader'\n{settings}")).unwrap();
+            let config = read_ocr_config(Some(&path), None).unwrap();
+            assert_eq!(config.autostart, expected, "{settings}");
+            assert!(config.is_available());
+            assert_eq!(config.timeout_ms, 3_000);
+        }
+    }
+
+    #[test]
     fn ocr_config_is_hidden_by_default_and_validates_backends() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
@@ -1198,6 +1225,8 @@ mod tests {
 
         for invalid in [
             "ocr = 1",
+            "[ocr]\nautostart = 'false'",
+            "[ocr]\nbackground = 0",
             "[ocr]\nenabled = true",
             "[ocr]\ncommand = []",
             "[ocr]\ncommand = 'ocr'\nsocket = '/tmp/a.sock'",

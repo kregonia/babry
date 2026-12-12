@@ -30,7 +30,10 @@ use smithay_client_toolkit::{
     },
     subcompositor::SubcompositorState,
 };
-use std::os::fd::AsFd;
+use std::{
+    os::fd::AsFd,
+    time::{Duration, Instant},
+};
 use tiny_skia::PixmapMut;
 
 /// 逻辑坐标矩形 (x, y, width, height)。
@@ -331,6 +334,41 @@ struct ToolbarKey {
     selection: RectPx,
 }
 
+/// 选区边界始终对应导出矩形，只有手柄和标签做短暂的缓动。
+#[derive(Default)]
+struct SnapMotion {
+    last: Option<RectPx>,
+    started: Option<Instant>,
+}
+
+impl SnapMotion {
+    fn update(&mut self, selection: RectPx, snapped: bool, now: Instant) -> f32 {
+        let previous = self.last.replace(selection);
+        if !snapped {
+            self.started = None;
+        } else if previous.is_some_and(|r| {
+            // 后台把初始窗口校正一两个像素时，不要让角点无故跳动。
+            r.x.abs_diff(selection.x) > 2
+                || r.y.abs_diff(selection.y) > 2
+                || r.right().abs_diff(selection.right()) > 2
+                || r.bottom().abs_diff(selection.bottom()) > 2
+        }) {
+            self.started = Some(now);
+        }
+        let Some(start) = self.started else {
+            return 0.;
+        };
+        let duration = Duration::from_millis(110);
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= duration {
+            self.started = None;
+            return 0.;
+        }
+        let t = elapsed.as_secs_f32() / duration.as_secs_f32();
+        (1. - t) * (1. - t)
+    }
+}
+
 pub struct Scene {
     pub logical: (u32, u32),
     pub physical: (u32, u32),
@@ -352,6 +390,7 @@ pub struct Scene {
     borders: Vec<Plane>,
     handles: Vec<Plane>,
     label: Panel,
+    snap_motion: SnapMotion,
     toolbar: Panel,
     menu: Panel,
     tooltip: Panel,
@@ -368,7 +407,7 @@ pub struct Scene {
 
 pub struct SceneInput<'a> {
     pub selection: RectPx,
-    pub snapped: bool,
+    pub label: Option<(String, bool)>,
     pub ui: &'a EditorUi,
     pub marks: &'a [Mark],
     pub committed: usize,
@@ -577,6 +616,7 @@ impl Scene {
             tiles,
             preview_cache: marks::PreviewCache::default(),
             label_key: None,
+            snap_motion: SnapMotion::default(),
             toolbar_key: None,
             menu_key: None,
             tooltip_key: None,
@@ -702,7 +742,7 @@ impl Scene {
     ) -> Result<(bool, bool, Option<String>), String> {
         let SceneInput {
             selection,
-            snapped,
+            label,
             ui,
             marks,
             committed,
@@ -721,20 +761,14 @@ impl Scene {
             physical: self.physical,
             logical: self.logical,
         };
-        let mut changed = self.place_selection(s);
+        let active = label.as_ref().is_some_and(|(_, snap)| *snap);
+        let ease = self.snap_motion.update(selection, active, Instant::now());
+        let mut changed = self.place_selection(s, (3. * ease).round() as i32);
         let mut complete = true;
         let scale = self.scale;
 
-        if ui.editing {
-            changed |= self.label.hide();
-            self.label_key = None;
-        } else {
-            let text = if snapped {
-                format!("{} × {} · 已吸附", selection.width, selection.height)
-            } else {
-                format!("{} × {}", selection.width, selection.height)
-            };
-            let b = native_ui::label_box(s, &text, fonts, self.grid());
+        if let Some((text, snapped)) = label {
+            let b = native_ui::selection_label_box(s, &text, fonts, ui, self.logical);
             let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
             let key = (text.clone(), snapped, ui.dark, rect, selection);
             if self.label_key.as_ref() != Some(&key) {
@@ -762,6 +796,17 @@ impl Scene {
                     complete = false;
                 }
             }
+            // 仅改变缓存标签的位置，不在过渡期间每帧重新光栅化文字。
+            if complete {
+                let offset = if b.y < s.y { 6. } else { -6. };
+                changed |= self
+                    .label
+                    .plane
+                    .move_to(rect.0, rect.1 + (offset * ease).round() as i32);
+            }
+        } else {
+            changed |= self.label.hide();
+            self.label_key = None;
         }
 
         if ui.editing && !ui.picker.sampling {
@@ -942,7 +987,11 @@ impl Scene {
         Ok((changed, complete, preview_error))
     }
 
-    fn place_selection(&mut self, s: BoxF) -> bool {
+    pub fn animating(&self) -> bool {
+        self.snap_motion.started.is_some()
+    }
+
+    fn place_selection(&mut self, s: BoxF, pulse: i32) -> bool {
         let (lw, lh) = (self.logical.0 as i32, self.logical.1 as i32);
         let l = (s.x.floor() as i32).clamp(0, lw);
         let t = (s.y.floor() as i32).clamp(0, lh);
@@ -973,10 +1022,10 @@ impl Scene {
             changed |= plane.show_solid(
                 buffer.wl_buffer(),
                 (
-                    (b.x - 1.0).round() as i32,
-                    (b.y - 1.0).round() as i32,
-                    size.0,
-                    size.1,
+                    (b.x - 1.0).round() as i32 - pulse,
+                    (b.y - 1.0).round() as i32 - pulse,
+                    size.0 + pulse * 2,
+                    size.1 + pulse * 2,
                 ),
             );
         }
@@ -1115,6 +1164,28 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snap_motion_restarts_on_a_new_target_and_stops_while_dragging() {
+        let a = RectPx::new(10, 20, 70, 100);
+        let b = RectPx::new(100, 100, 400, 200);
+        let mut animation = SnapMotion::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(animation.update(a, true, start), 0.);
+        assert_eq!(
+            animation.update(RectPx { x: a.x + 1, ..a }, true, at(5)),
+            0.
+        );
+        assert_eq!(animation.update(b, true, at(10)), 1.);
+        assert_eq!(animation.update(b, true, at(65)), 0.25);
+        assert_eq!(animation.update(a, true, at(70)), 1.);
+        assert_eq!(animation.update(a, true, at(180)), 0.);
+        assert!(animation.started.is_none());
+        assert_eq!(animation.update(b, true, at(190)), 1.);
+        assert_eq!(animation.update(b, false, at(195)), 0.);
+        assert!(animation.started.is_none());
+    }
 
     #[test]
     fn fractional_tiles_share_quantized_edges_and_keep_sampling_pixels() {
