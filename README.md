@@ -4,12 +4,14 @@
   <p><b>把鼠标移到想截的地方，滚轮换范围，单击开始标注。</b></p>
   <p>为 Linux 桌面打造的截图工具，支持智能选区、滚动长截图、贴图和本地文字识别。</p>
   <p>
+    <a href="https://babry.kregonia.shop"><img src="https://img.shields.io/badge/官网-babry.kregonia.shop-357cc2" alt="Babry 官网"></a>
     <a href="https://github.com/kregonia/babry/releases/latest"><img src="https://img.shields.io/github/v/release/kregonia/babry?label=Babry&amp;color=e71a5a" alt="最新版本"></a>
     <a href="https://aur.archlinux.org/packages/babry-bin"><img src="https://img.shields.io/aur/version/babry-bin?label=AUR&amp;color=267abb" alt="AUR babry-bin"></a>
     <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-b85838" alt="Rust 2024"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-626a80" alt="Apache 2.0"></a>
   </p>
   <p>
+    <a href="https://babry.kregonia.shop">官方网站</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="#从选区到贴图">截图与标注</a> ·
     <a href="#本地文字识别">本地 OCR</a> ·
@@ -141,4 +143,4 @@ Babry 使用 Rust。原生编辑器负责捕获、智能选区和标注，图形
 
 遇到问题时，请在 [Issues](https://github.com/kregonia/babry/issues) 附上 `babry --version`、桌面环境、显示器缩放和复现步骤。选区误判可以用 `babry --debug-selection screenshot.png /tmp/babry-cv` 导出候选框。分享诊断图片前请先检查隐私内容。
 
-[Apache License 2.0](LICENSE) · [版本记录](https://github.com/kregonia/babry/releases)
+[官方网站](https://babry.kregonia.shop) · [Apache License 2.0](LICENSE) · [版本记录](https://github.com/kregonia/babry/releases)
