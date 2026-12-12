@@ -232,6 +232,7 @@ fn capture_session(
     }
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
     let (settings, niri_config) = config::EditorSettings::load(true)?;
+    babry::ocr_worker::launch(&settings.ocr);
     let full = babry::core::RectPx::new(0, 0, source.width(), source.height());
     let source = Arc::new(source);
     let (candidates, selection) = if direct_edit {
@@ -331,6 +332,7 @@ fn edit_image_session(
     let selected = compositor::select_output(&outputs, output.as_deref())?;
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
     let (settings, _) = config::EditorSettings::load(false)?;
+    babry::ocr_worker::launch(&settings.ocr);
     let selection = babry::core::RectPx::new(0, 0, source.width(), source.height());
     launch_editor(EditorLaunch {
         source,
@@ -537,6 +539,9 @@ fn install_desktop() -> Result<(), String> {
 fn run_daemon() -> Result<(), String> {
     let _ = babry::desktop::ensure_installed();
     let server = daemon::Server::bind()?;
+    if let Ok(config) = config::resolve_ocr_config() {
+        babry::ocr_worker::launch(&config);
+    }
     let busy = Arc::new(AtomicBool::new(false));
     let current = std::env::current_exe().map_err(|error| error.to_string())?;
     let tray = babry::tray::spawn(current.clone());
@@ -601,6 +606,12 @@ fn run_daemon() -> Result<(), String> {
     });
     if let Some(tray) = tray {
         tray.shutdown();
+    }
+    if let Ok(config) = config::resolve_ocr_config()
+        && let Some(worker) = babry::ocr_worker::Worker::active(&config)
+        && let Err(e) = worker.set(false)
+    {
+        eprintln!("Babry OCR: {e}");
     }
     result
 }

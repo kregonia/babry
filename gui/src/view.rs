@@ -149,6 +149,9 @@ impl Center {
         self.manager.confirm = None;
         self.manager.picker = None;
         self.page = page;
+        if page == Page::Ocr {
+            self.watch_worker(cx);
+        }
         self.sliding = false;
         if page == Page::Home {
             self.daemon = daemon_state();
@@ -161,12 +164,19 @@ impl Center {
         cx.notify();
     }
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.manager.busy {
+            return;
+        }
+        let old = self.model.as_ref().ok().and_then(Settings::active_worker);
         let result = match &mut self.model {
             Ok(p) => p.save(),
             Err(e) => Err(e.clone()),
         };
         self.error = result.is_err();
         self.status = result.map_or_else(|e| e, |()| "已保存".into());
+        if !self.error {
+            self.sync_worker(old, false, cx);
+        }
         w.focus(&self.focus);
         cx.notify();
     }
@@ -260,8 +270,23 @@ impl Center {
             .border_r_1()
             .border_color(rgb(t.line))
             .px(px(8.))
-            .pt(px(18.))
-            .child(group_name("工作区"))
+            .pt(px(8.))
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(24.))
+                    .px(px(6.))
+                    .gap(px(5.))
+                    .mb(px(6.))
+                    .child(
+                        gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(
+                            crate::icons::LOGO.into(),
+                        )))
+                        .size(px(24.))
+                        .flex_none(),
+                    )
+                    .child(strong("Babry", 16., t.ink)),
+            )
             .child(nav(Page::Home))
             .child(div().h(px(16.)).flex_none())
             .child(group_name("偏好设置"))

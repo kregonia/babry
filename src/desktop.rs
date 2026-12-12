@@ -149,6 +149,20 @@ fn existing_exec_target(desktop_file: &Path) -> Option<PathBuf> {
     }
 }
 
+// Only refresh the unmodified legacy icon. Leave user artwork and links alone.
+const LEGACY_ICON: &[u8] = include_bytes!("../tests/fixtures/babry-mark-v0.6.1.svg");
+
+fn needs_icon(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            meta.is_file()
+                && meta.len() == LEGACY_ICON.len() as u64
+                && fs::read(path).is_ok_and(|bytes| bytes == LEGACY_ICON)
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 fn install_into(data_dir: &Path, exec_path: &Path, force: bool) -> Result<Option<PathBuf>, String> {
     let icon_path = data_dir
         .join("icons/hicolor/scalable/apps")
@@ -158,7 +172,7 @@ fn install_into(data_dir: &Path, exec_path: &Path, force: bool) -> Result<Option
         .join(format!("{APP_ID}.desktop"));
 
     let mut updated = false;
-    if force || !icon_path.exists() {
+    if force || needs_icon(&icon_path) {
         if let Some(parent) = icon_path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("无法创建图标目录 {}: {e}", parent.display()))?;
@@ -224,7 +238,17 @@ mod tests {
         let icon = data
             .join("icons/hicolor/scalable/apps")
             .join(format!("{APP_ID}.svg"));
-        assert!(icon.is_file());
+        assert_eq!(fs::read_to_string(&icon).unwrap(), ICON_SVG);
+        fs::write(&icon, LEGACY_ICON).unwrap();
+        assert_eq!(
+            install_into(&data, &exe, false).unwrap(),
+            Some(created.clone())
+        );
+        assert_eq!(fs::read_to_string(&icon).unwrap(), ICON_SVG);
+        assert_eq!(install_into(&data, &exe, false).unwrap(), None);
+        fs::write(&icon, "<svg>custom</svg>").unwrap();
+        assert_eq!(install_into(&data, &exe, false).unwrap(), None);
+        assert_eq!(fs::read_to_string(&icon).unwrap(), "<svg>custom</svg>");
 
         let content = fs::read_to_string(&created).unwrap();
         assert!(content.contains("Exec=\""));

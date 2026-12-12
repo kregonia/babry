@@ -56,6 +56,7 @@ pub struct Values {
     pub tools: ToolsConfig,
     pub catalog: crate::profiles::Catalog,
     pub timeout_ms: u64,
+    pub background: bool,
     pub ocr_enabled: Option<bool>,
     pub after_copy: OcrAfterCopy,
 }
@@ -73,6 +74,7 @@ pub struct Settings {
     pub path: PathBuf,
     source: Option<String>,
     original: Values,
+    pub worker: Option<babry::ocr_worker::Worker>,
     pub draft: Values,
 }
 
@@ -103,6 +105,7 @@ impl Settings {
             tools,
             catalog: crate::profiles::Catalog::read(&doc)?,
             timeout_ms: ocr.timeout_ms,
+            background: ocr.background,
             ocr_enabled: ocr.enabled,
             after_copy: ocr.after_copy,
         };
@@ -111,13 +114,36 @@ impl Settings {
             source,
             draft: original.clone(),
             original,
+            worker: babry::ocr_worker::Worker::configured(&ocr),
         })
+    }
+    pub fn active_worker(&self) -> Option<babry::ocr_worker::Worker> {
+        self.worker
+            .clone()
+            .filter(|_| self.original.background && self.original.ocr_enabled != Some(false))
     }
     pub fn dirty(&self) -> bool {
         self.draft != self.original
     }
     pub fn revert(&mut self) {
         self.draft = self.original.clone();
+    }
+    pub fn worker_pending(&self) -> bool {
+        self.original.catalog.selected() != self.draft.catalog.selected()
+            || self.original.ocr_enabled != self.draft.ocr_enabled
+    }
+
+    pub fn save_background(&mut self, enabled: bool) -> Result<(), String> {
+        if self.original.background == enabled {
+            return Ok(());
+        }
+        // Do not commit unrelated edits made while an asynchronous action ran.
+        let mut pending = std::mem::replace(&mut self.draft, self.original.clone());
+        self.draft.background = enabled;
+        let result = self.save();
+        pending.background = self.original.background;
+        self.draft = pending;
+        result
     }
     pub fn save(&mut self) -> Result<(), String> {
         if !self.dirty() {
@@ -181,6 +207,9 @@ impl Settings {
         if b.catalog != a.catalog {
             b.catalog.patch(&a.catalog, &mut doc)?;
         }
+        if b.background != a.background {
+            set(&mut doc, &["ocr"], "background", Value::from(b.background))?;
+        }
         if b.timeout_ms != a.timeout_ms {
             set(
                 &mut doc,
@@ -223,12 +252,13 @@ impl Settings {
         tmp.write_all(text.as_bytes())
             .and_then(|()| tmp.as_file().sync_all())
             .map_err(|e| e.to_string())?;
-        config::validate_file(tmp.path())?;
+        let (_, _, ocr) = config::validate_file(tmp.path())?;
         if read(target)? != self.source {
             return Err("配置已被其他程序修改；请重新载入再编辑，未覆盖磁盘内容".into());
         }
         tmp.persist(target)
             .map_err(|e| format!("无法保存配置: {}", e.error))?;
+        self.worker = babry::ocr_worker::Worker::configured(&ocr);
         self.source = Some(text);
         self.original = self.draft.clone();
         Ok(())
@@ -303,6 +333,49 @@ mod tests {
         assert_eq!(
             again.draft.catalog.selected().map(|p| p.kind()),
             Some("外部命令")
+        );
+    }
+    #[test]
+    fn custom_background_commands_follow_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            r#"[ocr]
+command = "local-reader {image}"
+start_command = "systemctl --user start example-ocr"
+kill_command = "systemctl --user stop example-ocr"
+status_command = "systemctl --user is-active --quiet example-ocr"
+"#,
+        )
+        .unwrap();
+        let mut prefs = Settings::load(path.clone()).unwrap();
+        let old = prefs.active_worker().unwrap();
+        prefs.draft.timeout_ms = 30000;
+        assert!(!prefs.worker_pending());
+        prefs.save_background(false).unwrap();
+        assert!(prefs.dirty());
+        assert!(prefs.active_worker().is_none());
+        assert_eq!(config::validate_file(&path).unwrap().2.timeout_ms, 3000);
+        prefs.save_background(true).unwrap();
+        assert_eq!(prefs.active_worker().as_ref(), Some(&old));
+        prefs.draft.catalog.edit(Some(3), "识别服务", "").unwrap();
+        prefs.draft.catalog.active = Some(2);
+        prefs.save().unwrap();
+        assert!(config::validate_file(&path).unwrap().2.controls.is_none());
+        let mut prefs = Settings::load(path.clone()).unwrap();
+        prefs.draft.catalog.active = Some(3);
+        prefs.save().unwrap();
+        assert_eq!(prefs.active_worker(), Some(old));
+        assert_eq!(
+            Settings::load(path)
+                .unwrap()
+                .draft
+                .catalog
+                .selected()
+                .unwrap()
+                .name,
+            "识别服务"
         );
     }
     #[test]

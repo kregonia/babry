@@ -106,6 +106,9 @@ fn run() -> Result<(), String> {
     let Some((_lease, listener)) = presentation::open_panel(settings)? else {
         return Ok(());
     };
+    if let Ok(ocr) = babry::config::resolve_ocr_config() {
+        babry::ocr_worker::launch(&ocr);
+    }
     let listener = UnixListener::try_from(listener).map_err(|e| e.to_string())?;
     let launch = Rc::new(RefCell::new(None::<Vec<OsString>>));
     let error = Rc::new(RefCell::new(None));

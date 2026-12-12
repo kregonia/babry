@@ -3,7 +3,7 @@ use crate::{
     installer::{ENGINES, Engine},
     settings::set,
 };
-use babry::config::OcrCommand;
+use babry::{config::OcrCommand, ocr_worker::Controls};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 
 #[derive(Clone, PartialEq)]
@@ -17,6 +17,7 @@ struct Endpoint {
     target: Target,
     input: String,
     format: String,
+    controls: Option<Controls>,
 }
 impl Endpoint {
     fn read(table: &dyn TableLike) -> Result<Option<Self>, String> {
@@ -48,9 +49,14 @@ impl Endpoint {
             target,
             input: option("input", "file"),
             format: option("format", "auto"),
+            controls: Controls::parse(
+                table.get("start_command").and_then(Item::as_str),
+                table.get("kill_command").and_then(Item::as_str),
+                table.get("status_command").and_then(Item::as_str),
+            )?,
         }))
     }
-    fn fields(&self) -> [(&'static str, Value); 3] {
+    fn fields(&self) -> Vec<(&'static str, Value)> {
         let target = match &self.target {
             Target::Socket(s) => ("socket", Value::from(s.as_str())),
             Target::Command(OcrCommand::Shell(cmd)) => ("command", Value::from(cmd.as_str())),
@@ -59,11 +65,19 @@ impl Endpoint {
                 Value::Array(args.iter().map(String::as_str).collect()),
             ),
         };
-        [
+        let mut fields = vec![
             target,
             ("input", Value::from(self.input.as_str())),
             ("format", Value::from(self.format.as_str())),
-        ]
+        ];
+        if let Some(c) = &self.controls {
+            fields.push(("start_command", Value::from(c.start.as_str())));
+            fields.push(("kill_command", Value::from(c.kill.as_str())));
+            if let Some(status) = &c.status {
+                fields.push(("status_command", Value::from(status.as_str())));
+            }
+        }
+        fields
     }
     fn kind(&self) -> &'static str {
         match self.target {
@@ -108,6 +122,7 @@ impl Catalog {
                         target: Target::Command(OcrCommand::Args(vec![path, "{image}".into()])),
                         input: "file".into(),
                         format: "json".into(),
+                        controls: None,
                     },
                 }
             })
@@ -133,15 +148,21 @@ impl Catalog {
         {
             let index = entries
                 .iter()
-                .position(|p| p.endpoint == endpoint)
+                .position(|p| {
+                    p.endpoint.target == endpoint.target
+                        && p.endpoint.input == endpoint.input
+                        && p.endpoint.format == endpoint.format
+                })
                 .unwrap_or_else(|| {
                     entries.push(Profile {
                         name: endpoint.kind().into(),
-                        endpoint,
+                        endpoint: endpoint.clone(),
                         engine: None,
                     });
                     entries.len() - 1
                 });
+            // Manually edited [ocr] commands are authoritative for the active profile.
+            entries[index].endpoint = endpoint;
             active = Some(index);
         }
         Ok(Self { entries, active })
@@ -181,6 +202,7 @@ impl Catalog {
                     target,
                     input: "file".into(),
                     format: "auto".into(),
+                    controls: None,
                 },
             });
         }
@@ -222,7 +244,15 @@ impl Catalog {
         }
         if self.selected().map(|p| &p.endpoint) != old.selected().map(|p| &p.endpoint) {
             if let Some(table) = doc.get_mut("ocr").and_then(Item::as_table_like_mut) {
-                for key in ["command", "socket", "input", "format"] {
+                for key in [
+                    "command",
+                    "socket",
+                    "input",
+                    "format",
+                    "start_command",
+                    "kill_command",
+                    "status_command",
+                ] {
                     table.remove(key);
                 }
             }

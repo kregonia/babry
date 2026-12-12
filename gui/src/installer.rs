@@ -1,12 +1,10 @@
 //! Only fixed identifiers ever become paths. Custom commands are never managed files.
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader},
     os::unix::fs::DirBuilderExt,
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,9 +108,6 @@ impl Engine {
         self.info("warning")
             .or_else(|| self.info("reason"))
             .unwrap_or_default()
-    }
-    pub fn worker(self) -> bool {
-        self != Self::Tesseract
     }
 
     pub fn installed(self) -> bool {
@@ -255,9 +250,7 @@ fn install_at(
         if !managed(&dest, engine) {
             return Err(io::Error::other("安装目录已更改，请重试"));
         }
-        if engine.worker() {
-            stop_worker(&dest)?;
-        }
+        babry::ocr_worker::stop_builtin(&dest)?;
         let lock = exclusive(&dest)?;
         fs::rename(&dest, &previous)?;
         Some(lock)
@@ -273,53 +266,7 @@ fn install_at(
         }
         return Err(e);
     }
-    if engine.worker() {
-        progress(Progress {
-            done: 1,
-            total: 1,
-            label: "预热 Paddle 模型，首次启动约需半分钟".into(),
-        });
-        warm_at(&dest, engine).map_err(|e| io::Error::other(format!("已安装，但预热失败：{e}")))?;
-    }
     Ok(())
-}
-
-pub fn warm(engine: Engine) -> io::Result<()> {
-    warm_at(&root()?.join(engine.id()), engine)
-}
-
-fn warm_at(dir: &Path, engine: Engine) -> io::Result<()> {
-    if !managed(dir, engine) {
-        return Err(io::Error::other("请先安装 Paddle"));
-    }
-    let output = Command::new(dir.join("run.py")).arg("--warm").output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(
-            String::from_utf8_lossy(&output.stderr)
-                .chars()
-                .take(120)
-                .collect::<String>(),
-        ));
-    }
-    Ok(())
-}
-
-fn stop_worker(dir: &Path) -> io::Result<()> {
-    let Ok(mut socket) = UnixStream::connect(dir.join("worker.sock")) else {
-        return Ok(());
-    };
-    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-    socket.write_all(b"stop")?;
-    socket.shutdown(std::net::Shutdown::Write)?;
-    socket.read_to_end(&mut Vec::new())?;
-    // The socket closes before Python has released the shared directory lock.
-    for _ in 0..100 {
-        if exclusive(dir).is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Err(io::Error::other("Paddle 正在退出，请稍后重试"))
 }
 
 // Hold both directory locks across the config update. An in-use installation
@@ -342,9 +289,7 @@ impl Removal {
         if !managed(&path, engine) {
             return Err(io::Error::other("不是 Babry 安装的引擎，未删除任何文件"));
         }
-        if engine.worker() {
-            stop_worker(&path)?;
-        }
+        babry::ocr_worker::stop_builtin(&path)?;
         let using = exclusive(&path)?;
         let trash = tempfile::Builder::new()
             .prefix(".remove-")

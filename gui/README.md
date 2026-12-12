@@ -8,7 +8,7 @@
 | 常规设置 | [设置列表](../docs/images/workbench/general.png) | [设置列表](../docs/images/workbench/general-dark.png) |
 | 标注工具 | [画笔设置](../docs/images/workbench/tools-light.png) | [标注工具（深色）](../docs/images/workbench/saved-settings.png) |
 
-另见 [OCR 设置](../docs/images/workbench/ocr.png)、[原生底栏（深色）](../docs/images/workbench/toolbar.png) 与 [原生底栏（浅色）](../docs/images/workbench/toolbar-light.png)。图片均截自真实窗口与原生渲染管线。
+另见 [浅色 OCR 设置](../docs/images/workbench/ocr.png)、[深色 OCR 设置](../docs/images/workbench/ocr-dark.png)、[原生底栏（深色）](../docs/images/workbench/toolbar.png) 与 [原生底栏（浅色）](../docs/images/workbench/toolbar-light.png)。图片均截自真实窗口与原生渲染管线。
 
 ## 使用
 
@@ -33,7 +33,23 @@ NVIDIA 使用 CUDA 13 构建，AMD 使用 ROCm 7.2 构建，需要能访问渲�
 
 进度条分阶段显示。模型和预置包按实际字节计数，并核对 SHA-256。Paddle 的 uv 运行库安装阶段按已完成的大组件计数。识别在本机完成。安装器、模型、脚本和缓存都在 `$HOME/.config/babry/ocr/` 下，无需 sudo。Python 主次版本变化后可能需要删除并重新安装预设。
 
-Paddle 安装后自动预热，工作进程通过私有 Unix Socket 接收图片，空闲 3 分钟自动退出。识别默认总超时为 **3 秒**。首次预热可能需要数十秒，冷启动或长文本可能超时，可在识别前点击「预热」，或选择 30 / 90 秒并保存。启用内存限额时，安装器和 Paddle 工作进程使用独立的 systemd 用户 scope，模型占用的内存和显存需另外计算。
+### 后台运行
+
+当前启用的内置引擎默认随 Babry 启动并加载模型，空闲时保留在内存中。打开工作台、设置、截图或启动 `babry --daemon` 都会尝试复用同一个后台进程。关闭设置窗口不会释放模型。停止 Babry 常驻后台会一并停止当前托管的 OCR 进程。
+
+「OCR 识别」页根据实际运行状态显示一个按钮。点击「杀死」会立即停止进程并写入 `[ocr]` 下的 `background = false`。再次打开设置不会自动启动它，内置引擎仍可按次识别。点击「启动」恢复常驻。切换到新引擎并保存后，旧引擎停止，新引擎默认常驻。识别默认超时 3 秒。首次加载大型模型可能需要较长时间，等状态变为「运行中」后再识别，或把超时调为 30 / 90 秒。模型占用的内存和显存需单独考虑。
+
+自定义引擎如需在设置页启停，请在配置文件的 `[ocr]` 下同时提供 `start_command` 和 `kill_command`。识别依然使用原有的 `command` 或 `socket`。例如下面的服务会自行转入后台，需要提供状态查询命令。
+
+```toml
+[ocr]
+command = ["my-ocr-client", "{image}"]
+start_command = "systemctl --user start my-ocr.service"
+kill_command = "systemctl --user stop my-ocr.service"
+status_command = "systemctl --user is-active --quiet my-ocr.service"
+```
+
+`status_command` 返回 0 表示运行中，1 或 3 表示已停止。若启动命令本身保持前台运行，可省略状态查询，使用 `start_command = "exec my-ocr-server"` 和 `kill_command = 'kill "$BABRY_OCR_PID"'`。Babry 会检查进程号和启动时间。控制命令由用户自己的 Shell 配置提供，只填写可信命令。完全不提供后台命令时，现有自定义识别功能保持可用，Babry 不管理其进程。
 
 「自定义 OCR」与「改名」使用 zenity。仅添加信任的 Shell 命令，例如 `my-ocr {image}`。Babry 将未加引号的 `{image}` 替换为带引号的 PNG 路径，读取标准输出中的文本或 `babry-ocr/v1` JSON。当前识别接口写入 `[ocr]`，预设别名与自定义列表保存在 `[gui.ocr]`。
 
@@ -41,7 +57,7 @@ Paddle 安装后自动预热，工作进程通过私有 Unix Socket 接收图片
 
 ## 安装与资源限制
 
-[完整包和源码安装步骤](../README.md#快速开始)。完整包内 `install.sh` 安装桌面入口、启动器和两个 systemd 用户单元。`babry` 启动器默认启用严格预算：`babry-background.slice`（后台与工作台合计 **79,953,920 B**）和 `babry.slice`（截图及工作台合计 **159,973,376 B**），均禁用 swap。单文件 CLI、未安装的 `bin/babry` 和直接构建的二进制默认不施加硬限额。严格入口与非严格入口不共用 daemon，请通过同一入口启动后台、发起截图和查询状态。
+[完整包和源码安装步骤](../docs/guide.md#快速开始)。完整包内 `install.sh` 安装桌面入口、启动器和两个 systemd 用户单元。`babry` 启动器默认启用严格预算：`babry-background.slice`（后台与工作台合计 **79,953,920 B**）和 `babry.slice`（截图及工作台合计 **159,973,376 B**），均禁用 swap。单文件 CLI、未安装的 `bin/babry` 和直接构建的二进制默认不施加硬限额。严格入口与非严格入口不共用 daemon，请通过同一入口启动后台、发起截图和查询状态。
 
 在实际 2560×1440、1.25 倍缩放的 niri 桌面复测安装入口与源码入口的打开、点击切页。严格入口还在专用 niri、KWin Wayland、X11（rootful Xwayland + Openbox）会话验证设置保存、全屏及区域截图、PNG 尺寸和标注像素。`effects_follow_pointer_over_stacked_history` 会在松开鼠标前检查笔迹是否更新，叠加 16 笔效果后再测画笔、荧光笔和橡皮。大面积跨入未缓存区域的效果仍比普通笔迹耗时。这些常规场景不保证任意大的图或任意外部 OCR 都能在硬限额下完成。
 

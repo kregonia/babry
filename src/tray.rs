@@ -7,7 +7,6 @@ use std::{
     process::{Command, Stdio},
     thread,
 };
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 #[derive(Clone)]
 pub struct TrayHandle(ksni::blocking::Handle<BabryTray>);
@@ -160,141 +159,40 @@ pub fn spawn(exe: PathBuf) -> Option<TrayHandle> {
     }
 }
 
+// Fallback for panels that cannot resolve the desktop icon name. These PNGs
+// come from the same SVG via gui/render-tray-icons.sh, without a runtime SVG dependency.
 pub fn render_tray_icons() -> Vec<ksni::Icon> {
-    [24_u32, 32_u32]
-        .into_iter()
-        .filter_map(render_icon_size)
+    let images: &[&[u8]] = &[
+        include_bytes!("../docs/images/tray/16.png"),
+        include_bytes!("../docs/images/tray/20.png"),
+        include_bytes!("../docs/images/tray/24.png"),
+        include_bytes!("../docs/images/tray/32.png"),
+        include_bytes!("../docs/images/tray/48.png"),
+    ];
+    images
+        .iter()
+        .filter_map(|bytes| decode_icon(bytes))
         .collect()
 }
 
-fn render_icon_size(size: u32) -> Option<ksni::Icon> {
-    let mut pixmap = Pixmap::new(size, size)?;
-    let s = size as f32 / 24.0;
-    let t = Transform::from_scale(s, s);
-
-    let fill_rounded = |pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, rgba: [u8; 4]| {
-        if let Some(path) = rounded_rect(x, y, w, h, r) {
-            let mut p = Paint::default();
-            p.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
-            p.anti_alias = true;
-            pm.fill_path(&path, &p, FillRule::Winding, t, None);
-        }
-    };
-
-    // 深蓝灰圆角底板 + 浅蓝取景框
-    fill_rounded(&mut pixmap, 1.5, 1.5, 21.0, 21.0, 6.0, [24, 33, 50, 248]);
-    if let Some(border) = rounded_rect(1.5, 1.5, 21.0, 21.0, 6.0) {
-        let mut p = Paint::default();
-        p.set_color_rgba8(140, 200, 255, 160);
-        p.anti_alias = true;
-        pixmap.stroke_path(
-            &border,
-            &p,
-            &Stroke {
-                width: 1.0,
-                ..Stroke::default()
-            },
-            t,
-            None,
-        );
+fn decode_icon(bytes: &[u8]) -> Option<ksni::Icon> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .ok()?;
+    let mut data = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut data).ok()?;
+    if frame.color_type != png::ColorType::Rgba || frame.bit_depth != png::BitDepth::Eight {
+        return None;
     }
-
-    // 浅蓝选区框
-    if let Some(rect) = Rect::from_xywh(5.5, 6.0, 13.0, 11.5) {
-        let path = PathBuilder::from_rect(rect);
-        let mut fill_p = Paint::default();
-        fill_p.set_color_rgba8(140, 200, 255, 36);
-        pixmap.fill_path(&path, &fill_p, FillRule::Winding, t, None);
-
-        let mut stroke_p = Paint::default();
-        stroke_p.set_color_rgba8(140, 200, 255, 255);
-        stroke_p.anti_alias = true;
-        pixmap.stroke_path(
-            &path,
-            &stroke_p,
-            &Stroke {
-                width: 1.5,
-                ..Stroke::default()
-            },
-            t,
-            None,
-        );
+    // PNG stores straight RGBA. StatusNotifierItem needs network-order ARGB.
+    for pixel in data.chunks_exact_mut(4) {
+        pixel.rotate_right(1);
     }
-
-    // 四角白色小方块
-    for (cx, cy) in [(5.5, 6.0), (18.5, 6.0), (5.5, 17.5), (18.5, 17.5)] {
-        fill_rounded(
-            &mut pixmap,
-            cx - 1.5,
-            cy - 1.5,
-            3.0,
-            3.0,
-            0.7,
-            [255, 255, 255, 255],
-        );
-    }
-
-    // 粉色高光点缀与薄荷绿运行状态点
-    if let Some(circle) = PathBuilder::from_circle(14.5, 9.6, 1.7) {
-        let mut p = Paint::default();
-        p.set_color_rgba8(247, 168, 200, 255);
-        p.anti_alias = true;
-        pixmap.fill_path(&circle, &p, FillRule::Winding, t, None);
-    }
-    if let Some(dot) = PathBuilder::from_circle(17.8, 17.8, 2.5) {
-        let mut p = Paint::default();
-        p.set_color_rgba8(140, 230, 184, 255);
-        p.anti_alias = true;
-        pixmap.fill_path(&dot, &p, FillRule::Winding, t, None);
-    }
-
-    // tiny-skia 为预乘 RGBA，SNI icon_pixmap 要求大端非预乘 ARGB32。
-    let raw = pixmap.data();
-    let mut argb = Vec::with_capacity(raw.len());
-    for px in raw.chunks_exact(4) {
-        let a = px[3];
-        if a == 0 {
-            argb.extend_from_slice(&[0, 0, 0, 0]);
-        } else if a == 255 {
-            argb.extend_from_slice(&[255, px[0], px[1], px[2]]);
-        } else {
-            let r = ((u16::from(px[0]) * 255) / u16::from(a)).min(255) as u8;
-            let g = ((u16::from(px[1]) * 255) / u16::from(a)).min(255) as u8;
-            let b = ((u16::from(px[2]) * 255) / u16::from(a)).min(255) as u8;
-            argb.extend_from_slice(&[a, r, g, b]);
-        }
-    }
-
     Some(ksni::Icon {
-        width: size as i32,
-        height: size as i32,
-        data: argb,
+        width: frame.width as i32,
+        height: frame.height as i32,
+        data,
     })
-}
-
-fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
-    let k = r * 0.552_284_8;
-    let (right, bottom) = (x + w, y + h);
-    let mut p = PathBuilder::new();
-    p.move_to(x + r, y);
-    p.line_to(right - r, y);
-    p.cubic_to(right - r + k, y, right, y + r - k, right, y + r);
-    p.line_to(right, bottom - r);
-    p.cubic_to(
-        right,
-        bottom - r + k,
-        right - r + k,
-        bottom,
-        right - r,
-        bottom,
-    );
-    p.line_to(x + r, bottom);
-    p.cubic_to(x + r - k, bottom, x, bottom - r + k, x, bottom - r);
-    p.line_to(x, y + r);
-    p.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
-    p.close();
-    p.finish()
 }
 
 #[cfg(test)]
@@ -302,14 +200,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_valid_24_and_32_argb32_tray_icons() {
+    fn tray_sizes_preserve_transparency_and_argb_colors() {
         let icons = render_tray_icons();
-        assert_eq!(icons.len(), 2);
-        for (icon, expected) in icons.iter().zip([24_i32, 32_i32]) {
+        assert_eq!(icons.len(), 5);
+        for (icon, expected) in icons.iter().zip([16_i32, 20, 24, 32, 48]) {
             assert_eq!(icon.width, expected);
             assert_eq!(icon.height, expected);
             assert_eq!(icon.data.len(), (expected * expected * 4) as usize);
-            assert!(icon.data.chunks_exact(4).any(|px| px[0] > 0));
+            let pixels = icon.data.chunks_exact(4);
+            assert_eq!(icon.data[0], 0);
+            // The counter of the lowercase b is open, even on a 16px panel.
+            let center = (expected * (expected / 2) + expected / 2) as usize;
+            assert!(
+                icon.data[center * 4] < 32,
+                "counter obscured at {expected}px"
+            );
+            assert!(
+                pixels
+                    .clone()
+                    .any(|p| p[0] == 255 && p[1] > 200 && p[2] < 70)
+            );
+            assert!(
+                pixels
+                    .clone()
+                    .any(|p| p[0] == 255 && p[1] > 240 && p[2] > 90)
+            );
+            assert!(pixels.clone().any(|p| p[0] > 0 && p[0] < 255));
         }
     }
 }

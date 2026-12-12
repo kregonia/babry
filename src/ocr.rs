@@ -253,16 +253,20 @@ fn run_command(
 ) -> Result<OcrResult, String> {
     deadline.remaining()?;
     let mut cmd = build_command(spec, image_path, config.input)?;
-    cmd.env("BABRY_OCR_WIDTH", width.to_string())
-        .env("BABRY_OCR_HEIGHT", height.to_string())
-        .env("BABRY_OCR_FORMAT", "png")
-        .stdin(if config.input == OcrInput::Stdin {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.env(
+        "BABRY_OCR_BACKGROUND",
+        if config.background { "1" } else { "0" },
+    )
+    .env("BABRY_OCR_WIDTH", width.to_string())
+    .env("BABRY_OCR_HEIGHT", height.to_string())
+    .env("BABRY_OCR_FORMAT", "png")
+    .stdin(if config.input == OcrInput::Stdin {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     if let Some(path) = image_path {
         cmd.env("BABRY_OCR_IMAGE", path);
     }

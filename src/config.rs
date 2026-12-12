@@ -220,6 +220,8 @@ pub enum OcrAfterCopy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrConfig {
+    pub background: bool,
+    pub controls: Option<crate::ocr_worker::Controls>,
     pub enabled: Option<bool>,
     pub command: Option<OcrCommand>,
     pub socket: Option<PathBuf>,
@@ -232,6 +234,8 @@ pub struct OcrConfig {
 impl Default for OcrConfig {
     fn default() -> Self {
         Self {
+            background: true,
+            controls: None,
             enabled: None,
             command: None,
             socket: None,
@@ -341,6 +345,23 @@ fn parse_ocr_config(
     let base = path.parent().expect("config file has a directory");
     let mut config = OcrConfig::default();
 
+    if let Some(value) = ocr_table.get("background") {
+        config.background = value.as_bool().ok_or("ocr.background 必须是布尔值")?;
+    }
+    let field = |name| -> Result<Option<&str>, String> {
+        ocr_table
+            .get(name)
+            .map(|val| {
+                val.as_str()
+                    .ok_or_else(|| format!("ocr.{name} 必须是字符串"))
+            })
+            .transpose()
+    };
+    config.controls = crate::ocr_worker::Controls::parse(
+        field("start_command")?,
+        field("kill_command")?,
+        field("status_command")?,
+    )?;
     if let Some(enabled) = ocr_table.get("enabled") {
         config.enabled = Some(enabled.as_bool().ok_or_else(|| {
             format!(

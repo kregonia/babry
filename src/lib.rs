@@ -15,6 +15,7 @@ pub mod native_pin;
 pub mod native_ui;
 pub mod ocr;
 mod ocr_text;
+pub mod ocr_worker;
 pub mod pixels;
 pub mod presentation;
 pub mod screencopy;

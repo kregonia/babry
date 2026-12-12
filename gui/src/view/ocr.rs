@@ -1,5 +1,6 @@
 use super::*;
 use crate::installer::{self, Device, Engine, Progress};
+use babry::ocr_worker::{State, Worker};
 use std::process::Command;
 
 #[derive(Default)]
@@ -9,6 +10,8 @@ pub(super) struct Manager {
     pub confirm: Option<usize>,
     pub picker: Option<(Engine, Device)>,
     detection: String,
+    watching: bool,
+    observed: Option<(Worker, Result<State, String>)>,
 }
 
 fn prompt(name: Option<String>) -> Result<Option<(String, String)>, String> {
@@ -69,29 +72,184 @@ impl Center {
         .detach();
     }
 
-    fn warm(&mut self, engine: Engine, cx: &mut Context<Self>) {
-        self.manager.busy = true;
-        self.manager.progress = Some((
-            engine,
-            Progress {
-                done: 1,
-                total: 1,
-                label: "正在预热 Paddle 模型".into(),
-            },
-        ));
-        self.changed(cx);
+    // Only poll while the OCR page is visible. Probes (including user commands)
+    // never block the GPUI event loop, nor do they trigger a restart.
+    pub(super) fn watch_worker(&mut self, cx: &mut Context<Self>) {
+        if self.manager.watching {
+            return;
+        }
+        self.manager.watching = true;
         cx.spawn(async move |this, cx| {
-            let result = smol::unblock(move || installer::warm(engine)).await;
+            loop {
+                let Ok(Some(worker)) = this.update(cx, |s, _| {
+                    if s.page != Page::Ocr {
+                        s.manager.watching = false;
+                        return None;
+                    }
+                    Some(
+                        s.model
+                            .as_ref()
+                            .ok()
+                            .filter(|p| p.draft.ocr_enabled != Some(false))
+                            .and_then(|p| p.worker.clone()),
+                    )
+                }) else {
+                    break;
+                };
+                if let Some(worker) = worker {
+                    let probe = worker.clone();
+                    let state =
+                        smol::unblock(move || probe.state().map_err(|e| e.to_string())).await;
+                    let _ = this.update(cx, |s, cx| {
+                        let observation = Some((worker, state));
+                        if !s.manager.busy && observation != s.manager.observed {
+                            s.manager.observed = observation;
+                            cx.notify();
+                        }
+                    });
+                }
+                smol::Timer::after(std::time::Duration::from_millis(1200)).await;
+            }
+        })
+        .detach();
+    }
+
+    // After changing the active profile, release the old model before starting
+    // its replacement. Installing an inactive engine must not start it.
+    pub(super) fn sync_worker(
+        &mut self,
+        old: Option<Worker>,
+        restart: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let new = self.model.as_ref().ok().and_then(Settings::active_worker);
+        if old == new && !restart {
+            return;
+        }
+        self.manager.observed = None;
+        self.manager.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = smol::unblock(move || -> std::io::Result<()> {
+                if old != new
+                    && let Some(w) = old
+                {
+                    w.set(false)?;
+                }
+                if let Some(w) = new {
+                    w.set(true)?;
+                }
+                Ok(())
+            })
+            .await;
             let _ = this.update(cx, |s, cx| {
-                s.finish_ocr(
-                    result
-                        .map(|()| "预热完成，空闲 3 分钟后释放")
-                        .map_err(|e| e.to_string()),
-                    cx,
-                );
+                s.manager.busy = false;
+                if let Err(e) = result {
+                    s.error = true;
+                    s.status = format!("OCR 后台切换失败：{e}");
+                }
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    fn toggle_worker(&mut self, worker: Worker, start: bool, cx: &mut Context<Self>) {
+        if self.manager.busy {
+            return;
+        }
+        let Ok(p) = &self.model else { return };
+        if p.worker_pending() {
+            self.finish_ocr(Err("请先保存或撤销引擎更改，再切换 OCR 后台".into()), cx);
+            return;
+        }
+        self.manager.busy = true;
+        self.status = if start {
+            "正在启动 OCR…"
+        } else {
+            "正在停止 OCR…"
+        }
+        .into();
+        self.error = false;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let target = worker.clone();
+            let result = smol::unblock(move || {
+                target.set(start)?;
+                target.state()
+            })
+            .await;
+            let _ = this.update(cx, |s, cx| {
+                let result = result.map_err(|e| e.to_string()).and_then(|state| {
+                    if (state != State::Stopped) != start {
+                        return Err("后台状态发生变化，请重试".into());
+                    }
+                    s.manager.observed = Some((worker, Ok(state)));
+                    let p = s.model.as_mut().map_err(|e| e.clone())?;
+                    p.save_background(start)?;
+                    Ok("")
+                });
+                s.finish_ocr(result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn worker_row(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        let profile = p.draft.catalog.selected();
+        let observed = self
+            .manager
+            .observed
+            .as_ref()
+            .filter(|(w, _)| Some(w) == p.worker.as_ref());
+        let (msg, action, color) = if profile.is_none() {
+            ("选择引擎后可管理后台".to_owned(), None, t.muted)
+        } else if p.worker_pending() {
+            ("请先保存或撤销引擎更改".to_owned(), None, t.muted)
+        } else if p.worker.is_none() {
+            (
+                if profile.is_some_and(|p| p.engine.is_none()) {
+                    "在配置中填写 start_command 和 kill_command"
+                } else {
+                    "请先安装引擎"
+                }
+                .into(),
+                None,
+                t.muted,
+            )
+        } else if p.draft.ocr_enabled == Some(false) {
+            ("OCR 已停用".into(), None, t.muted)
+        } else {
+            match observed {
+                Some((_, Ok(State::Running))) => ("运行中".into(), Some(false), t.green),
+                Some((_, Ok(State::Warming))) => ("加载模型中…".into(), Some(false), t.accent),
+                Some((Worker::Builtin(dir), Ok(State::Stopped)))
+                    if dir.join("worker.error").is_file() =>
+                {
+                    ("加载失败，请检查运行库或设备".into(), Some(true), t.warn)
+                }
+                Some((_, Ok(State::Stopped))) => ("已停止".into(), Some(true), t.muted),
+                Some((_, Err(e))) => (e.clone(), None, t.warn),
+                None => ("检测中…".into(), None, t.muted),
+            }
+        };
+        let mut line = list_row()
+            .gap(px(8.))
+            .child(label("OCR 后台", t))
+            .child(text(msg, 12., color).min_w_0().flex_1().truncate());
+        if !self.manager.busy
+            && let Some(start) = action
+            && let Some(worker) = p.worker.clone()
+        {
+            line = line.child(button(
+                "ocr-worker",
+                if start { "启动" } else { "杀死" },
+                start,
+                t,
+                cx.listener(move |s, _, _, cx| s.toggle_worker(worker.clone(), start, cx)),
+            ));
+        }
+        line
     }
     fn install_engine(&mut self, engine: Engine, device: Device, cx: &mut Context<Self>) {
         let replacing = engine.installed();
@@ -121,6 +279,7 @@ impl Center {
             }
             let result = job.await;
             let _ = this.update(cx, |s, cx| {
+                let old = s.model.as_ref().ok().and_then(Settings::active_worker);
                 let status = result.map_err(|e| e.to_string()).and_then(|()| {
                     let p = s.model.as_mut().map_err(|e| e.clone())?;
                     if replacing {
@@ -134,13 +293,24 @@ impl Center {
                         .iter()
                         .position(|p| p.engine == Some(engine));
                     p.draft.ocr_enabled = Some(true);
+                    p.draft.background = true;
                     if pending {
                         return Ok("已安装，请保存更改以启用");
                     }
                     p.save()?;
                     Ok("已安装并启用")
                 });
+                let ok = status.is_ok();
                 s.finish_ocr(status, cx);
+                if ok {
+                    let current = s
+                        .model
+                        .as_ref()
+                        .ok()
+                        .and_then(|p| p.draft.catalog.selected())
+                        .and_then(|p| p.engine);
+                    s.sync_worker(old, replacing && current == Some(engine), cx);
+                }
             });
         })
         .detach();
@@ -278,18 +448,6 @@ impl Center {
                             s.changed(cx)
                         }),
                     ));
-                    if let Some(engine) = entry.engine
-                        && engine.worker()
-                        && selected
-                    {
-                        line = line.child(button(
-                            "warm",
-                            "预热",
-                            true,
-                            t,
-                            cx.listener(move |s, _, _, cx| s.warm(engine, cx)),
-                        ));
-                    }
                     if !selected {
                         line = line.child(button(
                             format!("use-{i}"),
@@ -300,6 +458,7 @@ impl Center {
                                 if let Ok(p) = &mut s.model {
                                     p.draft.catalog.active = Some(i);
                                     p.draft.ocr_enabled = Some(true);
+                                    p.draft.background = true;
                                 }
                                 s.changed(cx);
                             }),
@@ -407,6 +566,7 @@ impl Center {
         );
         col()
             .gap(px(10.))
+            .child(group(t).child(self.worker_row(p, t, cx)))
             .child(section("识别引擎 · 推理设备", list, t))
             .child(
                 group(t)
@@ -415,7 +575,7 @@ impl Center {
                     .child(timeout),
             )
             .child(text(
-                "Paddle 空闲 3 分钟后释放。冷启动可先预热，或将超时调至 30 秒。",
+                "当前引擎默认随 Babry 启动并常驻。手动停止后可再次启动。",
                 11.5,
                 t.muted,
             ))

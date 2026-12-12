@@ -14,13 +14,19 @@ import time
 BASE = Path(__file__).resolve().parent
 
 
-def tesseract(path):
+def load_tesseract():
     import tesserocr as tess
 
-    with tess.PyTessBaseAPI(path=str(BASE / "model"), lang="chi_sim+eng", psm=6) as api:
-        if path is None:
-            return
-        api.SetImageFile(path)
+    api = tess.PyTessBaseAPI(path=str(BASE / "model"), lang="chi_sim+eng", psm=6)
+
+    def recognize(data, peer):
+        if not data:
+            return {}
+        # Pass encoded PNG bytes to Leptonica without a persistent image file.
+        with os.fdopen(os.memfd_create("babry-ocr"), "wb") as image:
+            image.write(data)
+            image.flush()
+            api.SetImageFile(f"/proc/self/fd/{image.fileno()}")
         api.Recognize()
         blocks = []
         for line in api.GetTSVText(0).splitlines():
@@ -29,6 +35,8 @@ def tesseract(path):
                 blocks.append(dict(text=fields[11], box=list(map(int, fields[6:10])),
                                    confidence=float(fields[10]) / 100))
         return dict(version=1, text=api.GetUTF8Text().strip(), blocks=blocks)
+
+    return recognize
 
 
 def load_model(device):
@@ -78,6 +86,8 @@ def load_model(device):
 
 
 def load_backend(backend):
+    if (BASE / "model/eng.traineddata").is_file():
+        return load_tesseract()
     if (BASE / "model/det/inference.onnx").exists():
         import mobile
         return mobile.load("cpu")
@@ -135,54 +145,92 @@ SOCKET = Path("worker.sock")
 
 
 def serve():
-    with open("worker.lock", "a") as lock, socket.socket(socket.AF_UNIX) as server:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return
+    import queue
+    import threading
+
+    # Hold the directory lock (main) and the singleton lock until process exit.
+    lock = open("worker.lock", "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    ready = BASE / "worker.ready"
+    error = BASE / "worker.error"
+    for marker in (SOCKET, ready, error):
+        marker.unlink(missing_ok=True)
+    pending = queue.Queue(maxsize=4)
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(SOCKET))
+    server.listen(4)
+
+    def cleanup():
+        ready.unlink(missing_ok=True)
         SOCKET.unlink(missing_ok=True)
-        server.bind(str(SOCKET))
-        server.listen(4)
-        server.settimeout(180)
+
+    def accept():
+        # Keep the stop command responsive even during slow GPU initialization.
+        while True:
+            conn, _ = server.accept()
+            try:
+                conn.settimeout(5)
+                header = conn.recv(4, socket.MSG_WAITALL)
+                while header and len(header) < 4:
+                    extra = conn.recv(4 - len(header))
+                    if not extra:
+                        break
+                    header += extra
+                if header == b"stop":
+                    cleanup()
+                    os._exit(0)
+                size = int.from_bytes(header, "big")
+                if len(header) == 4 and size <= 256 * 1024 * 1024:
+                    pending.put_nowait((conn, size))
+                    continue
+            except (OSError, queue.Full):
+                pass
+            conn.close()
+
+    threading.Thread(target=accept, daemon=True).start()
+    try:
         backend = (BASE / "backend").read_text()
-        recognize = None
-        try:
-            while True:
+        peer, client = socket.socketpair()
+        with peer, client:
+            backend, recognize, _ = infer(backend, None, b"", peer)
+        ready.touch()
+        while True:
+            conn, size = pending.get()
+            with conn:
                 try:
-                    conn, _ = server.accept()
-                except TimeoutError:
-                    return
-                with conn:
-                    conn.settimeout(10)
+                    with conn.makefile("rb") as reader:
+                        data = reader.read(size)
+                    if len(data) != size or select.select([conn], [], [], 0)[0]:
+                        continue
+                    backend, recognize, reply = infer(backend, recognize, data, conn)
+                except Exception as exc:
+                    reply = dict(version=1, error=str(exc))
+                finally:
                     data = None
-                    try:
-                        with conn.makefile("rb") as reader:
-                            header = reader.read(4)
-                            if header == b"stop":
-                                return
-                            size = int.from_bytes(header)
-                            if len(header) != 4 or size > 256 * 1024 * 1024:
-                                continue
-                            data = reader.read(size)
-                        if len(data) != size:
-                            continue
-                        # An expired client closes its socket. Finish warming the model
-                        # without continuing to generate text from an abandoned request.
-                        if select.select([conn], [], [], 0)[0]:
-                            data = b""
-                        backend, recognize, reply = infer(backend, recognize, data, conn)
-                    except Exception as exc:
-                        reply = dict(version=1, error=str(exc))
-                    try:
-                        conn.sendall(json.dumps(reply).encode())
-                    except OSError:
-                        pass  # Babry's request deadline expired.
-                    del data, reply
-        finally:
-            SOCKET.unlink(missing_ok=True)
+                try:
+                    conn.sendall(json.dumps(reply).encode())
+                except OSError:
+                    pass
+                del reply
+    except Exception as exc:
+        error.write_text(str(exc)[:300])
+        raise
+    finally:
+        cleanup()
 
 
-def paddle(path):
+def launch():
+    command = [sys.executable, "-I", str(BASE / "run.py"), "--serve"]
+    if os.environ.get("BABRY_MEMORY_LIMITS") == "1":
+        command = ["systemd-run", "--user", "--quiet", "--scope", "--collect", *command]
+    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def request(path):
     data = Path(path).read_bytes() if path else b""
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(600 if path is None else 180)
@@ -192,16 +240,11 @@ def paddle(path):
                 break
             except (ConnectionRefusedError, FileNotFoundError):
                 if attempt == 0:
-                    command = [sys.executable, "-I", str(BASE / "run.py"), "--serve"]
-                    if os.environ.get("BABRY_MEMORY_LIMITS") == "1":
-                        command = ["systemd-run", "--user", "--quiet", "--scope",
-                                   "--collect", *command]
-                    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                    launch()
                 time.sleep(0.05)
         else:
-            raise RuntimeError("无法启动 Paddle 后台进程")
-        client.sendall(len(data).to_bytes(4))
+            raise RuntimeError("无法启动 OCR 后台进程")
+        client.sendall(len(data).to_bytes(4, "big"))
         client.sendall(data)
         with client.makefile("rb") as reader:
             return json.load(reader)
@@ -211,7 +254,7 @@ def main():
     os.umask(0o077)
     # Intel's wheels place SYCL and oneMKL in <target>/lib. The ELF loader
     # reads LD_LIBRARY_PATH at exec time. Limit it to the private worker/check.
-    if sys.argv[1] in ("--serve", "--check") and (BASE / "backend").read_text() == "XPU":
+    if (sys.argv[1] in ("--serve", "--check") or os.getenv("BABRY_OCR_BACKGROUND") == "0") and (BASE / "backend").read_text() == "XPU":
         libs = str(BASE / "lib/lib")
         current = os.environ.get("LD_LIBRARY_PATH", "")
         if libs not in current.split(os.pathsep):
@@ -231,9 +274,8 @@ def main():
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_PROGRESS_BARS="1",
                       HF_HOME=str(cache / "hf"), TOKENIZERS_PARALLELISM="false")
     sys.path.insert(0, str(BASE))
-    if (BASE / "model/eng.traineddata").is_file():
-        actual("CPU")
-        return tesseract(path)
+    if arg == "--start":
+        return launch()
     if arg == "--serve":
         return serve()
     if arg == "--check":
@@ -244,7 +286,11 @@ def main():
             recognize(b"", peer)
         actual(backend)
         return
-    return paddle(path)
+    if path and os.getenv("BABRY_OCR_BACKGROUND") == "0":
+        peer, client = socket.socketpair()
+        with peer, client:
+            return infer((BASE / "backend").read_text(), None, Path(path).read_bytes(), peer)[2]
+    return request(path)
 
 
 if __name__ == "__main__":

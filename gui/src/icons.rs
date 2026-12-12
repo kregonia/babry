@@ -3,6 +3,8 @@ use gpui::{AssetSource, SharedString, Svg, prelude::*, px, rgb, svg};
 use std::borrow::Cow;
 
 pub struct Assets;
+
+pub const LOGO: &str = "babry.png";
 macro_rules! symbols {
     ($( $name:ident => $body:literal ),+ $(,)?) => {
         #[derive(Copy, Clone)]
@@ -15,6 +17,9 @@ macro_rules! symbols {
         }
         impl AssetSource for Assets {
             fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static,[u8]>>> {
+                if path == LOGO {
+                    return Ok(Some(Cow::Borrowed(include_bytes!("../../docs/images/tray/24.png"))));
+                }
                 let source = match path {
                     $(stringify!($name) => concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"#, $body, "</svg>"),)+
                     _ => return Ok(None),
@@ -22,7 +27,7 @@ macro_rules! symbols {
                 Ok(Some(Cow::Borrowed(source.as_bytes())))
             }
             fn list(&self, prefix:&str) -> gpui::Result<Vec<SharedString>> {
-                Ok([$(stringify!($name)),+].into_iter().filter(|k|k.starts_with(prefix)).map(Into::into).collect())
+                Ok([LOGO, $(stringify!($name)),+].into_iter().filter(|k|k.starts_with(prefix)).map(Into::into).collect())
             }
         }
     }
