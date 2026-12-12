@@ -2,7 +2,6 @@
 //! 90° 旋转、快捷键操作、双击关闭、右键菜单（复制、另存为、编辑、关闭）。
 use crate::x11_editor::{Surface, create_window};
 use babry::{
-    clip_pin,
     compositor::{self, OutputInfo},
     core::RectPx,
     font::Fonts,
@@ -144,12 +143,12 @@ struct PinDrag {
     moved: bool,
 }
 
-pub fn run_with_cleanup(
+pub fn run_prepared(
     path: &Path,
     output: Option<String>,
     cleanup_on_exit: bool,
+    mut image: ShmImage,
 ) -> Result<(), String> {
-    let mut image = clip_pin::load_image(path)?;
     let mut pixmap = pixmap_from_shm(&image)?;
     let outputs = compositor::outputs()?;
     let output: OutputInfo = compositor::select_output(&outputs, output.as_deref())?;

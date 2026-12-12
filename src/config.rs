@@ -46,8 +46,12 @@ pub fn resolve_appearance() -> Result<Appearance, String> {
 
 fn read_appearance_config(path: Option<&Path>) -> Result<Appearance, String> {
     let Some(table) = read_config_table(path)? else {
-        return Ok(Appearance::System);
+        return Ok(Appearance::default());
     };
+    parse_appearance_config(&table)
+}
+
+fn parse_appearance_config(table: &toml::Table) -> Result<Appearance, String> {
     let Some(gui_value) = table.get("gui") else {
         return Ok(Appearance::System);
     };
@@ -233,7 +237,7 @@ impl Default for OcrConfig {
             socket: None,
             input: OcrInput::File,
             format: OcrFormat::Auto,
-            timeout_ms: 15_000,
+            timeout_ms: 3_000,
             after_copy: OcrAfterCopy::Keep,
         }
     }
@@ -320,7 +324,14 @@ fn read_ocr_config(path: Option<&Path>, home: Option<&Path>) -> Result<OcrConfig
     let Some(table) = read_config_table(path)? else {
         return Ok(OcrConfig::default());
     };
-    let path = path.expect("config path present when table was loaded");
+    parse_ocr_config(path.unwrap(), &table, home)
+}
+
+fn parse_ocr_config(
+    path: &Path,
+    table: &toml::Table,
+    home: Option<&Path>,
+) -> Result<OcrConfig, String> {
     let Some(ocr_value) = table.get("ocr") else {
         return Ok(OcrConfig::default());
     };
@@ -465,6 +476,57 @@ fn read_config_table(path: Option<&Path>) -> Result<Option<toml::Table>, String>
     Ok(Some(table))
 }
 
+/// 一次编辑会话共享同一个配置快照。下次启动时重新读取，不跨请求缓存。
+#[derive(Default)]
+pub struct EditorSettings {
+    pub tools: ToolsConfig,
+    pub ocr: OcrConfig,
+    pub appearance: Appearance,
+    pub compression: png::Compression,
+}
+
+impl EditorSettings {
+    pub fn load(capture: bool) -> Result<(Self, NiriConfig), String> {
+        let path = default_config_path();
+        let home = nonempty_env_path("HOME");
+        Self::read(path.as_deref(), home.as_deref(), capture)
+    }
+
+    fn read(
+        path: Option<&Path>,
+        home: Option<&Path>,
+        capture: bool,
+    ) -> Result<(Self, NiriConfig), String> {
+        let Some(path) = path else {
+            return Ok(Default::default());
+        };
+        let Some(table) = read_config_table(Some(path))? else {
+            return Ok(Default::default());
+        };
+        let settings = Self {
+            tools: parse_tools_config(path, &table)?,
+            ocr: parse_ocr_config(path, &table, home)?,
+            appearance: parse_appearance_config(&table)?,
+            compression: parse_compression(&table)?,
+        };
+        let niri = if capture {
+            parse_niri_config(path, &table)?
+        } else {
+            NiriConfig::default()
+        };
+        Ok((settings, niri))
+    }
+}
+
+fn parse_compression(table: &toml::Table) -> Result<png::Compression, String> {
+    match table.get("png_compression").map(toml::Value::as_str) {
+        None | Some(Some("balanced")) => Ok(png::Compression::Balanced),
+        Some(Some("fast")) => Ok(png::Compression::Fast),
+        Some(Some("high")) => Ok(png::Compression::High),
+        _ => Err("png_compression 必须为 fast、balanced 或 high".into()),
+    }
+}
+
 /// 由设置界面在同目录的临时文件上校验，成功后才原子替换真实配置。
 /// 不应用 CLI 或环境变量中的覆盖，以免遮住配置文件里的错误。
 pub fn validate_file(path: &Path) -> Result<(NiriConfig, ToolsConfig, OcrConfig), String> {
@@ -472,19 +534,18 @@ pub fn validate_file(path: &Path) -> Result<(NiriConfig, ToolsConfig, OcrConfig)
     paths.config = Some(path.to_path_buf());
     paths.env_save_dir = None;
     paths.resolve(None)?;
-    read_appearance_config(Some(path))?;
-    Ok((
-        read_niri_config(Some(path))?,
-        read_tools_config(Some(path))?,
-        read_ocr_config(Some(path), paths.home.as_deref())?,
-    ))
+    let (settings, niri) = EditorSettings::read(Some(path), paths.home.as_deref(), true)?;
+    Ok((niri, settings.tools, settings.ocr))
 }
 
 fn read_niri_config(path: Option<&Path>) -> Result<NiriConfig, String> {
     let Some(table) = read_config_table(path)? else {
         return Ok(NiriConfig::default());
     };
-    let path = path.expect("config path present when table was loaded");
+    parse_niri_config(path.unwrap(), &table)
+}
+
+fn parse_niri_config(path: &Path, table: &toml::Table) -> Result<NiriConfig, String> {
     let Some(niri_value) = table.get("niri") else {
         return Ok(NiriConfig::default());
     };
@@ -612,6 +673,13 @@ fn tool_subtable<'a>(
 }
 
 fn read_tools_config(path: Option<&Path>) -> Result<ToolsConfig, String> {
+    let Some(table) = read_config_table(path)? else {
+        return Ok(ToolsConfig::default());
+    };
+    parse_tools_config(path.unwrap(), &table)
+}
+
+fn parse_tools_config(path: &Path, table: &toml::Table) -> Result<ToolsConfig, String> {
     const VALID_TOOLS: [&str; 14] = [
         "shape",
         "rectangle",
@@ -638,10 +706,6 @@ fn read_tools_config(path: Option<&Path>) -> Result<ToolsConfig, String> {
         "strength_default",
     ];
 
-    let Some(table) = read_config_table(path)? else {
-        return Ok(ToolsConfig::default());
-    };
-    let path = path.expect("config path present when table was loaded");
     let Some(tools_value) = table.get("tools") else {
         return Ok(ToolsConfig::default());
     };
@@ -887,6 +951,27 @@ fn civil_date(days_since_epoch: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_compression_is_optional_and_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert!(matches!(
+            EditorSettings::read(Some(&path), None, true).map(|(s, _)| s.compression),
+            Ok(png::Compression::Balanced)
+        ));
+        fs::write(&path, "png_compression = 'fast'").unwrap();
+        assert!(matches!(
+            EditorSettings::read(Some(&path), None, true).map(|(s, _)| s.compression),
+            Ok(png::Compression::Fast)
+        ));
+        fs::write(&path, "png_compression = 7").unwrap();
+        assert!(
+            EditorSettings::read(Some(&path), None, true)
+                .map(|(s, _)| s.compression)
+                .is_err()
+        );
+    }
 
     fn paths(root: &Path) -> SavePaths {
         SavePaths {

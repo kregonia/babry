@@ -1,10 +1,12 @@
 //! 字体按需映射；只读取字形轮廓，不复制整个字体到堆中。
 use memmap2::Mmap;
+use std::sync::Arc;
 use std::{fs::File, path::PathBuf, process::Command};
 use tiny_skia::{PathBuilder, Transform};
 
+#[derive(Clone)]
 pub struct Fonts {
-    faces: Vec<(Mmap, u32)>,
+    faces: Vec<(Arc<Mmap>, u32)>,
 }
 impl Default for Fonts {
     fn default() -> Self {
@@ -37,7 +39,7 @@ impl Fonts {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0);
                 if ttf_parser::Face::parse(&map, index).is_ok() {
-                    self.faces.push((map, index));
+                    self.faces.push((Arc::new(map), index));
                 }
             }
         }
@@ -65,7 +67,7 @@ impl Fonts {
         if self.faces.is_empty() {
             self.load("sans-serif");
         }
-        let has = |faces: &[(Mmap, u32)]| {
+        let has = |faces: &[(Arc<Mmap>, u32)]| {
             faces.iter().position(|(m, i)| {
                 ttf_parser::Face::parse(m, *i)
                     .ok()

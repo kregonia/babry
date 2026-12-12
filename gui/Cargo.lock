@@ -415,16 +415,18 @@ dependencies = [
 
 [[package]]
 name = "babry"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ksni",
  "libc",
  "libloading",
  "memmap2",
  "png 0.18.0",
+ "rustix 1.1.2",
  "serde_json",
  "smithay-client-toolkit",
  "svgtypes 0.16.1",
+ "tempfile",
  "tiny-skia",
  "toml 1.1.4+spec-1.1.0",
  "ttf-parser 0.25.1",
@@ -433,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "babry-gui"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "babry",
  "gpui",

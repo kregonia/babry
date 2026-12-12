@@ -141,15 +141,42 @@ fn to_frame(image: &ShmImage, rect: RectPx) -> Frame {
     }
 }
 
+/// 将剩余字节换算成最终 BGRA 画布的行数。原截图和已打开的贴图已计入 memory.current。
+fn height_limit(
+    remaining: Option<u64>,
+    physical: (u32, u32),
+    selection: RectPx,
+    x11: bool,
+    kde: bool,
+) -> Result<u32, String> {
+    let Some(remaining) = remaining else {
+        return Ok(MAX_HEIGHT);
+    };
+    let screen = u64::from(physical.0) * u64::from(physical.1);
+    let area = u64::from(selection.width) * u64::from(selection.height);
+    // Wayland 的两块透明缓冲尚未创建。X11 在此时已经分配了主窗口和底图。
+    let surfaces = if x11 { 0 } else { screen * 8 };
+    // 取帧峰值包括两帧 RGB、一次抓屏和可见标注层。KDE 先截整屏。
+    let frames = area * 6 + if kde { screen * 4 } else { area * 4 };
+    let reserve = surfaces + frames + 12 * 1024 * 1024;
+    let stride = u64::from(selection.width.max(1)) * 4;
+    let rows = (remaining.saturating_sub(reserve) / stride).min(u64::from(MAX_HEIGHT)) as u32;
+    if rows <= selection.height {
+        return Err("长截图剩余内存不足，请缩小选区或关闭部分贴图".into());
+    }
+    Ok(rows)
+}
+
 /// 后台取帧和拼接；`stop` 置位后返回拼接器。
 fn spawn_worker(
     mut source: Source,
     stop: Arc<AtomicBool>,
     progress: Sender<Progress>,
+    limit: u32,
 ) -> JoinHandle<Result<Stitcher, String>> {
     thread::spawn(move || {
         let trace = std::env::var_os("BABRY_TRACE").is_some();
-        let mut stitcher = Stitcher::new();
+        let mut stitcher = Stitcher::with_limit(limit);
         thread::sleep(SETTLE);
         while !stop.load(Ordering::Relaxed) {
             let started = Instant::now();
@@ -168,25 +195,15 @@ fn spawn_worker(
                 height: stitcher.height(),
                 push,
             });
+            if stitcher.is_full() {
+                break;
+            }
             if let Some(rest) = FRAME_INTERVAL.checked_sub(started.elapsed()) {
                 thread::sleep(rest);
             }
         }
         Ok(stitcher)
     })
-}
-
-/// 拼接结果转为共享内存图像，作为长图画布的底图（之后释放 RGB 缓冲区）。
-pub fn into_image(stitcher: Stitcher) -> Result<ShmImage, String> {
-    let (width, height, rgb) = stitcher.finish().ok_or("长截图没有取到任何画面")?;
-    let mut image = ShmImage::new(width, height, width * 4)?;
-    for (src, dst) in rgb
-        .chunks_exact(3)
-        .zip(image.bytes_mut().chunks_exact_mut(4))
-    {
-        dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
-    }
-    Ok(image)
 }
 
 /// 进行中的长截图：后台线程、停止标志和进度通道。
@@ -208,9 +225,16 @@ impl Capture {
     ) -> Result<Self, String> {
         let region = logical_region(selection, physical, (output.width, output.height));
         let source = Source::open(output, region)?;
+        let limit = height_limit(
+            crate::budget::remaining()?,
+            physical,
+            selection,
+            matches!(source, Source::X11 { .. }),
+            matches!(source, Source::Kde { .. }),
+        )?;
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, progress) = mpsc::channel();
-        let worker = spawn_worker(source, stop.clone(), sender);
+        let worker = spawn_worker(source, stop.clone(), sender, limit);
         Ok(Self {
             stop,
             worker: Some(worker),
@@ -243,26 +267,39 @@ impl Capture {
             return "长截图准备中…".into();
         };
         match progress.push {
-            Push::Full => format!("已达上限 {MAX_HEIGHT} px"),
+            Push::Full => format!("已达上限 {} px", progress.height),
             _ if self.lost >= 2 => "滚动过快，请回滚一点".into(),
             _ if progress.height <= self.first => "请滚动选区内的页面".into(),
             _ => format!("已拼接 {} px", progress.height),
         }
     }
 
-    /// 取帧线程已经退出（通常是出错）。
-    pub fn failed(&self) -> bool {
+    /// 达到上限或取帧出错时，前端自动结束采集并恢复输入。
+    pub fn is_finished(&self) -> bool {
         self.worker.as_ref().is_none_or(|w| w.is_finished())
     }
 
-    /// 停止取帧并取回拼接器。
-    pub fn finish(mut self) -> Result<Stitcher, String> {
+    /// 停止取帧，将已采集内容交给画布。
+    pub fn finish(mut self, core: &mut babry::editor_core::Core) -> Result<(), String> {
         self.stop.store(true, Ordering::Relaxed);
-        self.worker
+        let stitcher = self
+            .worker
             .take()
             .ok_or("长截图线程不存在")?
             .join()
-            .map_err(|_| "长截图线程异常退出".to_string())?
+            .map_err(|_| "长截图线程异常退出".to_string())??;
+        let full = stitcher.is_full();
+        let image = stitcher.finish_image()?;
+        let height = image.height();
+        core.enter_canvas(image);
+        if full {
+            core.ui.set_notice(
+                format!("达到长截图上限，已保留 {height} px"),
+                babry::native_ui::NoticeKind::Info,
+                Some(Duration::from_secs(4)),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -275,6 +312,21 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_limit_accounts_for_frame_size_and_live_buffers() {
+        let area = RectPx::new(0, 0, 1080, 900);
+        let screen = (2560, 1440);
+        assert_eq!(
+            height_limit(None, screen, area, false, false).unwrap(),
+            MAX_HEIGHT
+        );
+        assert!(height_limit(Some(30_000_000), screen, area, false, false).is_err());
+        let limit = height_limit(Some(120_000_000), screen, area, false, false).unwrap();
+        assert!(limit > area.height && limit < MAX_HEIGHT);
+        assert!(height_limit(Some(120_000_000), screen, area, false, true).unwrap() < limit);
+        assert!(height_limit(Some(120_000_000), screen, area, true, false).unwrap() > limit);
+    }
 
     #[test]
     fn logical_region_rounds_inwards_at_fractional_scale() {

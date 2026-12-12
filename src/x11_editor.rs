@@ -19,7 +19,7 @@ use babry::{
 use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::PathBuf,
-    sync::{Arc, mpsc::Receiver},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use x11rb::{
@@ -42,10 +42,8 @@ pub struct Session {
     pub direct_edit: bool,
     pub canvas: bool,
     pub save_dir: PathBuf,
-    pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
-    pub ocr_config: config::OcrConfig,
-    pub tools_config: config::ToolsConfig,
-    pub dark: bool,
+    pub candidates: Option<smart_select::Pending>,
+    pub settings: config::EditorSettings,
 }
 
 /// 光标字体中的字形编号（X11 cursorfont.h）。
@@ -199,73 +197,69 @@ impl Surface {
     /// 把 RGBA 帧（预乘）转换为 X 的 BGRX 并显示；等服务器读完再返回，
     /// 下一帧才能安全地覆盖共享内存。
     pub fn present(&mut self, conn: &RustConnection) -> Result<(), String> {
-        self.present_damage(conn, None)
+        self.present_damage(conn, &[])
     }
 
-    fn present_damage(
-        &mut self,
-        conn: &RustConnection,
-        damage: Option<RectPx>,
-    ) -> Result<(), String> {
+    fn present_damage(&mut self, conn: &RustConnection, damage: &[RectPx]) -> Result<(), String> {
         let (w, h) = (self.size.0 as u16, self.size.1 as u16);
-        let full = RectPx::new(0, 0, u32::from(w), u32::from(h));
-        let dirty = if self.seg.is_some() {
-            damage.unwrap_or(full).clamp_to(full)
+        let full = [RectPx::new(0, 0, u32::from(w), u32::from(h))];
+        let damage = if self.seg.is_some() && !damage.is_empty() {
+            damage
         } else {
-            full
+            &full
         };
-        if dirty.width == 0 || dirty.height == 0 {
-            return Ok(());
-        }
-        let stride = usize::from(w) * 4;
-        for y in dirty.y..dirty.bottom() {
-            let start = y as usize * stride + dirty.x as usize * 4;
-            let end = start + dirty.width as usize * 4;
-            for pixel in self.image.bytes_mut()[start..end].chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-        }
         let depth = conn.setup().roots[0].root_depth;
-        if let Some(seg) = self.seg {
-            conn.shm_put_image(
-                self.window,
-                self.gc,
-                w,
-                h,
-                dirty.x as u16,
-                dirty.y as u16,
-                dirty.width as u16,
-                dirty.height as u16,
-                dirty.x as i16,
-                dirty.y as i16,
-                depth,
-                ImageFormat::Z_PIXMAP.into(),
-                false,
-                seg,
-                0,
-            )
-            .map_err(|e| e.to_string())?;
-        } else {
-            let row = self.size.0 as usize * 4;
-            let rows = ((conn.maximum_request_bytes() - 64) / row).clamp(1, self.size.1 as usize);
-            let bytes = &self.image.bytes_mut()[..];
-            let mut y = 0;
-            while y < self.size.1 as usize {
-                let n = rows.min(self.size.1 as usize - y);
-                conn.put_image(
-                    ImageFormat::Z_PIXMAP,
+        for dirty in damage {
+            let stride = usize::from(w) * 4;
+            for y in dirty.y..dirty.bottom() {
+                let start = y as usize * stride + dirty.x as usize * 4;
+                let end = start + dirty.width as usize * 4;
+                for pixel in self.image.bytes_mut()[start..end].chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+            }
+            if let Some(seg) = self.seg {
+                conn.shm_put_image(
                     self.window,
                     self.gc,
                     w,
-                    n as u16,
-                    0,
-                    y as i16,
-                    0,
+                    h,
+                    dirty.x as u16,
+                    dirty.y as u16,
+                    dirty.width as u16,
+                    dirty.height as u16,
+                    dirty.x as i16,
+                    dirty.y as i16,
                     depth,
-                    &bytes[y * row..(y + n) * row],
+                    ImageFormat::Z_PIXMAP.into(),
+                    false,
+                    seg,
+                    0,
                 )
                 .map_err(|e| e.to_string())?;
-                y += n;
+            } else {
+                let row = self.size.0 as usize * 4;
+                let rows =
+                    ((conn.maximum_request_bytes() - 64) / row).clamp(1, self.size.1 as usize);
+                let bytes = &self.image.bytes_mut()[..];
+                let mut y = 0;
+                while y < self.size.1 as usize {
+                    let n = rows.min(self.size.1 as usize - y);
+                    conn.put_image(
+                        ImageFormat::Z_PIXMAP,
+                        self.window,
+                        self.gc,
+                        w,
+                        n as u16,
+                        0,
+                        y as i16,
+                        0,
+                        depth,
+                        &bytes[y * row..(y + n) * row],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    y += n;
+                }
             }
         }
         conn.get_input_focus()
@@ -371,9 +365,7 @@ pub fn run(session: Session) -> Result<(), String> {
         save_dir: session.save_dir,
         output: Some(output.name.clone()),
         candidates: session.candidates,
-        ocr_config: session.ocr_config,
-        tools_config: session.tools_config,
-        dark: session.dark,
+        settings: session.settings,
     });
     let keymap = Keymap::load(&conn)?;
     let mut editor = Editor {
@@ -478,7 +470,7 @@ impl Editor {
                 stroke_only &= self.stroke_preview();
             }
             self.core.poll_candidates();
-            self.core.poll_ocr();
+            self.core.poll_jobs();
             self.poll_longshot();
             if self.core.exit {
                 break;
@@ -496,11 +488,16 @@ impl Editor {
                 }
             }
             self.conn.flush().map_err(|e| e.to_string())?;
-            let mut pollfd = libc::pollfd {
+            let wake = self
+                .core
+                .candidates_pending
+                .as_ref()
+                .map_or(-1, |p| p.ready.as_raw_fd());
+            let mut fds = [fd, wake, self.core.job_fd().unwrap_or(-1)].map(|fd| libc::pollfd {
                 fd,
                 events: libc::POLLIN,
                 revents: 0,
-            };
+            });
             // present 等待 X11 确认读完缓冲时可能已经收到了下一次指针事件；
             // 拖动期间缩短等待，不把库内部排队的运动事件卡到 50 ms 后再处理。
             let wait = if self.core.pointer_drag.is_some() {
@@ -508,8 +505,8 @@ impl Editor {
             } else {
                 50
             };
-            // SAFETY: pollfd 指向栈上的有效对象。
-            unsafe { libc::poll(&mut pollfd, 1, wait) };
+            // SAFETY: 描述符在等待期间有效，poll 会忽略负数。
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait) };
         }
         Ok(())
     }
@@ -534,7 +531,10 @@ impl Editor {
 
     fn event(&mut self, event: Event) {
         match event {
-            Event::Expose(_) => self.core.dirty = true,
+            Event::Expose(_) => {
+                self.cache.invalidate_buffers();
+                self.core.dirty = true;
+            }
             Event::KeyPress(key) => {
                 self.modifiers(key.state.into());
                 let (keysym, text) = self.keymap.lookup(key.detail, key.state.into());
@@ -636,7 +636,7 @@ impl Editor {
             && c.pending.as_ref().is_some_and(|m| marks::is_brush(m.kind))
             && !c.canvas
             && !c.capturing
-            && c.ocr_pending.is_none()
+            && c.job_fd().is_none()
             && !c.source.has_alpha()
             && c.physical == c.logical
             && c.view == (0, 0)
@@ -687,6 +687,7 @@ impl Editor {
 
     fn draw(&mut self, damage: Option<RectPx>) -> Result<(), String> {
         let size = (self.output.width, self.output.height);
+        let mut regions = Vec::new();
         let damage = damage.filter(|&r| contains_rect(RectPx::new(0, 0, size.0, size.1), r));
         let caret = self.core.caret_rect();
         let core = &mut self.core;
@@ -715,6 +716,17 @@ impl Editor {
                     damage,
                     &mut self.cache,
                 )
+            } else if core.canvas && surface.seg.is_some() {
+                soft_render::render_buffer(
+                    surface.image.bytes_mut(),
+                    size,
+                    core,
+                    history,
+                    caret,
+                    &mut self.cache,
+                    Some(0),
+                )
+                .map(|rects| regions = rects)
             } else {
                 soft_render::render(
                     surface.image.bytes_mut(),
@@ -740,7 +752,10 @@ impl Editor {
             return self.draw_patches();
         }
         if let Some(surface) = self.surface.as_mut() {
-            surface.present_damage(&self.conn, damage)?;
+            surface.present_damage(
+                &self.conn,
+                damage.as_ref().map_or(&regions[..], std::slice::from_ref),
+            )?;
         }
         if let Some(started) = started {
             eprintln!(
@@ -861,7 +876,7 @@ impl Editor {
             self.core.capture_status = status;
             self.core.dirty = true;
         }
-        if capture.failed() {
+        if capture.is_finished() {
             let result = self.stop_capture();
             self.core.report(result);
         }
@@ -886,6 +901,7 @@ impl Editor {
         let capture = match Capture::start(&self.output, selection, self.core.physical) {
             Ok(capture) => capture,
             Err(error) => {
+                self.under = None;
                 self.show_main()?;
                 return Err(error);
             }
@@ -945,10 +961,7 @@ impl Editor {
         let Some(capture) = self.capture.take() else {
             return Ok(());
         };
-        let result = capture
-            .finish()
-            .and_then(crate::longshot::into_image)
-            .map(|image| self.core.enter_canvas(image));
+        let result = capture.finish(&mut self.core);
         self.core.capturing = false;
         self.core.ui.longshot = false;
         self.clear_capture_ui();

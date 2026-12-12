@@ -60,8 +60,9 @@ use smithay_client_toolkit::{
     subcompositor::SubcompositorState,
 };
 use std::{
+    os::fd::AsRawFd,
     path::PathBuf,
-    sync::{Arc, mpsc::Receiver},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -77,18 +78,13 @@ pub struct Session {
     pub logical: (u32, u32),
     pub selection: RectPx,
     /// 后台线程完成分析后送达；`None` 表示直接编辑全屏。
-    pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
+    pub candidates: Option<smart_select::Pending>,
     /// 长截图需要输出的逻辑尺寸、位置和缩放。
     pub output_info: Option<compositor::OutputInfo>,
-    /// 可选外部 OCR 配置；未配置时工具栏隐藏 OCR 按钮。
-    pub ocr_config: config::OcrConfig,
-    /// 各标注工具像素范围与默认值配置。
-    pub tools_config: config::ToolsConfig,
-    /// 工具栏与选区控件主题：true 为深色，false 为浅色。
-    pub dark: bool,
+    pub settings: config::EditorSettings,
 }
 
-/// 长图画布的整帧缓冲区：两块屏幕大小的 wl_shm 轮换，每次重绘整帧。
+/// 长图画布轮换两块 wl_shm，保留每块中未变化的底图。
 struct SoftSurface {
     pool: SlotPool,
     buffers: Vec<Buffer>,
@@ -202,7 +198,7 @@ impl NativeEditor {
         let output = session
             .output
             .as_deref()
-            .map(|name| compositor::bind_output(&connection, name))
+            .map(|name| compositor::bind_known_output(&connection, &globals, name))
             .transpose()?;
         let brush = BrushCursor {
             surface: compositor.create_surface(&qh),
@@ -250,9 +246,7 @@ impl NativeEditor {
             save_dir: session.save_dir,
             output: session.output,
             candidates: session.candidates,
-            ocr_config: session.ocr_config,
-            tools_config: session.tools_config,
-            dark: session.dark,
+            settings: session.settings,
         });
         let soft = if session.canvas {
             core.ui.grid = if scale > 1.0 { 1.0 / scale } else { 1.0 };
@@ -316,25 +310,30 @@ impl NativeEditor {
                 let deadline = Instant::now() + Duration::from_millis(100);
                 screencopy::dispatch_until(&mut queue, &mut editor, deadline)
                     .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
-            } else if editor.core.ocr_pending.is_some()
-                || editor
-                    .core
-                    .ui
-                    .notice
-                    .as_ref()
-                    .is_some_and(|notice| notice.expires_at.is_some())
+            } else if let Some(wake) = editor.core.job_fd() {
+                screencopy::dispatch_or_wake(&mut queue, &mut editor, wake)
+                    .map_err(|error| format!("等待导出或识别失败: {error}"))?;
+            } else if editor
+                .core
+                .ui
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.expires_at.is_some())
             {
-                // OCR 异步结果和自动消失的提示条都需要定时唤醒事件循环。
+                // 自动消失的提示条需要定时唤醒事件循环。
                 let deadline = Instant::now() + Duration::from_millis(50);
                 screencopy::dispatch_until(&mut queue, &mut editor, deadline)
                     .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
+            } else if let Some(pending) = &editor.core.candidates_pending {
+                let wake = pending.ready.as_raw_fd();
+                screencopy::dispatch_or_wake(&mut queue, &mut editor, wake)
+                    .map_err(|error| format!("等待选区分析失败: {error}"))?;
             } else {
                 queue
                     .blocking_dispatch(&mut editor)
                     .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
             }
             editor.poll_longshot(&qh);
-            editor.core.poll_ocr();
             editor.draw(&qh)?;
         }
         Ok(())
@@ -344,7 +343,7 @@ impl NativeEditor {
 impl NativeEditor {
     fn draw(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
         self.core.poll_candidates();
-        self.core.poll_ocr();
+        self.core.poll_jobs();
         if !self.configured || self.core.exit || !self.core.dirty {
             return Ok(());
         }
@@ -448,8 +447,8 @@ impl NativeEditor {
             self.core.capture_status = status;
             self.core.dirty = true;
         }
-        // 取帧线程出错退出：结束长截图并显示错误，编辑器保持原状。
-        if capture.failed() {
+        // 达到上限时转入长图画布，取帧出错时恢复原截图。
+        if capture.is_finished() {
             let result = self.stop_capture();
             self.core.report(result);
         }
@@ -512,10 +511,7 @@ impl NativeEditor {
         let Some(capture) = self.capture.take() else {
             return Ok(());
         };
-        let result = capture
-            .finish()
-            .and_then(crate::longshot::into_image)
-            .map(|image| self.core.enter_canvas(image));
+        let result = capture.finish(&mut self.core);
         // 无论成功与否都恢复正常输入；失败时退回原截图的冻结画面。
         self.core.capturing = false;
         self.core.ui.longshot = false;
@@ -552,7 +548,7 @@ impl NativeEditor {
             .set_input_region(Some(region.wl_region()));
     }
 
-    /// 长图画布：整帧软件合成到空闲缓冲区并提交到主表面。
+    /// 长图画布仅合成并提交发生变化的区域。
     fn draw_soft(&mut self, caret: Option<RectPx>, qh: &QueueHandle<Self>) -> Result<(), String> {
         let size = self.core.physical;
         let Some(soft) = self.soft.as_mut() else {
@@ -586,19 +582,26 @@ impl NativeEditor {
         let core = &mut self.core;
         let overlay = core.push_overlay();
         let marks = std::mem::take(&mut core.marks);
-        let result = soft_render::render(
+        let result = soft_render::render_buffer(
             canvas,
             size,
             core,
             (&marks, overlay.committed),
             caret,
             &mut soft.cache,
+            Some(index),
         );
         core.marks = marks;
         core.pop_overlay(overlay);
-        result?;
-        for pixel in canvas.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
+        let damage = result.inspect_err(|_| soft.cache.invalidate())?;
+        for dirty in &damage {
+            for y in dirty.y..dirty.bottom() {
+                let start = (y as usize * size.0 as usize + dirty.x as usize) * 4;
+                let end = start + dirty.width as usize * 4;
+                for pixel in canvas[start..end].chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+            }
         }
         self.update_input_region();
         let Some(soft) = self.soft.as_mut() else {
@@ -608,7 +611,9 @@ impl NativeEditor {
         soft.buffers[index]
             .attach_to(surface)
             .map_err(|e| format!("附加画布缓冲区失败: {e:?}"))?;
-        surface.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        for dirty in damage {
+            surface.damage_buffer(dirty.x, dirty.y, dirty.width as i32, dirty.height as i32);
+        }
         surface.frame(qh, surface.clone());
         self.layer.commit();
         self.frame_pending = true;
@@ -619,7 +624,10 @@ impl NativeEditor {
 
     /// 文字编辑期间启用输入法，并把光标矩形（表面逻辑坐标）告诉输入法定位候选窗。
     fn sync_ime(&mut self, caret: Option<RectPx>) {
-        let lower = self.kde && self.core.text_editing && self.ime_focus;
+        let lower = self.kde
+            && self.core.text_editing
+            && self.core.ui.picker.input.is_none()
+            && self.ime_focus;
         if lower != self.ime_layer {
             self.layer
                 .set_layer(if lower { Layer::Top } else { Layer::Overlay });
@@ -630,7 +638,7 @@ impl NativeEditor {
         let Some(text_input) = &self.text_input else {
             return;
         };
-        let want = self.core.text_editing && self.ime_focus;
+        let want = self.core.text_editing && self.core.ui.picker.input.is_none() && self.ime_focus;
         if !want {
             if self.ime_enabled {
                 text_input.disable();

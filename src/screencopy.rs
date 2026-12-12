@@ -1,7 +1,10 @@
 //! wlroots screencopy：合成器直接写入编辑器随后显示和导出的同一块 memfd。
 //!
 //! 截图完成后只在原地规范通道顺序，不复制成第二份 RGBA 图像，也不经过 PNG。
-use crate::shm_image::{ChannelOrder, ShmImage};
+use crate::{
+    compositor::{self, OutputInfo},
+    shm_image::{ChannelOrder, ShmImage},
+};
 use smithay_client_toolkit::reexports::{
     client::{
         Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
@@ -241,6 +244,24 @@ pub fn dispatch_until<S>(
     state: &mut S,
     deadline: Instant,
 ) -> Result<bool, String> {
+    dispatch(queue, state, Some(deadline), -1)
+}
+
+/// 同时等待 Wayland 和智能选区线程，无需周期性唤醒空闲编辑器。
+pub fn dispatch_or_wake<S>(
+    queue: &mut EventQueue<S>,
+    state: &mut S,
+    wake: std::os::fd::RawFd,
+) -> Result<bool, String> {
+    dispatch(queue, state, None, wake)
+}
+
+fn dispatch<S>(
+    queue: &mut EventQueue<S>,
+    state: &mut S,
+    deadline: Option<Instant>,
+    wake: std::os::fd::RawFd,
+) -> Result<bool, String> {
     if queue
         .dispatch_pending(state)
         .map_err(|error| error.to_string())?
@@ -255,14 +276,19 @@ pub fn dispatch_until<S>(
             .map_err(|error| error.to_string())?;
         return Ok(true);
     };
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let mut fd = libc::pollfd {
-        fd: guard.connection_fd().as_raw_fd(),
+    let wait = deadline.map_or(-1, |until| {
+        until
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(60_000) as i32
+    });
+    let mut fds = [guard.connection_fd().as_raw_fd(), wake].map(|fd| libc::pollfd {
+        fd,
         events: libc::POLLIN,
         revents: 0,
-    };
-    // SAFETY: pollfd 指向栈上有效对象，数量为 1。
-    let ready = unsafe { libc::poll(&mut fd, 1, remaining.as_millis().min(60_000) as i32) };
+    });
+    // SAFETY: 数组在等待期间有效，poll 会忽略负数。
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait) };
     if ready < 0 {
         let error = std::io::Error::last_os_error();
         return if error.kind() == std::io::ErrorKind::Interrupted {
@@ -273,6 +299,10 @@ pub fn dispatch_until<S>(
     }
     if ready == 0 {
         return Ok(false);
+    }
+    if fds[0].revents == 0 {
+        // 只有选区结果可读，丢弃读取守卫，避免在 Wayland 连接上阻塞。
+        return Ok(true);
     }
     match guard.read() {
         Ok(_) => {}
@@ -292,6 +322,26 @@ pub fn capture(output_name: Option<&str>) -> Result<ShmImage, String> {
     grabber.grab()
 }
 
+/// 通过同一连接选择显示器并截取首帧，避免重复创建 registry 和两次输出查询。
+pub fn capture_selected(name: Option<&str>) -> Result<(OutputInfo, ShmImage), String> {
+    let (mut grabber, selected) = Grabber::open(None, |state| {
+        let mut outputs = compositor::wayland_outputs(&state.output_state, None);
+        // 单屏没有焦点歧义，省去一次合成器 IPC。
+        if name.is_none() && outputs.len() == 1 {
+            outputs[0].focused = true;
+        } else if name.is_none()
+            && let Some(focused) = compositor::focused_name()
+        {
+            for output in &mut outputs {
+                output.focused = output.name == focused;
+            }
+        }
+        let selected = compositor::select_output(&outputs, name)?;
+        Ok((state.output(Some(&selected.name))?, selected))
+    })?;
+    Ok((selected, grabber.grab()?))
+}
+
 /// 可重复截图的 screencopy 连接；长截图在同一连接上按区域连续取帧。
 pub struct Grabber {
     queue: EventQueue<CaptureState>,
@@ -307,6 +357,14 @@ impl Grabber {
         output_name: Option<&str>,
         region: Option<(i32, i32, i32, i32)>,
     ) -> Result<Self, String> {
+        Self::open(region, |state| Ok((state.output(output_name)?, ())))
+            .map(|(grabber, ())| grabber)
+    }
+
+    fn open<T>(
+        region: Option<(i32, i32, i32, i32)>,
+        select: impl FnOnce(&CaptureState) -> Result<(WlOutput, T), String>,
+    ) -> Result<(Self, T), String> {
         let connection =
             Connection::connect_to_env().map_err(|error| format!("无法连接 Wayland: {error}"))?;
         let (globals, mut queue) = registry_queue_init::<CaptureState>(&connection)
@@ -340,19 +398,22 @@ impl Grabber {
         queue
             .roundtrip(&mut state)
             .map_err(|error| format!("Wayland 输出信息不完整: {error}"))?;
-        let output = state.output(output_name)?;
+        let (output, selected) = select(&state)?;
         state.transform = state
             .output_state
             .info(&output)
             .map(|info| info.transform)
             .unwrap_or(wl_output::Transform::Normal);
-        Ok(Self {
-            queue,
-            state,
-            manager,
-            output,
-            region,
-        })
+        Ok((
+            Self {
+                queue,
+                state,
+                manager,
+                output,
+                region,
+            },
+            selected,
+        ))
     }
 
     /// 截取一帧；每帧使用新的 memfd，返回后调用方独占像素。
@@ -394,6 +455,7 @@ impl Grabber {
 impl Drop for Grabber {
     fn drop(&mut self) {
         self.manager.destroy();
-        let _ = self.queue.roundtrip(&mut self.state);
+        // 不在析构阶段等待合成器响应，尤其不能抵消 grab 的超时。
+        let _ = self.queue.flush();
     }
 }

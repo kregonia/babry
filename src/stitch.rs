@@ -2,7 +2,9 @@
 //!
 //! 每帧先找出与上一帧完全相同的顶部/底部行（吸顶标题栏、底部工具栏），只在中间的
 //! 滚动区域里匹配位移。行特征是把一行分成最多 64 段后的平均灰度，允许字体渲染或
-//! 光标闪烁带来的轻微差异。拼接结果按 RGB 行存储，峰值内存约为“宽 × 总高 × 3”。
+//! 光标闪烁带来的轻微差异。按条带保存 RGB 行，转换到共享画布时逐带释放。
+
+use crate::shm_image::ShmImage;
 
 /// 单帧 RGB 像素，行紧密排列。
 #[derive(Clone, Debug)]
@@ -123,11 +125,40 @@ fn find_shift(
     best.map(|(_, shift)| shift)
 }
 
+/// 避免单个 Vec 扩容翻倍，结束时也无需同时持有完整 RGB 和 BGRA。
+const STRIP_ROWS: usize = 128;
+
+#[derive(Default)]
+struct Strips {
+    blocks: Vec<memmap2::MmapMut>,
+    count: u32,
+}
+
+impl Strips {
+    /// 先预留到最后一行（含固定底栏），失败时仍可导出上一帧。
+    /// 独立匿名映射在 drop 时直接归还系统，避免分配器缓存整张长图。
+    fn reserve(&mut self, height: u32, stride: usize) -> std::io::Result<()> {
+        while self.blocks.len() < (height as usize).div_ceil(STRIP_ROWS) {
+            self.blocks
+                .push(memmap2::MmapMut::map_anon(stride * STRIP_ROWS)?);
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, row: &[u8]) {
+        let index = self.count as usize;
+        let offset = index % STRIP_ROWS * row.len();
+        self.blocks[index / STRIP_ROWS][offset..offset + row.len()].copy_from_slice(row);
+        self.count += 1;
+    }
+}
+
 pub struct Stitcher {
     width: u32,
     frame_height: u32,
     /// 已拼接的 RGB 行。
-    rows: Vec<u8>,
+    rows: Strips,
+    limit: u32,
     /// 最近一次被接受的帧及其行特征。
     last: Option<(Frame, Profile)>,
     /// `rows` 的末尾对应 `last` 中的这一行（不含）；其后的行在结束时补齐。
@@ -143,10 +174,15 @@ impl Default for Stitcher {
 
 impl Stitcher {
     pub fn new() -> Self {
+        Self::with_limit(MAX_HEIGHT)
+    }
+
+    pub fn with_limit(limit: u32) -> Self {
         Self {
+            limit: limit.clamp(1, MAX_HEIGHT),
             width: 0,
             frame_height: 0,
-            rows: Vec::new(),
+            rows: Strips::default(),
             last: None,
             tail: 0,
             full: false,
@@ -155,8 +191,11 @@ impl Stitcher {
 
     /// 当前拼接图的高度（含最后一帧尚未追加的底部行）。
     pub fn height(&self) -> u32 {
-        let stride = self.width.max(1) as usize * 3;
-        (self.rows.len() / stride) as u32 + self.frame_height.saturating_sub(self.tail)
+        self.rows.count + self.frame_height.saturating_sub(self.tail)
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.full
     }
 
     pub fn width(&self) -> u32 {
@@ -165,10 +204,21 @@ impl Stitcher {
 
     pub fn push(&mut self, frame: Frame) -> Push {
         let Some((last, last_profile)) = self.last.as_ref() else {
+            if self
+                .rows
+                .reserve(frame.height.min(self.limit), frame.width as usize * 3)
+                .is_err()
+            {
+                self.full = true;
+                return Push::Full;
+            }
             self.width = frame.width;
             self.frame_height = frame.height;
             self.tail = frame.height;
-            self.rows = frame.rgb.clone();
+            self.full = frame.height >= self.limit;
+            for y in 0..frame.height.min(self.limit) {
+                self.rows.append(frame.row(y));
+            }
             let profile = profile(&frame);
             self.last = Some((frame, profile));
             return Push::Started;
@@ -199,28 +249,32 @@ impl Stitcher {
         let Some(shift) = find_shift(last_profile, &cur, top, bottom, bins) else {
             return Push::Lost;
         };
-        let stride = self.width as usize * 3;
+        // 预留固定底栏，最后一次滚动只保留放得下的内容。
+        let room = self.limit.saturating_sub(self.height());
+        let added = (shift as u32).min(room);
+        if self
+            .rows
+            .reserve(self.height() + added, self.width as usize * 3)
+            .is_err()
+        {
+            self.full = true;
+            return Push::Full;
+        }
         // 先让已拼接内容恰好结束在上一帧的滚动区域底部，再追加当前帧新露出的行。
         let bottom = bottom as u32;
         if self.tail > bottom {
-            let keep = self.rows.len() - (self.tail - bottom) as usize * stride;
-            self.rows.truncate(keep);
+            self.rows.count -= self.tail - bottom;
         } else {
             for y in self.tail..bottom {
-                self.rows.extend_from_slice(last.row(y));
+                self.rows.append(last.row(y));
             }
         }
-        let current = self.rows.len() / stride;
-        let room = (MAX_HEIGHT as usize).saturating_sub(current + height - bottom as usize);
-        let added = shift.min(room) as u32;
         for y in bottom - shift as u32..bottom - shift as u32 + added {
-            self.rows.extend_from_slice(frame.row(y));
+            self.rows.append(frame.row(y));
         }
-        if added < shift as u32 {
-            self.full = true;
-        }
-        // 达到上限时只追加了一部分新行，以对应的行作为后续补齐底部的起点。
-        self.tail = bottom - shift as u32 + added;
+        self.full = added == room;
+        // 未能追加的滚动内容必须丢弃，finish 只补固定底栏。
+        self.tail = bottom;
         self.last = Some((frame, cur));
         if added == 0 {
             Push::Full
@@ -229,14 +283,38 @@ impl Stitcher {
         }
     }
 
-    /// 补齐最后一帧剩余的底部行，返回 `(宽, 高, RGB)`。
-    pub fn finish(mut self) -> Option<(u32, u32, Vec<u8>)> {
+    fn finish_strips(mut self) -> Option<(u32, Strips)> {
         let (last, _) = self.last.take()?;
         for y in self.tail..last.height {
-            self.rows.extend_from_slice(last.row(y));
+            self.rows.append(last.row(y));
         }
-        let height = (self.rows.len() / (self.width as usize * 3)) as u32;
-        Some((self.width, height, self.rows))
+        Some((self.width, self.rows))
+    }
+
+    /// 需要紧密 RGB 数据的调用方仍可使用原接口。
+    pub fn finish(self) -> Option<(u32, u32, Vec<u8>)> {
+        let (width, rows) = self.finish_strips()?;
+        let size = width as usize * rows.count as usize * 3;
+        let mut rgb = Vec::with_capacity(size);
+        for block in rows.blocks {
+            rgb.extend_from_slice(&block[..block.len().min(size - rgb.len())]);
+        }
+        Some((width, rows.count, rgb))
+    }
+
+    /// 画布内存按需分配物理页。消费一个条带便释放一个条带。
+    pub fn finish_image(self) -> Result<ShmImage, String> {
+        let (width, rows) = self.finish_strips().ok_or("长截图没有取到任何画面")?;
+        let mut image = ShmImage::new(width, rows.count, width * 4)?;
+        let strips = image
+            .bytes_mut()
+            .chunks_mut(width as usize * 4 * STRIP_ROWS);
+        for (block, out) in rows.blocks.into_iter().zip(strips) {
+            for (src, dst) in block.chunks_exact(3).zip(out.chunks_exact_mut(4)) {
+                dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+            }
+        }
+        Ok(image)
     }
 }
 
@@ -318,6 +396,45 @@ mod tests {
         let (width, height, rgb) = stitcher.finish().unwrap();
         assert_eq!((width, height), (W, 261 + H));
         assert!(rgb == expected(&page, 261), "拼接内容与原页面不一致");
+    }
+
+    #[test]
+    fn limits_keep_one_footer_and_never_restore_discarded_content() {
+        let page = page(500);
+        for extra in [0, 1, 25, 37, 56, 57, 58, 73, 74] {
+            let mut s = Stitcher::with_limit(H + extra);
+            s.push(frame(&page, 0));
+            s.push(frame(&page, 37));
+            s.push(frame(&page, 74));
+            assert!(s.is_full());
+            assert_eq!(s.height(), H + extra);
+            assert_eq!(s.push(frame(&page, 111)), Push::Full);
+            let img = s.finish_image().unwrap();
+            assert_eq!(img.height(), H + extra);
+            let reference = expected(&page, extra);
+            for (index, pixel) in reference.chunks_exact(3).enumerate() {
+                assert_eq!(
+                    img.rgba(index as u32 % W, index as u32 / W),
+                    [pixel[0], pixel[1], pixel[2], 255]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn real_height_cap_with_partial_last_scroll() {
+        let page = page(MAX_HEIGHT + 400);
+        let mut s = Stitcher::new();
+        for offset in (0..MAX_HEIGHT).step_by(37) {
+            s.push(frame(&page, offset));
+            if s.is_full() {
+                break;
+            }
+        }
+        assert_eq!(s.height(), MAX_HEIGHT);
+        let image = s.finish_image().unwrap();
+        assert_eq!(image.height(), MAX_HEIGHT);
+        assert_eq!(image.len(), MAX_HEIGHT as usize * W as usize * 4);
     }
 
     #[test]

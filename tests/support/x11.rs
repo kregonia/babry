@@ -119,6 +119,7 @@ fn x11_editor_longshot_and_annotations() {
     editor.wait();
     let result = newest_export(&dir.join("export"));
     println!("X11 长截图 {}x{}", result.width(), result.height());
+    assert_eq!(result.width(), (right - left) as u32, "测试选区被显示器边缘裁切");
     assert!(f64::from(result.height()) > (bottom - top) * 2.5, "拼接高度不足");
     let x = result.width() * 3 / 4;
     let mut runs: Vec<(u32, u32)> = Vec::new();
@@ -129,6 +130,8 @@ fn x11_editor_longshot_and_annotations() {
             _ => runs.push((index, 1)),
         }
     }
+    // 窗口被裁切时采样点可能落到文字区，单个色块会让连续性断言空跑。
+    assert!(runs.len() >= 2, "未采集到可验证连续性的色块");
     for pair in runs.windows(2) {
         assert_eq!(pair[1].0, pair[0].0 + 1, "序号不连续：{pair:?}");
     }

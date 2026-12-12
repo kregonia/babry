@@ -36,18 +36,10 @@ struct UiPalette {
     ink: ColorValue,
     muted: ColorValue,
     divider: ColorValue,
-    active_top: ColorValue,
-    active_bottom: ColorValue,
-    active_border: ColorValue,
     active_ink: ColorValue,
     hover_bg: ColorValue,
     hover_border: ColorValue,
-    copy_bg: ColorValue,
     copy_hover_bg: ColorValue,
-    copy_ink: ColorValue,
-    cancel_bg: ColorValue,
-    cancel_hover_bg: ColorValue,
-    cancel_ink: ColorValue,
     longshot_top: ColorValue,
     longshot_bottom: ColorValue,
     longshot_border: ColorValue,
@@ -82,18 +74,10 @@ impl UiPalette {
                 ink: [236, 242, 252, 255],
                 muted: [154, 168, 192, 255],
                 divider: [255, 255, 255, 32],
-                active_top: [144, 204, 255, 255],
-                active_bottom: [118, 186, 252, 255],
-                active_border: [204, 232, 255, 175],
                 active_ink: [12, 26, 46, 255],
                 hover_bg: [144, 204, 255, 30],
                 hover_border: [144, 204, 255, 62],
-                copy_bg: [140, 230, 184, 34],
                 copy_hover_bg: [140, 230, 184, 64],
-                copy_ink: [168, 244, 206, 255],
-                cancel_bg: [244, 146, 176, 255],
-                cancel_hover_bg: [255, 170, 196, 255],
-                cancel_ink: [56, 18, 32, 255],
                 longshot_top: [232, 98, 138, 235],
                 longshot_bottom: [202, 70, 112, 235],
                 longshot_border: [255, 186, 208, 170],
@@ -125,18 +109,10 @@ impl UiPalette {
                 ink: [26, 36, 52, 255],
                 muted: [94, 108, 130, 255],
                 divider: [26, 44, 72, 30],
-                active_top: [138, 199, 255, 255],
-                active_bottom: [108, 180, 248, 255],
-                active_border: [64, 140, 224, 145],
                 active_ink: [12, 30, 56, 255],
                 hover_bg: [56, 132, 224, 24],
                 hover_border: [56, 132, 224, 58],
-                copy_bg: [198, 244, 220, 235],
                 copy_hover_bg: [176, 236, 204, 248],
-                copy_ink: [16, 82, 52, 255],
-                cancel_bg: [252, 202, 218, 255],
-                cancel_hover_bg: [248, 174, 198, 255],
-                cancel_ink: [118, 24, 54, 255],
                 longshot_top: [230, 96, 136, 235],
                 longshot_bottom: [204, 72, 114, 235],
                 longshot_border: [255, 196, 214, 180],
@@ -162,34 +138,8 @@ impl UiPalette {
     }
 }
 
-pub const SWATCHES: [ColorValue; 26] = [
-    [255, 59, 48, 255],
-    [255, 149, 0, 255],
-    [255, 204, 0, 255],
-    [52, 199, 89, 255],
-    [0, 199, 190, 255],
-    [48, 176, 199, 255],
-    [10, 132, 255, 255],
-    [88, 86, 214, 255],
-    [175, 82, 222, 255],
-    [255, 45, 85, 255],
-    [255, 255, 255, 255],
-    [242, 242, 247, 255],
-    [209, 209, 214, 255],
-    [174, 174, 178, 255],
-    [142, 142, 147, 255],
-    [99, 99, 102, 255],
-    [72, 72, 74, 255],
-    [28, 28, 30, 255],
-    [139, 94, 60, 255],
-    [100, 210, 255, 255],
-    [255, 107, 107, 255],
-    [255, 209, 102, 255],
-    [6, 214, 160, 255],
-    [17, 138, 178, 255],
-    [131, 56, 236, 255],
-    [251, 86, 7, 255],
-];
+pub mod picker;
+pub use picker::{Pick, Picker, SWATCHES, Track};
 pub const QUICK_COLORS: [ColorValue; 5] = [
     [255, 59, 48, 255],
     [255, 214, 10, 255],
@@ -236,6 +186,8 @@ pub enum Action {
     Shape(u8),
     Effect(u8),
     Color(ColorValue),
+    Picker(Pick),
+    Preset(u32),
     Undo,
     Redo,
     Ocr,
@@ -358,6 +310,7 @@ pub struct EditorUi {
     pub shape: u8,
     pub effect: u8,
     pub color: ColorValue,
+    pub picker: Picker,
     pub tools: ToolsConfig,
     pub tool_values: [u32; 12],
     pub strength: u32,
@@ -392,7 +345,8 @@ impl EditorUi {
             tool: 0,
             shape: 2,
             effect: 0,
-            color: SWATCHES[0],
+            color: QUICK_COLORS[0],
+            picker: Picker::default(),
             tools,
             tool_values: default_tool_values(&tools),
             strength: tools.blur_strength.default,
@@ -430,35 +384,44 @@ struct ToolbarLayout {
     effects_anchor: f32,
     /// 宽屏时色板并入主行；窄屏保留参数行上的紧凑色板。
     top_colors: bool,
+    wrapped: bool,
 }
 impl ToolbarLayout {
+    fn params_y(&self) -> f32 {
+        self.bounds.y + 54. + if self.wrapped { 42. } else { 0. }
+    }
+
     fn color_box(&self, index: usize) -> BoxF {
-        if self.top_colors {
-            let x = self.dividers[0] + 7.;
-            BoxF {
-                x: x + index as f32 * 25.,
-                y: self.bounds.y + 9.,
-                width: 24.,
-                height: 34.,
-            }
+        let (x, y, step) = if self.top_colors {
+            (self.dividers[0] + 7., self.bounds.y + 9., 34.)
+        } else if self.bounds.width < 464. {
+            (
+                self.bounds.x + (self.bounds.width - 204.) / 2.,
+                self.params_y() + 40.,
+                34.,
+            )
         } else {
-            let offset = if index == QUICK_COLORS.len() {
-                280.
-            } else {
-                312. + index as f32 * 25.
-            };
-            BoxF {
-                x: self.bounds.x + offset,
-                y: self.bounds.y + 54.,
-                width: 24.,
-                height: 28.,
-            }
+            (self.bounds.x + 274., self.params_y() - 2., 30.)
+        };
+        BoxF {
+            x: x + index as f32 * step,
+            y,
+            width: step,
+            height: 34.,
+        }
+    }
+    fn preset(&self, i: usize) -> BoxF {
+        BoxF {
+            x: self.params_x() - 70. + 26. * i as f32,
+            y: self.params_y(),
+            width: 26.,
+            height: 28.,
         }
     }
     fn params_x(&self) -> f32 {
         self.bounds.x
             + if self.top_colors {
-                (self.bounds.width - 348.) / 2.
+                (self.bounds.width - 348.) / 2. + 64.
             } else {
                 0.
             }
@@ -580,18 +543,25 @@ impl EditorUi {
         content_w += pad_x;
 
         let max_w = (screen.0 as f32 - 16.0).max(1.0);
-        let palette_w = 25. * (QUICK_COLORS.len() + 1) as f32 + div_space;
+        let palette_w = 34. * (QUICK_COLORS.len() + 1) as f32 + div_space;
         let top_colors = content_w + palette_w <= max_w;
         let width = (content_w + if top_colors { palette_w } else { 0. })
             .max(520.0)
             .min(max_w);
-        let height = if self.tool == 0 {
+        let wrapped = content_w > max_w;
+        let mut height = if self.tool == 0 {
             52.0
         } else if self.tool == 8 && self.effect == 1 {
             136.0
         } else {
             94.0
         };
+        if wrapped {
+            height += 42.;
+        }
+        if self.tool != 0 && width < 464. {
+            height += 42.;
+        }
         let (raw_x, raw_y) = self.toolbar_position.unwrap_or_else(|| {
             let below = selection.y + selection.height + 12.0;
             let above = selection.y - height - 12.0;
@@ -624,6 +594,7 @@ impl EditorUi {
             height: btn,
         };
         let mut cursor = grip.x + grip.width + gap;
+        let mut row_y = grip.y;
         let mut buttons = Vec::with_capacity(items.len());
         let mut dividers = Vec::new();
         let mut shapes_anchor = cursor;
@@ -634,7 +605,7 @@ impl EditorUi {
                 Some((action, icon, menu)) => {
                     let rect = BoxF {
                         x: cursor,
-                        y: bounds.y + 9.0,
+                        y: row_y,
                         width: btn,
                         height: btn,
                     };
@@ -663,6 +634,10 @@ impl EditorUi {
                         chevron,
                     });
                 }
+                None if wrapped && row_y == grip.y => {
+                    cursor = bounds.x + pad_x;
+                    row_y += 42.;
+                }
                 None => {
                     dividers.push(cursor + div_space * 0.5);
                     cursor += div_space;
@@ -682,6 +657,7 @@ impl EditorUi {
             shapes_anchor,
             effects_anchor,
             top_colors,
+            wrapped,
         }
     }
 
@@ -697,7 +673,7 @@ impl EditorUi {
             Menu::Effects => (layout.effects_anchor, toolbar.y + 9.0, 160.0, 86.0),
             Menu::Colors => {
                 let anchor = layout.color_box(QUICK_COLORS.len());
-                (anchor.x, anchor.y, 278., 174.)
+                return picker::bounds(toolbar, anchor, screen, self.grid);
             }
         };
         let y = if anchor_y >= height + 8.0 {
@@ -720,42 +696,39 @@ impl EditorUi {
     }
 
     pub fn hit(&self, screen: (u32, u32), selection: BoxF, p: (f64, f64)) -> Option<Action> {
-        if !self.editing {
+        if !self.editing || self.picker.sampling {
             return None;
         }
         if let Some(menu) = self.menu {
             let bounds = self.menu_box(screen, selection, menu);
             if !bounds.contains(p) {
-                return Some(Action::Dismiss);
-            }
-            match menu {
-                Menu::Colors => {
-                    for (index, _) in SWATCHES.iter().enumerate() {
-                        if swatch_box(bounds, index).contains(p) {
-                            return Some(Action::Color(SWATCHES[index]));
+                if menu != Menu::Colors || !self.toolbar(screen, selection).contains(p) {
+                    return Some(Action::Dismiss);
+                }
+            } else {
+                match menu {
+                    Menu::Colors => return Some(picker::hit(self, bounds, p)),
+                    _ => {
+                        let items: &[Action] = if menu == Menu::Shapes {
+                            &[
+                                Action::Shape(2),
+                                Action::Shape(14),
+                                Action::Shape(13),
+                                Action::Shape(4),
+                                Action::Shape(5),
+                            ]
+                        } else {
+                            &[Action::Effect(0), Action::Effect(1)]
+                        };
+                        for (index, action) in items.iter().enumerate() {
+                            if menu_item_box(bounds, index).contains(p) {
+                                return Some(*action);
+                            }
                         }
                     }
                 }
-                _ => {
-                    let items: &[Action] = if menu == Menu::Shapes {
-                        &[
-                            Action::Shape(2),
-                            Action::Shape(14),
-                            Action::Shape(13),
-                            Action::Shape(4),
-                            Action::Shape(5),
-                        ]
-                    } else {
-                        &[Action::Effect(0), Action::Effect(1)]
-                    };
-                    for (index, action) in items.iter().enumerate() {
-                        if menu_item_box(bounds, index).contains(p) {
-                            return Some(*action);
-                        }
-                    }
-                }
+                return Some(Action::Blank);
             }
-            return Some(Action::Blank);
         }
         let layout = self.layout_spec(screen, selection);
         if !layout.bounds.contains(p) {
@@ -769,6 +742,13 @@ impl EditorUi {
         Some(Action::Blank)
     }
 
+    fn presets(&self) -> [u32; 4] {
+        if matches!(self.tool, 10 | 11) {
+            [12, 18, 24, 36]
+        } else {
+            [2, 4, 8, 16]
+        }
+    }
     fn controls_from(&self, layout: &ToolbarLayout) -> Vec<(BoxF, Action)> {
         let b = layout.bounds;
         let mut controls = vec![(layout.grip, Action::Grip)];
@@ -788,8 +768,16 @@ impl EditorUi {
             ));
         }
         if self.tool != 0 {
-            let y = b.y + 54.0;
+            let y = layout.params_y();
             let x = layout.params_x();
+            if layout.top_colors {
+                let range = self.value_range();
+                for (i, n) in self.presets().into_iter().enumerate() {
+                    if (range.min..=range.max).contains(&n) {
+                        controls.push((layout.preset(i), Action::Preset(n)))
+                    }
+                }
+            }
             controls.extend([
                 (
                     BoxF {
@@ -811,7 +799,7 @@ impl EditorUi {
                 ),
             ]);
             if self.tool == 8 && self.effect == 1 {
-                let sy = b.y + 96.0;
+                let sy = layout.params_y() + if b.width < 464. { 84. } else { 42. };
                 controls.push((
                     BoxF {
                         x: b.x + 65.0,
@@ -841,7 +829,11 @@ impl EditorUi {
         selection: BoxF,
         fonts: &mut Fonts,
     ) -> Option<(BoxF, &'static str)> {
-        if !self.editing || self.menu.is_some() || self.number_input.is_some() {
+        if !self.editing
+            || self.menu.is_some()
+            || self.picker.sampling
+            || self.number_input.is_some()
+        {
             return None;
         }
         let hovered = self.hit(screen, selection, self.pointer)?;
@@ -936,25 +928,6 @@ impl EditorUi {
         } else {
             self.set_value(value);
         }
-    }
-}
-
-fn swatch_box(b: BoxF, index: usize) -> BoxF {
-    let (x, y, w, h) = if index < 20 {
-        (
-            8.0 + (index % 10) as f32 * 26.0,
-            36.0 + (index / 10) as f32 * 34.0,
-            24.0,
-            25.0,
-        )
-    } else {
-        (76.0 + (index - 20) as f32 * 31.0, 112.0, 28.0, 34.0)
-    };
-    BoxF {
-        x: b.x + x,
-        y: b.y + y,
-        width: w,
-        height: h,
     }
 }
 
@@ -1475,34 +1448,6 @@ impl Painter<'_> {
             pal.panel_inner_bottom,
         );
     }
-
-    fn swatch(&mut self, b: BoxF, color: ColorValue, selected: bool, hover: bool, pal: &UiPalette) {
-        if hover {
-            self.rect(b, 8.0, pal.hover_bg);
-        }
-        let dot = BoxF {
-            x: b.x + (b.width - 15.0) / 2.0,
-            y: b.y + (b.height - 15.0) / 2.0,
-            width: 15.0,
-            height: 15.0,
-        };
-        self.rect(dot, 7.5, color);
-        let selected_ring = if pal.ink[0] < 128 {
-            [40, 122, 218, 255]
-        } else {
-            WHITE
-        };
-        self.border(
-            dot,
-            7.5,
-            if selected {
-                selected_ring
-            } else {
-                pal.swatch_ring
-            },
-            if selected { 2.0 } else { 0.85 },
-        );
-    }
 }
 
 /// 输入与输出均为预乘 RGBA；调用方提交到 Wayland 前只交换 R/B 通道。
@@ -1821,7 +1766,7 @@ pub fn draw_toolbar(
     let pal = UiPalette::for_mode(ui.dark);
     let layout = ui.layout_spec(logical, s);
     let b = layout.bounds;
-    let panel_r = if ui.tool == 0 { 26.0 } else { 22.0 };
+    let panel_r = 19.;
     p.panel(b, panel_r, backdrop, &pal);
     let hovered = ui.hit(logical, s, ui.pointer);
 
@@ -1860,13 +1805,13 @@ pub fn draw_toolbar(
             || slot
                 .chevron
                 .is_some_and(|(_, menu)| hovered == Some(Action::Open(menu)));
-        let pill_r = split_rect.height * 0.5;
+        let pill_r: f32 = 10.;
 
         if selected {
             let (top, bottom, border) = if slot.action == Action::Longshot && ui.longshot {
                 (pal.longshot_top, pal.longshot_bottom, pal.longshot_border)
             } else {
-                (pal.active_top, pal.active_bottom, pal.active_border)
+                (pal.hover_bg, pal.hover_bg, pal.hover_border)
             };
             p.gradient(split_rect, pill_r, &[top, bottom]);
             p.border(split_rect.inset(0.5), (pill_r - 0.5).max(0.0), border, 0.9);
@@ -1902,44 +1847,20 @@ pub fn draw_toolbar(
             _ => slot.icon,
         };
         let color = if slot.action == Action::Cancel {
-            let circle = slot.rect.inset(4.5);
-            p.rect(
-                circle,
-                circle.width * 0.5,
-                if split_hovered {
-                    pal.cancel_hover_bg
-                } else {
-                    pal.cancel_bg
-                },
-            );
-            pal.cancel_ink
+            [246, 89, 87, 255]
         } else if selected {
             if slot.action == Action::Longshot && ui.longshot {
                 WHITE
             } else {
-                pal.active_ink
+                pal.input_focus_border
             }
-        } else if slot.action == Action::Copy {
-            if !split_hovered {
-                p.rect(slot.rect, pill_r, pal.copy_bg);
-            }
-            pal.copy_ink
         } else {
             pal.ink
         };
-        p.icon(
-            icon_name,
-            BoxF {
-                x: slot.rect.x + 8.0,
-                y: slot.rect.y + 8.0,
-                width: 18.0,
-                height: 18.0,
-            },
-            color,
-        );
+        p.icon(icon_name, slot.rect.centered(24.), color);
         if let Some((chev, menu)) = slot.chevron {
             let chev_color = if selected {
-                pal.active_ink
+                pal.input_focus_border
             } else if hovered == Some(Action::Open(menu)) {
                 pal.ink
             } else {
@@ -1959,51 +1880,26 @@ pub fn draw_toolbar(
     }
 
     for x in &layout.dividers {
-        p.line((*x, b.y + 14.0), (*x, b.y + 38.0), pal.divider, 1.0);
+        let y = layout.params_y() - 40.;
+        p.line((*x, y), (*x, y + 24.), pal.divider, 1.);
     }
 
     if ui.tool != 0 || layout.top_colors {
         for (i, color) in QUICK_COLORS.into_iter().enumerate() {
             let dot = layout.color_box(i);
-            p.swatch(
-                dot,
-                color,
-                color == ui.color,
-                dot.contains(ui.pointer),
-                &pal,
-            );
+            p.swatch(dot, color, ui, &pal);
         }
-        let slot = layout.color_box(QUICK_COLORS.len());
-        let rainbow = BoxF {
-            x: slot.x + (slot.width - 17.) / 2.,
-            y: slot.y + (slot.height - 17.) / 2.,
-            width: 17.,
-            height: 17.,
-        };
-        p.gradient(
-            rainbow,
-            8.5,
-            &[
-                SWATCHES[0],
-                SWATCHES[1],
-                SWATCHES[2],
-                SWATCHES[3],
-                SWATCHES[6],
-                SWATCHES[7],
-                SWATCHES[8],
-            ],
-        );
-        p.border(rainbow, 8.5, pal.swatch_ring, 1.0);
+        p.spectrum(layout.color_box(QUICK_COLORS.len()), ui, &pal);
     }
     if ui.tool != 0 {
         let x = layout.params_x();
         p.line(
-            (b.x + 14.0, b.y + 49.0),
-            (b.x + b.width - 14.0, b.y + 49.0),
+            (b.x + 14.0, layout.params_y() - 5.),
+            (b.x + b.width - 14.0, layout.params_y() - 5.),
             pal.divider,
             1.0,
         );
-        let y = b.y + 54.0;
+        let y = layout.params_y();
         p.text(
             fonts,
             if matches!(ui.tool, 10 | 11) {
@@ -2011,12 +1907,31 @@ pub fn draw_toolbar(
             } else {
                 "粗细"
             },
-            x + 12.0,
+            if layout.top_colors { x - 106. } else { x + 12. },
             y + 6.0,
             11.5,
             pal.muted,
         );
         let range = ui.value_range();
+        if layout.top_colors {
+            for (i, n) in ui.presets().into_iter().enumerate() {
+                let r = layout.preset(i);
+                let active = ui.value() == n;
+                let enabled = (range.min..=range.max).contains(&n);
+                if active || (enabled && r.contains(ui.pointer)) {
+                    p.rect(r.inset(1.), 7., pal.hover_bg);
+                }
+                let size = 4. + 3. * i as f32;
+                let c = if !enabled {
+                    pal.divider
+                } else if active {
+                    pal.input_focus_border
+                } else {
+                    pal.ink
+                };
+                p.rect(r.centered(size), size / 2., c);
+            }
+        }
         draw_slider(
             &mut p,
             BoxF {
@@ -2071,15 +1986,55 @@ pub fn draw_toolbar(
             14 => "圆形".into(),
             _ => String::new(),
         };
-        let label_w = fonts.measure(&label, 11.5, 200.0).0;
-        let label_x = if layout.top_colors {
-            x + 279.
-        } else {
-            (b.x + b.width - 14.0 - label_w).max(b.x + 444.0)
-        };
-        p.text(fonts, &label, label_x, y + 6.5, 11.5, pal.muted);
+        let label_w = fonts.measure(&label, 11.5, 200.).0;
+        if layout.top_colors {
+            p.text(fonts, &label, x - 138. - label_w, y + 6.5, 11.5, pal.ink);
+            p.line((x - 121., y + 6.), (x - 121., y + 22.), pal.divider, 1.);
+            let mut c = ui.color;
+            if matches!(ui.tool, 8 | 12) {
+                c = pal.muted
+            }
+            if ui.tool == 7 {
+                c = crate::marks::highlight_color(c)
+            }
+            let base = x + 286.;
+            let mut path = PathBuilder::new();
+            path.move_to(base, y + 21.);
+            path.cubic_to(base + 18., y + 5., base + 36., y + 2., base + 26., y + 13.);
+            path.cubic_to(base + 6., y + 35., base + 59., y + 4., base + 56., y + 13.);
+            path.cubic_to(
+                base + 52.,
+                y + 23.,
+                base + 71.,
+                y + 16.,
+                base + 78.,
+                y + 13.,
+            );
+            if let Some(path) = path.finish() {
+                p.pm.stroke_path(
+                    &path,
+                    &paint(c),
+                    &Stroke {
+                        width: (ui.value() as f32).clamp(1., 11.),
+                        line_cap: LineCap::Round,
+                        ..Default::default()
+                    },
+                    p.transform,
+                    None,
+                );
+            }
+        } else if b.width >= label_w + 476. {
+            p.text(
+                fonts,
+                &label,
+                b.x + b.width - 14. - label_w,
+                y + 6.5,
+                11.5,
+                pal.muted,
+            );
+        }
         if ui.tool == 8 && ui.effect == 1 {
-            let y = b.y + 96.0;
+            let y = layout.params_y() + if b.width < 464. { 84. } else { 42. };
             p.text(fonts, "模糊度", b.x + 12.0, y + 6.0, 11.5, pal.muted);
             let s_range = ui.strength_range();
             draw_slider(
@@ -2137,37 +2092,14 @@ pub fn draw_menu(
     let mut p = painter(bytes, size, transform)?;
     let pal = UiPalette::for_mode(ui.dark);
     let m = ui.menu_box(logical, s, menu);
-    p.panel(m, 14.0, backdrop, &pal);
+    p.panel(
+        m,
+        if menu == Menu::Colors { 19. } else { 14. },
+        backdrop,
+        &pal,
+    );
     match menu {
-        Menu::Colors => {
-            p.text(fonts, "选择颜色", m.x + 12.0, m.y + 8.0, 12.0, pal.ink);
-            p.text(fonts, "当前", m.x + 180.0, m.y + 8.5, 11.0, pal.muted);
-            let preview = BoxF {
-                x: m.x + 218.0,
-                y: m.y + 7.0,
-                width: 42.0,
-                height: 20.0,
-            };
-            p.rect(preview, 6.0, ui.color);
-            p.border(preview, 6.0, pal.swatch_ring, 0.85);
-            for (index, color) in SWATCHES.into_iter().enumerate() {
-                let dot = swatch_box(m, index);
-                p.swatch(
-                    dot,
-                    color,
-                    color == ui.color,
-                    dot.contains(ui.pointer),
-                    &pal,
-                );
-            }
-            p.line(
-                (m.x + 10.0, m.y + 107.0),
-                (m.x + 268.0, m.y + 107.0),
-                pal.divider,
-                1.0,
-            );
-            p.text(fonts, "常用颜色", m.x + 12.0, m.y + 119.0, 11.0, pal.muted);
-        }
+        Menu::Colors => picker::draw(&mut p, m, ui, &pal, fonts),
         _ => {
             let items: &[(&str, &str, bool)] = if menu == Menu::Shapes {
                 &[

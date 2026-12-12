@@ -60,7 +60,23 @@ fn selection_tools_clipboard_pin_and_shortcuts() {
         selection,
         native_ui::Menu::Colors,
     );
-    input.click(f64::from(palette.x) + 20., f64::from(palette.y) + 48.);
+    let color_point = |x:f64,y:f64| (f64::from(palette.x)+x,f64::from(palette.y)+y);
+    let color_click = |x,y| {let(x,y)=color_point(x,y);input.click(x,y)};
+    screenshot(&output.name,&dir.join("color-palette.png"));
+    color_click(210.,34.);
+    input.drag(color_point(45.,198.),color_point(198.,198.),16);
+    input.drag(color_point(110.,95.),color_point(210.,122.),16);
+    input.drag(color_point(245.,293.),color_point(208.,293.),12);
+    screenshot(&output.name,&dir.join("color-custom.png"));
+    color_click(68.,34.);
+    color_click(33.,118.);
+    color_click(137.,293.);
+    let hex=Command::new("wl-paste").args(["--no-newline","--type","text"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&hex.stdout),"#FF3B30","{}",String::from_utf8_lossy(&hex.stderr));
+    color_click(304.,34.);
+    input.click(left+48.,top+50.);
+    color_click(33.,118.);
+    input.click(more.0+5.,more.1);
     input.drag((left + 20., bottom - 35.), (right - 20., bottom - 35.), 70);
     input.click(tx + 177., ty + 25.);
     input.click(right - 65., top + 45.);
@@ -149,7 +165,10 @@ fn selection_tools_clipboard_pin_and_shortcuts() {
     input.button(0x111, true);
     input.button(0x111, false);
     pause(400);
-    let close = native_ui::context_item_box(2);
+    let close_index = babry::native_pin::MENU_ITEMS.iter()
+        .position(|item| *item == "关闭贴图")
+        .expect("贴图菜单缺少关闭操作");
+    let close = native_ui::context_item_box(close_index);
     input.move_to(at.0 + 20., at.1 + 10.);
     input.click(
         at.0 + f64::from(close.x + close.width / 2.),

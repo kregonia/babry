@@ -3,6 +3,14 @@ use super::{Icon, IconShape};
 
 pub fn definitions() -> Vec<Icon> {
     vec![
+        Icon::new("check", &[IconShape::Path("M5 12 9.5 16.5 19 6.5", 2.8)]),
+        Icon::new(
+            "pipette",
+            &[IconShape::Path(
+                "M14 6 17.5 2.5a2.8 2.8 0 0 1 4 4L18 10M11 4l9 9M12.5 5.5 3 15v3l-1 3 3-1h3l9.5-9.5M7 15l6-6",
+                1.8,
+            )],
+        ),
         Icon::new(
             "grip",
             &[

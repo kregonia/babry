@@ -1,8 +1,8 @@
-//! 整帧软件合成：截图/长图 + 标注 + 选区遮罩 + 工具栏，输出一块屏幕大小的
+//! 软件合成：截图/长图 + 标注 + 选区遮罩 + 工具栏，输出一块屏幕大小的
 //! 预乘 RGBA 缓冲区。
 //!
 //! Wayland 截图编辑使用子表面场景（`scene.rs`），只重绘变化的瓦片；长图画布需要
-//! 滚动、X11 没有子表面，这两种情况用这里的整帧合成。标注图层缓存起来，只在标注
+//! 滚动、X11 没有子表面，这两种情况用这里的合成。长图保留画布外的静态像素，标注只在内容
 //! 或视图变化时重新光栅化。
 use crate::{
     core::RectPx,
@@ -23,10 +23,19 @@ pub struct SoftCache {
     origin: Option<(i32, i32)>,
     preview: PreviewCache,
     scratch: Vec<u8>,
+    // 两个 wl_shm 槽位内的旧内容可能与上次提交给合成器的内容不同。
+    slots: [Option<Vec<RectPx>>; 2],
+    presented: Vec<RectPx>,
 }
 
 impl SoftCache {
+    pub fn invalidate_buffers(&mut self) {
+        self.slots = [None, None];
+        self.presented.clear();
+    }
+
     pub fn invalidate(&mut self) {
+        self.invalidate_buffers();
         self.origin = None;
         self.preview = PreviewCache::default();
     }
@@ -160,10 +169,74 @@ pub fn render(
     caret: Option<RectPx>,
     cache: &mut SoftCache,
 ) -> Result<(), String> {
-    let (width, height) = size;
-    if core.capturing {
-        return render_capture(frame, size, core);
+    render_buffer(frame, size, core, history, caret, cache, None).map(|_| ())
+}
+
+// 仅合并相交区域，避免远处的工具栏、横幅把整块静态背景带入重绘。
+// 各区域只能交换一次红蓝通道，因此合并后的矩形也必须检查是否相交。
+fn add_region(regions: &mut Vec<RectPx>, mut rect: RectPx) {
+    while let Some(i) = regions
+        .iter()
+        .position(|&other| marks::intersect(rect, other).is_some())
+    {
+        rect = marks::union(Some(rect), regions.swap_remove(i));
     }
+    regions.push(rect);
+}
+
+fn canvas_regions(core: &mut Core, screen: RectPx) -> Vec<RectPx> {
+    let scale = core.scale();
+    let selected = core.ui_selection();
+    let ui = &core.ui;
+    let mut regions = vec![core.window];
+    let mut add = |b: BoxF| {
+        // 含阴影、磨砂玻璃的背景采样范围。
+        let pad = (native_ui::SHADOW_MARGIN * scale + 32.).ceil() as i32;
+        let x = (b.x * scale).floor() as i32 - pad;
+        let y = (b.y * scale).floor() as i32 - pad;
+        let right = ((b.x + b.width) * scale).ceil() as i32 + pad;
+        let bottom = ((b.y + b.height) * scale).ceil() as i32 + pad;
+        let rect = RectPx::new(x, y, (right - x) as u32, (bottom - y) as u32);
+        if let Some(rect) = marks::intersect(rect, screen) {
+            add_region(&mut regions, rect);
+        }
+    };
+    add(selected);
+    add(ui.toolbar(core.logical, selected));
+    if let Some(menu) = ui.menu {
+        add(ui.menu_box(core.logical, selected, menu));
+    }
+    if let Some((box_, _)) = ui.tooltip(core.logical, selected, &mut core.fonts) {
+        add(box_);
+    }
+    if let Some((text, _)) = ui.active_banner() {
+        add(native_ui::banner_box(
+            core.logical,
+            text,
+            &mut core.fonts,
+            ui.grid,
+        ));
+    }
+    regions
+}
+
+/// 返回本帧需要交换通道并提交的互不相交的物理矩形。调用方不保留旧像素时传入 None。
+pub fn render_buffer(
+    frame: &mut [u8],
+    size: (u32, u32),
+    core: &mut Core,
+    history: (&[Mark], usize),
+    caret: Option<RectPx>,
+    cache: &mut SoftCache,
+    slot: Option<usize>,
+) -> Result<Vec<RectPx>, String> {
+    let screen = RectPx::new(0, 0, size.0, size.1);
+    if core.capturing {
+        cache.invalidate_buffers();
+        render_capture(frame, size, core)?;
+        return Ok(vec![screen]);
+    }
+    let (width, height) = size;
     let view = core.view;
     let row_bytes = width as usize * 4;
     // 长图画布：页面只显示在窗口（原选区）里，窗口外是原截图；普通截图整屏就是图像。
@@ -173,40 +246,78 @@ pub fn render(
         RectPx::new(0, 0, width, height)
     };
     let origin = (area.x + view.0, area.y + view.1);
-    // 1) 底图：图像行直接读入，图像外部填充背景色。
-    for (y, line) in frame.chunks_exact_mut(row_bytes).enumerate() {
-        let y = y as i32;
-        match &core.backdrop {
-            Some(backdrop) if core.canvas => backdrop.read_row(0, y, line),
-            _ => line.fill(0),
+    // UI 的错误横幅可能由本帧标注渲染产生，先刷新标注，再计算损伤。
+    if history.0.is_empty() {
+        core.damaged.clear();
+        if cache.layer.take().is_some() {
+            cache.origin = None;
+            cache.preview = PreviewCache::default();
         }
-        if y >= area.y && y < area.bottom() {
-            let start = area.x.max(0) as usize * 4;
-            let end = (area.right().min(width as i32).max(0) as usize * 4).max(start);
-            core.source.read_row(
-                origin.0 + (start / 4) as i32 - area.x,
-                origin.1 + y - area.y,
-                &mut line[start..end],
-            );
+    } else {
+        let visible = RectPx::new(origin.0, origin.1, area.width.max(1), area.height.max(1));
+        cache.update_layer(visible, core, history)?;
+    }
+    let current = if slot.is_some() && core.canvas && core.ui.editing && caret.is_none() {
+        canvas_regions(core, screen)
+    } else {
+        vec![screen]
+    };
+    let damage = if let Some(old) = slot.and_then(|i| cache.slots[i].as_ref()) {
+        let mut regions = current.clone();
+        for &rect in old.iter().chain(&cache.presented) {
+            add_region(&mut regions, rect);
         }
-        for pixel in line.chunks_exact_mut(4) {
-            if pixel[3] == 0 {
-                pixel.copy_from_slice(&BACKGROUND);
+        regions
+    } else {
+        vec![screen]
+    };
+    for dirty in &damage {
+        let start_x = dirty.x as usize * 4;
+        let end_x = dirty.right() as usize * 4;
+        for y in dirty.y..dirty.bottom() {
+            let off = y as usize * row_bytes;
+            let line = &mut frame[off + start_x..off + end_x];
+            let background = |x, out: &mut [u8]| {
+                if !out.is_empty() {
+                    match &core.backdrop {
+                        Some(backdrop) if core.canvas => backdrop.read_row(x, y, out),
+                        _ => out.fill(0),
+                    }
+                }
+            };
+            let left = area.x.max(dirty.x);
+            let right = area.right().min(dirty.right());
+            if y >= area.y && y < area.bottom() && right > left {
+                let start = (left - dirty.x) as usize * 4;
+                let end = (right - dirty.x) as usize * 4;
+                background(dirty.x, &mut line[..start]);
+                core.source.read_row(
+                    origin.0 + left - area.x,
+                    origin.1 + y - area.y,
+                    &mut line[start..end],
+                );
+                background(right, &mut line[end..]);
+            } else {
+                background(dirty.x, line);
+            }
+            for pixel in line.chunks_exact_mut(4) {
+                if pixel[3] == 0 {
+                    pixel.copy_from_slice(&BACKGROUND);
+                }
             }
         }
     }
-    // 2) 仅刷新脏瓦片，再把合成好的标注平面叠到这一帧。
-    let visible = RectPx::new(origin.0, origin.1, area.width.max(1), area.height.max(1));
-    let layer = cache.update_layer(visible, core, history)?;
     let mut target = PixmapMut::from_bytes(frame, width, height).ok_or("帧尺寸无效")?;
-    target.draw_pixmap(
-        area.x,
-        area.y,
-        layer.as_ref(),
-        &PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
+    if let Some(layer) = &cache.layer {
+        target.draw_pixmap(
+            area.x,
+            area.y,
+            layer.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
     // 滚动条：长图画布窗口右侧的细条，表示当前可见的位置。
     if core.canvas && core.source.height() > area.height {
         let total = core.source.height() as f32;
@@ -241,7 +352,16 @@ pub fn render(
             (0.0, t, l, b - t),
             (r, t, w - r, b - t),
         ] {
-            fill(&mut target, rect, MASK);
+            for dirty in &damage {
+                // 缓冲区其余部分已经带有遮罩，不能再叠加一次。
+                let x = rect.0.max(dirty.x as f32);
+                let y = rect.1.max(dirty.y as f32);
+                let right = (rect.0 + rect.2).min(dirty.right() as f32);
+                let bottom = (rect.1 + rect.3).min(dirty.bottom() as f32);
+                if right > x && bottom > y {
+                    fill(&mut target, (x, y, right - x, bottom - y), MASK);
+                }
+            }
         }
         let border_color = native_ui::selection_border(core.ui.dark);
         let glow_color = [border_color[0], border_color[1], border_color[2], 52];
@@ -305,7 +425,7 @@ pub fn render(
         native_ui::draw_label(
             frame, size, transform, b, &text, fonts, bg, ui.dark, snapped,
         )?;
-    } else {
+    } else if !ui.picker.sampling {
         native_ui::draw_toolbar(frame, size, transform, logical, s, ui, fonts, bg)?;
         if ui.menu.is_some() {
             native_ui::draw_menu(frame, size, transform, logical, s, ui, fonts, bg)?;
@@ -318,7 +438,13 @@ pub fn render(
         let b: BoxF = native_ui::banner_box(logical, message, fonts, ui.grid);
         native_ui::draw_notice(frame, size, transform, b, message, kind, fonts, bg, ui.dark)?;
     }
-    Ok(())
+    if let Some(i) = slot {
+        cache.slots[i] = Some(current.clone());
+        cache.presented = current;
+    } else {
+        cache.invalidate_buffers();
+    }
+    Ok(damage)
 }
 
 /// 长截图进行中：整帧透明，只在截图区域外画边框、进度和工具栏，
@@ -362,5 +488,174 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
         dark,
         false,
     )?;
-    native_ui::draw_toolbar(frame, size, transform, logical, s, &core.ui, fonts, None)
+    // 文字宽度变化也会改变阴影。即使只有几行进入截图，固定标题栏
+    // 的逐行比较也会失效。标签没有可用位置时优先保证取帧区域透明。
+    clear_overlap(frame, size, core.selection, label, scale);
+    native_ui::draw_toolbar(frame, size, transform, logical, s, &core.ui, fonts, None)?;
+    let toolbar = core.ui.toolbar(logical, s);
+    // 用户可将停止按钮拖进区域，此时必须保留按钮本体。
+    if toolbar.y + toolbar.height <= s.y
+        || toolbar.y >= s.y + s.height
+        || toolbar.x + toolbar.width <= s.x
+        || toolbar.x >= s.x + s.width
+    {
+        clear_overlap(frame, size, core.selection, toolbar, scale);
+    }
+    Ok(())
+}
+
+/// 只处理控件周围可能越界的像素，避免额外清空整个选区。
+fn clear_overlap(frame: &mut [u8], size: (u32, u32), selection: RectPx, panel: BoxF, scale: f32) {
+    let pad = native_ui::SHADOW_MARGIN + 8.;
+    let panel = RectPx::new(
+        ((panel.x - pad) * scale).floor() as i32,
+        ((panel.y - pad) * scale).floor() as i32,
+        ((panel.width + pad * 2.) * scale).ceil() as u32,
+        ((panel.height + pad * 2.) * scale).ceil() as u32,
+    );
+    let visible = selection.clamp_to(RectPx::new(0, 0, size.0, size.1));
+    if let Some(r) = marks::intersect(panel, visible) {
+        for y in r.y..r.bottom() {
+            let start = (y as usize * size.0 as usize + r.x as usize) * 4;
+            frame[start..start + r.width as usize * 4].fill(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{editor_core::CoreInit, shm_image::ShmImage};
+    #[test]
+    fn rotating_buffers_match_full_canvas_after_scroll_and_panel_changes() {
+        let size = (1600, 1000);
+        let mut source = ShmImage::new(1600, 1000, 6400).unwrap();
+        for px in source.bytes_mut().chunks_exact_mut(4) {
+            px.copy_from_slice(&[15, 100, 240, 255]);
+        }
+        let mut core = Core::new(CoreInit {
+            source: source.into(),
+            physical: size,
+            logical: (1280, 800),
+            selection: RectPx::new(340, 135, 520, 480),
+            direct_edit: true,
+            canvas: false,
+            save_dir: Default::default(),
+            output: None,
+            candidates: None,
+            settings: Default::default(),
+        });
+        let mut page = ShmImage::new(520, 1700, 2080).unwrap();
+        for (i, px) in page.bytes_mut().chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[199, (i / 520) as u8, 17, 255]);
+        }
+        core.enter_canvas(page);
+        core.ui.grid = 0.8;
+        let mut cache = SoftCache::default();
+        let mut buffers = [vec![0; 6400000], vec![0; 6400000]];
+        let mut full = vec![0; 6400000];
+        let mut reference = SoftCache::default();
+        let mut stroke = Mark::new(marks::PEN, 100., 325., [20, 40, 180, 255], 12);
+        stroke.update(240., 510.);
+        let history = (&[stroke][..], 1);
+        for (i, slot) in [0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1]
+            .into_iter()
+            .enumerate()
+        {
+            let history = if (7..11).contains(&i) {
+                (&[][..], 0)
+            } else {
+                history
+            };
+            core.scroll_view(27.);
+            match i {
+                2 => core.ui.menu = Some(native_ui::Menu::Colors),
+                3 => {
+                    core.ui.menu = None;
+                    core.ui.toolbar_position = Some((550., 44.));
+                }
+                4 => core.ui.toolbar_position = Some((10., 580.)),
+                5 => core.ui.error = Some("export error".into()),
+                6 => core.ui.error = None,
+                7 => core.ui.toolbar_position = Some((870., 695.)),
+                8 => core
+                    .ui
+                    .set_notice("saving", native_ui::NoticeKind::Info, None),
+                10 => core.ui.notice = None,
+                _ => {}
+            }
+            render(&mut full, size, &mut core, history, None, &mut reference).unwrap();
+            for px in full.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            let frame = &mut buffers[slot];
+            let dirty = render_buffer(
+                frame,
+                size,
+                &mut core,
+                history,
+                None,
+                &mut cache,
+                Some(slot),
+            )
+            .unwrap();
+            if i == 2 || i == 8 {
+                assert!(dirty.iter().map(|r| r.width * r.height).sum::<u32>() < size.0 * size.1);
+            }
+            if i == 9 {
+                assert!(cache.layer.is_none());
+                assert!(dirty.len() > 1);
+            }
+            for dirty in &dirty {
+                for y in dirty.y..dirty.bottom() {
+                    let start = (y as usize * 1600 + dirty.x as usize) * 4;
+                    for px in frame[start..start + dirty.width as usize * 4].chunks_exact_mut(4) {
+                        px.swap(0, 2);
+                    }
+                }
+            }
+            if let Some(pos) = frame.iter().zip(&full).position(|(a, b)| a != b) {
+                panic!(
+                    "frame {i}, mismatch at ({}, {}), dirty {dirty:?}",
+                    pos / 4 % 1600,
+                    pos / 6400
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn capture_status_changes_leave_selected_pixels_transparent() {
+        let size = (1280, 800);
+        let selection = RectPx::new(42, 62, 526, 666);
+        let mut core = Core::new(CoreInit {
+            source: ShmImage::new(size.0, size.1, size.0 * 4).unwrap().into(),
+            physical: size,
+            logical: size,
+            selection,
+            direct_edit: true,
+            canvas: false,
+            save_dir: Default::default(),
+            output: None,
+            candidates: None,
+            settings: Default::default(),
+        });
+        core.ui.longshot = true;
+        let mut frame = vec![0; size.0 as usize * size.1 as usize * 4];
+        for message in ["长截图准备中…", "已拼接 12000 px", "请滚动选区内的页面"]
+        {
+            core.capture_status = message.into();
+            render_capture(&mut frame, size, &mut core).unwrap();
+            assert!(frame.iter().any(|&v| v != 0));
+            for y in selection.y..selection.bottom() {
+                let start = (y as usize * size.0 as usize + selection.x as usize) * 4;
+                assert!(
+                    frame[start..start + selection.width as usize * 4]
+                        .iter()
+                        .all(|&v| v == 0),
+                    "row {y}"
+                );
+            }
+        }
+    }
 }

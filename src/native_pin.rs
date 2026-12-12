@@ -168,7 +168,15 @@ pub fn run_surface_with_cleanup(
     output: Option<String>,
     cleanup_on_exit: bool,
 ) -> Result<(), String> {
-    let image = clip_pin::load_image(path)?;
+    run_prepared(path, output, cleanup_on_exit, clip_pin::load_image(path)?)
+}
+
+pub fn run_prepared(
+    path: &Path,
+    output: Option<String>,
+    cleanup_on_exit: bool,
+    image: ShmImage,
+) -> Result<(), String> {
     let outputs = compositor::outputs()?;
     let selected = compositor::select_output(&outputs, output.as_deref())?;
     let coordinates = if Backend::detect().ok() == Some(Backend::Niri) {
@@ -363,11 +371,7 @@ struct Pin {
 pub fn save_to_default_dir(path: &Path) -> Result<PathBuf, String> {
     let dir = config::resolve_save_dir(None)?;
     let target = config::output_path(&dir)?;
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建保存目录失败: {e}"))?;
-    }
-    std::fs::copy(path, &target).map_err(|e| format!("保存贴图失败: {e}"))?;
-    Ok(target)
+    export::copy_image(path, &target, export::SaveMode::Unique)
 }
 
 /// 启动外部 Babry 编辑器重编辑贴图。
@@ -391,14 +395,14 @@ pub fn spawn_edit(path: &Path, output: Option<&str>, temp_source: bool) -> Resul
 /// 导出当前 `ShmImage`（含旋转）到临时 PNG，供复制、保存或重编辑使用。
 pub fn write_shm_temp_png(image: &ShmImage, fonts: &mut Fonts) -> Result<PathBuf, String> {
     let path = clip_pin::temp_png_path("babry-pin-export");
-    export::save_png(
+    export::save_new(
         &path,
         image,
         RectPx::new(0, 0, image.width(), image.height()),
         &[],
         fonts,
-    )?;
-    Ok(path)
+        png::Compression::Fast,
+    )
 }
 
 fn copy_image(path: &Path) -> Result<(), String> {
@@ -447,11 +451,14 @@ pub fn save_as(path: &Path) -> Result<Option<PathBuf>, String> {
             return Ok(None);
         }
         let mut target = PathBuf::from(chosen);
-        if target.extension().is_none() {
+        let mode = if target.extension().is_none() {
             target.set_extension("png");
-        }
+            export::SaveMode::Unique
+        } else {
+            export::SaveMode::Replace
+        };
         if target != path {
-            std::fs::copy(path, &target).map_err(|e| format!("另存为失败: {e}"))?;
+            target = export::copy_image(path, &target, mode)?;
         }
         return Ok(Some(target));
     }

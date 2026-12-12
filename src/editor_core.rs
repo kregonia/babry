@@ -5,18 +5,22 @@
 //! 指针使用输出逻辑坐标；`view` 是屏幕物理原点对应的图像坐标（长图滚动时变化）。
 use crate::{
     clipboard,
-    config::{self, OcrAfterCopy, OcrConfig, ToolsConfig},
+    config::{self, OcrAfterCopy, OcrConfig},
     core::RectPx,
     export,
     font::Fonts,
     marks::{self, Mark},
-    native_ui::{self, Action, BoxF, NoticeKind, ToolSlot},
+    native_ui::{self, Action, BoxF, Menu, NoticeKind, Pick, ToolSlot, Track, picker},
     ocr::{self, OcrBlock, OcrResult},
     shm_image::ShmImage,
     smart_select,
 };
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use std::{
+    os::{
+        fd::{AsRawFd, RawFd},
+        unix::net::UnixStream,
+    },
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
@@ -25,6 +29,105 @@ use std::{
     },
     time::Duration,
 };
+
+/// 先发布结果再关闭通知端。即使任务完成早于 poll，文件描述符也保持就绪。
+struct Job<T> {
+    ready: UnixStream,
+    result: Receiver<Result<T, String>>,
+}
+
+impl<T: Send + 'static> Job<T> {
+    fn spawn(
+        name: &str,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<Self, String> {
+        let (ready, signal) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let (sender, result) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let _ = sender.send(work());
+                drop(signal);
+            })
+            .map_err(|e| format!("启动后台任务失败: {e}"))?;
+        Ok(Self { ready, result })
+    }
+
+    fn poll(slot: &mut Option<Self>) -> Option<Result<T, String>> {
+        let result = match slot.as_ref()?.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => Err("后台任务意外退出".into()),
+            Err(TryRecvError::Empty) => return None,
+        };
+        *slot = None;
+        Some(result)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Destination {
+    Save,
+    Copy,
+    Pin,
+}
+
+/// 共享只读截图和字体映射，仅复制用户的标注，排除悬停框和 OCR 提示。
+struct Snapshot {
+    source: Arc<ShmImage>,
+    selection: RectPx,
+    marks: Vec<Mark>,
+    fonts: Fonts,
+}
+
+impl Snapshot {
+    fn export(
+        mut self,
+        directory: PathBuf,
+        output: Option<String>,
+        dest: Destination,
+        compression: png::Compression,
+    ) -> Result<(), String> {
+        let path = export::save_new(
+            &config::output_path(&directory)?,
+            &self.source,
+            self.selection,
+            &self.marks,
+            &mut self.fonts,
+            compression,
+        )?;
+        match dest {
+            Destination::Save => eprintln!("已保存: {}", path.display()),
+            Destination::Copy => clipboard::copy_png(&path)?,
+            Destination::Pin => {
+                let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+                if let Some(output) = output {
+                    command.args(["--output", &output]);
+                }
+                command
+                    .arg("--pin")
+                    .arg(&path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::inherit())
+                    .spawn()
+                    .map_err(|e| format!("无法启动贴图: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn recognize(mut self, config: OcrConfig) -> Result<OcrResult, String> {
+        let sel = self.selection;
+        let mut result = ocr::run_encoded(sel.width, sel.height, &config, |out| {
+            export::encode_png(out, &self.source, sel, &self.marks, &mut self.fonts)
+        })?;
+        for block in &mut result.blocks {
+            block.rect.x = block.rect.x.saturating_add(sel.x);
+            block.rect.y = block.rect.y.saturating_add(sel.y);
+        }
+        Ok(result)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LongshotRequest {
@@ -112,6 +215,9 @@ pub enum PointerDrag {
     Toolbar {
         offset: (f64, f64),
     },
+    // 在调色板外单击只收起面板，拖动则从按下点直接开始画。
+    AfterPicker((f64, f64)),
+    Color(Track),
     Slider {
         strength: bool,
     },
@@ -134,9 +240,11 @@ pub struct Core {
     /// 当前选区是否处于智能吸附状态（由窗口种子或悬停/滚轮层级产生）。
     pub snapped: bool,
     pub candidates: Vec<smart_select::Candidate>,
-    pub candidates_pending: Option<Receiver<Vec<smart_select::Candidate>>>,
+    pub candidates_pending: Option<smart_select::Pending>,
     /// 用户尚未悬停或拖动时，候选到达后可用吸附后的窗口种子替换初始选区。
     pub hovered: bool,
+    /// 仅记录分析未结束时的真实移动，首次 Enter 仍保留焦点窗口。
+    pending_motion: Option<(f64, f64)>,
     pub hover: smart_select::Cursor,
     pub ui: native_ui::EditorUi,
     pub fonts: Fonts,
@@ -158,7 +266,9 @@ pub struct Core {
     pub save_dir: PathBuf,
     pub output_name: Option<String>,
     pub ocr_config: OcrConfig,
-    pub ocr_pending: Option<Receiver<Result<OcrResult, String>>>,
+    compression: png::Compression,
+    ocr_pending: Option<Job<OcrResult>>,
+    export_pending: Option<Job<()>>,
     pub ocr_blocks: Vec<OcrBlock>,
     pub exit: bool,
     /// 工具栏长截图按钮发出的请求，由前端处理。
@@ -182,15 +292,22 @@ pub struct CoreInit {
     pub canvas: bool,
     pub save_dir: PathBuf,
     pub output: Option<String>,
-    pub candidates: Option<Receiver<Vec<smart_select::Candidate>>>,
-    pub ocr_config: OcrConfig,
-    pub tools_config: ToolsConfig,
-    pub dark: bool,
+    pub candidates: Option<smart_select::Pending>,
+    pub settings: config::EditorSettings,
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        // 合成器若提前关闭窗口，也要写完已确认的导出，不能在写 PNG 时退出进程。
+        if let Some(job) = self.export_pending.take() {
+            let _ = job.result.recv();
+        }
+    }
 }
 
 impl Core {
-    pub fn new(init: CoreInit) -> Self {
-        let ocr_enabled = init.ocr_config.is_available();
+    pub fn new(mut init: CoreInit) -> Self {
+        let ocr_enabled = init.settings.ocr.is_available();
         let full = RectPx::new(0, 0, init.source.width(), init.source.height());
         let snapped = !init.direct_edit && !init.canvas && init.selection != full;
         let mut core = Self {
@@ -202,15 +319,20 @@ impl Core {
             backdrop: None,
             selection: init.selection,
             snapped,
-            candidates: Vec::new(),
+            candidates: init
+                .candidates
+                .as_mut()
+                .map(|p| std::mem::take(&mut p.windows))
+                .unwrap_or_default(),
             candidates_pending: init.candidates,
             hovered: false,
+            pending_motion: None,
             hover: smart_select::Cursor::default(),
             ui: {
-                let mut ui = native_ui::EditorUi::with_tools(init.tools_config);
+                let mut ui = native_ui::EditorUi::with_tools(init.settings.tools);
                 ui.editing = init.direct_edit || init.canvas;
                 ui.ocr_enabled = ocr_enabled;
-                ui.dark = init.dark;
+                ui.dark = init.settings.appearance.is_dark();
                 ui
             },
             fonts: Fonts::new(),
@@ -229,8 +351,10 @@ impl Core {
             shift: false,
             save_dir: init.save_dir,
             output_name: init.output,
-            ocr_config: init.ocr_config,
+            ocr_config: init.settings.ocr,
+            compression: init.settings.compression,
             ocr_pending: None,
+            export_pending: None,
             ocr_blocks: Vec::new(),
             exit: false,
             longshot: None,
@@ -267,8 +391,20 @@ impl Core {
         self.clear_ocr_blocks();
         self.picked = None;
         let window = self.selection;
-        for mark in &mut self.marks {
-            mark.translate(-window.x as f32, -window.y as f32);
+        let translate = |mark: &mut Mark| mark.translate(-window.x as f32, -window.y as f32);
+        self.marks.iter_mut().for_each(translate);
+        // 位移记录是相对量，只有撤销和重做中的绝对坐标快照需要一起平移。
+        for edit in &mut self.edits {
+            if let Edit::Transform { before, .. } = edit {
+                translate(before);
+            }
+        }
+        for redo in &mut self.redo {
+            match redo {
+                Redo::Add(mark) => translate(mark),
+                Redo::Transform { after, .. } => translate(after),
+                Redo::Move { .. } => {}
+            }
         }
         self.backdrop = Some(std::mem::replace(&mut self.source, Arc::new(image)));
         self.history_epoch = self.history_epoch.wrapping_add(1);
@@ -291,37 +427,56 @@ impl Core {
 
     /// 指针进入表面。
     pub fn pointer_enter(&mut self, position: (f64, f64)) {
+        if self.export_pending.is_some() {
+            return;
+        }
         self.ui.pointer = position;
-        if !self.ui.editing {
+        if self.hovered && !self.ui.editing && self.pointer_drag.is_none() {
             self.hover_selection(position);
         }
         self.dirty = true;
     }
 
     pub fn pointer_leave(&mut self) {
+        self.pending_motion = None;
         self.ui.pointer = (-1.0, -1.0);
         self.dirty = true;
     }
 
     pub fn pointer_motion(&mut self, position: (f64, f64)) {
+        if self.export_pending.is_some() {
+            return;
+        }
+        let previous = self.ui.pointer;
         self.ui.pointer = position;
         if self.pointer_drag.is_some() {
             self.update_pointer_drag(position);
         } else if !self.ui.editing {
             self.hover_selection(position);
         } else {
-            // 悬停只影响工具栏/菜单，状态键不变时场景不会重绘。
-            self.dirty = true;
+            // 长图内单纯移动光标时只需更新系统指针，不必重绘页面。
+            let s = self.ui_selection();
+            if !self.canvas
+                || self.ui.menu.is_some()
+                || self.ui.hit(self.logical, s, previous) != self.ui.hit(self.logical, s, position)
+            {
+                self.dirty = true;
+            }
         }
     }
 
     /// 右键：框选阶段退出；编辑时依次提交文字、收起菜单、取消工具。
     pub fn right_press(&mut self) {
+        if self.export_pending.is_some() {
+            return;
+        }
         if self.capturing {
             return;
         }
         if !self.ui.editing {
             self.exit = true;
+        } else if self.dismiss_color() {
+            // 取色和面板输入优先于正在编辑的文字。
         } else if self.text_editing {
             self.commit_pending();
         } else if self.ui.menu.is_some() {
@@ -334,6 +489,17 @@ impl Core {
 
     /// 滚轮：`steps` 为正表示向下。框选阶段在候选父子层级间切换；长图画布滚动视图。
     pub fn axis(&mut self, position: (f64, f64), steps: i32, logical_dy: f64) {
+        if self.export_pending.is_some() {
+            return;
+        }
+        if self.ui.menu == Some(Menu::Colors)
+            && self
+                .ui
+                .menu_box(self.logical, self.ui_selection(), Menu::Colors)
+                .contains(position)
+        {
+            return;
+        }
         if self.canvas {
             if self.scroll_view(logical_dy) {
                 // 视图移动后指针下的图像坐标变了，拖动中的标注跟着更新。
@@ -491,6 +657,9 @@ impl Core {
         if empty {
             self.damage(mark.bounds());
             return;
+        }
+        if !matches!(mark.kind, marks::ERASER | marks::MOSAIC | marks::BLUR) {
+            self.ui.picker.remember(mark.color);
         }
         self.marks.push(mark);
         self.edits.push(Edit::Add);
@@ -853,50 +1022,67 @@ impl Core {
 
     pub fn export_to(&mut self, path: &std::path::Path) -> Result<(), String> {
         self.commit_pending();
-        export::save_png(
+        export::save_with_compression(
             path,
             &self.source,
             self.selection,
             &self.marks,
             &mut self.fonts,
+            self.compression,
         )
     }
 
-    pub fn save(&mut self) -> Result<(), String> {
-        let path = config::output_path(&self.save_dir)?;
-        self.export_to(&path)?;
-        eprintln!("已保存: {}", path.display());
-        self.exit = true;
+    fn snapshot(&mut self) -> Snapshot {
+        self.commit_pending();
+        Snapshot {
+            source: self.source.clone(),
+            selection: self.selection,
+            marks: self.marks.clone(),
+            fonts: self.fonts.clone(),
+        }
+    }
+
+    pub fn job_fd(&self) -> Option<RawFd> {
+        self.export_pending
+            .as_ref()
+            .map(|j| j.ready.as_raw_fd())
+            .or_else(|| self.ocr_pending.as_ref().map(|j| j.ready.as_raw_fd()))
+    }
+
+    fn start_export(&mut self, dest: Destination) -> Result<(), String> {
+        if self.export_pending.is_some() || self.capturing {
+            return Ok(());
+        }
+        let snapshot = self.snapshot();
+        let directory = self.save_dir.clone();
+        let output = self.output_name.clone();
+        let (compression, message) = match dest {
+            Destination::Save => (self.compression, "正在保存…"),
+            Destination::Copy => (png::Compression::Fast, "正在复制…"),
+            Destination::Pin => (png::Compression::Fast, "正在贴图…"),
+        };
+        self.export_pending = Some(Job::spawn("babry-export", move || {
+            snapshot.export(directory, output, dest, compression)
+        })?);
+        // 导出已确认，稍后到达的 OCR 结果不能再改写剪贴板或关闭窗口。
+        self.ocr_pending = None;
+        self.ui.ocr_busy = false;
+        self.ui.error = None;
+        self.ui.set_notice(message, NoticeKind::Info, None);
+        self.dirty = true;
         Ok(())
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        self.start_export(Destination::Save)
     }
 
     pub fn copy(&mut self) -> Result<(), String> {
-        let path = config::output_path(&self.save_dir)?;
-        self.export_to(&path)?;
-        clipboard::copy_png(&path)?;
-        self.exit = true;
-        Ok(())
+        self.start_export(Destination::Copy)
     }
 
-    /// 贴图在独立进程中显示，编辑器退出后释放整张截图。
     pub fn pin(&mut self) -> Result<(), String> {
-        let path = config::output_path(&self.save_dir)?;
-        self.export_to(&path)?;
-        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-        let mut command = Command::new(exe);
-        if let Some(output) = &self.output_name {
-            command.args(["--output", output]);
-        }
-        command
-            .arg("--pin")
-            .arg(&path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| format!("无法启动贴图: {error}"))?;
-        self.exit = true;
-        Ok(())
+        self.start_export(Destination::Pin)
     }
 
     pub fn report(&mut self, result: Result<(), String>) {
@@ -1027,6 +1213,19 @@ impl Core {
                         as f32,
                 ));
             }
+            PointerDrag::AfterPicker(start) => {
+                if (start.0 - position.0).hypot(start.1 - position.1) >= 2. {
+                    self.begin_mark(start);
+                    self.update_mark(position);
+                }
+            }
+            PointerDrag::Color(track) => {
+                let b = self
+                    .ui
+                    .menu_box(self.logical, self.ui_selection(), Menu::Colors);
+                self.ui.adjust_color(b, track, position);
+                self.apply_text_style();
+            }
             PointerDrag::Slider { strength } => {
                 let before = self.ui.tool_value(ToolSlot::Text);
                 self.ui
@@ -1063,6 +1262,112 @@ impl Core {
         self.dirty = true;
     }
 
+    fn finish_color_input(&mut self) {
+        match self.ui.finish_color_input() {
+            Ok(()) => self.apply_text_style(),
+            Err(e) => self
+                .ui
+                .set_notice(e, NoticeKind::Error, Some(Duration::from_secs(2))),
+        }
+    }
+
+    fn dismiss_color(&mut self) -> bool {
+        if self.ui.picker.sampling {
+            self.ui.picker.sampling = false;
+            self.ui.menu = Some(Menu::Colors);
+        } else if self.ui.menu == Some(Menu::Colors) {
+            self.ui.menu = None;
+        } else {
+            return false;
+        }
+        self.ui.picker.input = None;
+        self.ui.pressed = None;
+        if matches!(self.pointer_drag, Some(PointerDrag::Color(_))) {
+            self.pointer_drag = None;
+        }
+        true
+    }
+
+    fn picker_action(&mut self, pick: Pick) {
+        match pick {
+            Pick::Tab(custom) => self.ui.picker.custom = custom,
+            Pick::Swatch(i) => self.ui.set_rgb(native_ui::SWATCHES[i]),
+            Pick::Recent(i) => {
+                if let Some(&c) = self.ui.picker.recent.get(i) {
+                    self.ui.set_rgb(c)
+                }
+            }
+            Pick::Input(field) => self.ui.picker.input = Some((field, String::new())),
+            Pick::Copy => {
+                let text = format!("#{}", picker::hex(self.ui.color));
+                match clipboard::copy_text(&text) {
+                    Ok(()) => self.ui.set_notice(
+                        format!("已复制 {text}"),
+                        NoticeKind::Success,
+                        Some(Duration::from_secs(1)),
+                    ),
+                    Err(e) => self.ui.error = Some(e),
+                }
+            }
+            Pick::Sample => {
+                self.ui.picker.sampling = true;
+                self.ui.menu = None;
+            }
+            Pick::Adjust(_) | Pick::Background => {}
+        }
+        self.apply_text_style();
+    }
+
+    // 只合成指针下的一个像素，排除选区遮罩、工具栏和 OCR 辅助线。
+    fn sample_color(&mut self, position: (f64, f64)) -> Result<[u8; 4], String> {
+        let (x, y) = self.to_physical(position);
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        let mut base = if self.canvas && !self.ui_selection().contains(position) {
+            let bg = self.backdrop.as_ref().ok_or("画布外没有底图")?;
+            bg.rgba((x - self.view.0) as u32, (y - self.view.1) as u32)
+        } else {
+            if x < 0 || y < 0 || x >= self.source.width() as i32 || y >= self.source.height() as i32
+            {
+                return Err("请在图像内取色".into());
+            }
+            let mut rgba = self.source.rgba(x as u32, y as u32);
+            if self.ui_selection().contains(position)
+                && (!self.marks.is_empty() || self.pending.is_some())
+            {
+                let mut pixel = [0; 4];
+                let mut layer = tiny_skia::PixmapMut::from_bytes(&mut pixel, 1, 1).unwrap();
+                let pending = self.pending.take();
+                let restore = pending.is_some();
+                self.marks.extend(pending);
+                let result = marks::render_layer(
+                    &mut layer,
+                    (x, y),
+                    &self.marks,
+                    &self.source,
+                    &mut self.fonts,
+                );
+                if restore {
+                    self.pending = self.marks.pop();
+                }
+                result?;
+                for (dst, src) in rgba.iter_mut().zip(pixel) {
+                    *dst = src.saturating_add(
+                        ((u16::from(*dst) * u16::from(255 - pixel[3]) + 127) / 255) as u8,
+                    );
+                }
+            }
+            rgba
+        };
+        let a = u16::from(base[3]);
+        if a == 0 {
+            return Err("透明像素没有可用颜色".into());
+        }
+        for c in &mut base[..3] {
+            *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
+        }
+        Ok(base)
+    }
+
     pub fn set_ui_from_action(&mut self, action: Action) {
         if self.trace_strokes {
             eprintln!("babry: 工具栏 {action:?}");
@@ -1095,8 +1400,13 @@ impl Core {
                 self.ui.tool = 8;
                 self.ui.menu = None;
             }
+            Action::Picker(pick) => self.picker_action(pick),
+            Action::Preset(n) => {
+                self.ui.set_value(n);
+                self.apply_text_style();
+            }
             Action::Color(color) => {
-                self.ui.color = color;
+                self.ui.set_rgb(color);
                 self.ui.menu = None;
                 self.apply_text_style();
             }
@@ -1133,6 +1443,7 @@ impl Core {
             Action::Longshot => {
                 self.ui.menu = None;
                 self.commit_pending();
+                self.clear_ocr_blocks();
                 self.longshot = Some(if self.capturing {
                     LongshotRequest::Stop
                 } else {
@@ -1165,7 +1476,7 @@ impl Core {
     }
 
     pub fn cursor_for(&self, position: (f64, f64)) -> Cursor {
-        if !self.ui.editing {
+        if !self.ui.editing || self.ui.picker.sampling {
             return Cursor::Crosshair;
         }
         if let Some(PointerDrag::Move { .. } | PointerDrag::MoveMark { .. }) = self.pointer_drag {
@@ -1217,6 +1528,11 @@ impl Core {
     }
 
     fn clear_ocr_blocks(&mut self) {
+        if self.ocr_pending.take().is_some() {
+            self.ui.ocr_busy = false;
+            self.ui.notice = None;
+            self.dirty = true;
+        }
         if self.ocr_blocks.is_empty() {
             return;
         }
@@ -1239,54 +1555,41 @@ impl Core {
     }
 
     pub fn start_ocr(&mut self) {
-        if !self.ocr_config.is_available() || self.ocr_pending.is_some() {
+        if !self.ocr_config.is_available() || self.job_fd().is_some() {
             return;
         }
-        self.commit_pending();
         self.clear_ocr_blocks();
-        let mut png = Vec::new();
-        if let Err(error) = export::encode_png(
-            &mut png,
-            &self.source,
-            self.selection,
-            &self.marks,
-            &mut self.fonts,
-        ) {
-            self.report(Err(error));
-            return;
-        }
-        let sel = self.selection;
+        let snapshot = self.snapshot();
         let cfg = self.ocr_config.clone();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let result = ocr::run(png, sel.width, sel.height, &cfg).map(|mut res| {
-                for block in &mut res.blocks {
-                    block.rect.x = block.rect.x.saturating_add(sel.x);
-                    block.rect.y = block.rect.y.saturating_add(sel.y);
-                }
-                res
-            });
-            let _ = sender.send(result);
-        });
-        self.ocr_pending = Some(receiver);
+        match Job::spawn("babry-ocr", move || snapshot.recognize(cfg)) {
+            Ok(job) => self.ocr_pending = Some(job),
+            Err(error) => return self.report(Err(error)),
+        }
         self.ui.ocr_busy = true;
         self.ui.error = None;
         self.ui.set_notice("正在识别文字…", NoticeKind::Info, None);
         self.dirty = true;
     }
 
-    /// 轮询后台 OCR 结果及临时提示过期状态。
-    pub fn poll_ocr(&mut self) {
+    pub fn poll_jobs(&mut self) {
         if self.ui.tick_notice() {
             self.dirty = true;
         }
-        let Some(receiver) = &self.ocr_pending else {
+        if let Some(result) = Job::poll(&mut self.export_pending) {
+            self.ui.notice = None;
+            if result.is_ok() {
+                self.exit = true;
+            }
+            self.report(result);
+            return;
+        }
+        let Some(result) = Job::poll(&mut self.ocr_pending) else {
             return;
         };
-        match receiver.try_recv() {
-            Ok(Ok(result)) => {
-                self.ocr_pending = None;
-                self.ui.ocr_busy = false;
+        self.ui.ocr_busy = false;
+        self.dirty = true;
+        match result {
+            Ok(result) => {
                 if result.text.trim().is_empty() && result.blocks.is_empty() {
                     self.ui.set_notice(
                         "未识别到文字",
@@ -1321,20 +1624,9 @@ impl Core {
                 }
                 self.dirty = true;
             }
-            Ok(Err(error)) => {
-                self.ocr_pending = None;
-                self.ui.ocr_busy = false;
+            Err(error) => {
                 self.ui.notice = None;
                 self.ui.error = Some(error);
-                self.dirty = true;
-            }
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                self.ocr_pending = None;
-                self.ui.ocr_busy = false;
-                self.ui.notice = None;
-                self.ui.error = Some("OCR 识别线程意外退出".into());
-                self.dirty = true;
             }
         }
     }
@@ -1344,40 +1636,59 @@ impl Core {
         let Some(receiver) = &self.candidates_pending else {
             return;
         };
-        match receiver.try_recv() {
+        match receiver.result.try_recv() {
             Ok(candidates) => {
-                if !self.hovered
-                    && !self.ui.editing
-                    && let Some(seed) = candidates
-                        .iter()
-                        .find(|candidate| candidate.primary)
-                        .or_else(|| {
-                            candidates
-                                .iter()
-                                .filter(|candidate| candidate.seed)
-                                .max_by_key(|candidate| {
-                                    u64::from(candidate.rect.width)
-                                        * u64::from(candidate.rect.height)
-                                })
-                        })
+                self.candidates_pending = None;
+                self.candidates = candidates;
+                let motion = self.pending_motion.take();
+                if self.ui.editing
+                    || self.export_pending.is_some()
+                    || self.pointer_drag.is_some()
+                    || (self.hovered && motion.is_none())
+                {
+                    return;
+                }
+                if let Some(position) = motion {
+                    self.apply_hover(position);
+                } else if let Some(seed) = self
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.primary)
+                    .or_else(|| {
+                        self.candidates
+                            .iter()
+                            .filter(|candidate| candidate.seed)
+                            .max_by_key(|candidate| {
+                                u64::from(candidate.rect.width) * u64::from(candidate.rect.height)
+                            })
+                    })
                 {
                     self.selection = seed.rect;
                     self.snapped = self.selection != self.bounds();
                     self.dirty = true;
                 }
-                self.candidates = candidates;
-                self.candidates_pending = None;
             }
             Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => self.candidates_pending = None,
+            Err(TryRecvError::Disconnected) => {
+                self.candidates_pending = None;
+                self.pending_motion = None;
+            }
         }
     }
 
     pub fn hover_selection(&mut self, position: (f64, f64)) {
-        self.poll_candidates();
         if self.candidates_pending.is_some() {
-            return;
+            self.pending_motion = Some(position);
+            self.poll_candidates();
+            if self.candidates_pending.is_some() && !self.candidates.is_empty() {
+                self.apply_hover(position);
+            }
+        } else {
+            self.apply_hover(position);
         }
+    }
+
+    fn apply_hover(&mut self, position: (f64, f64)) {
         self.hovered = true;
         let point = self.to_physical(position);
         let next = self
@@ -1391,7 +1702,28 @@ impl Core {
     }
 
     pub fn handle_press(&mut self, position: (f64, f64)) {
+        if self.export_pending.is_some() {
+            return;
+        }
+        self.poll_candidates();
         self.ui.error = None;
+        if self.ui.picker.sampling {
+            self.dismiss_color();
+            match self.sample_color(position) {
+                Ok(c) => {
+                    self.ui.set_rgb(c);
+                    self.apply_text_style();
+                }
+                Err(e) => self
+                    .ui
+                    .set_notice(e, NoticeKind::Error, Some(Duration::from_secs(2))),
+            }
+            self.dirty = true;
+            return;
+        }
+        if self.ui.picker.input.is_some() {
+            self.finish_color_input()
+        }
         if self.ui.number_input.is_some() {
             self.finish_number_input();
         }
@@ -1403,6 +1735,24 @@ impl Core {
             return;
         }
         if let Some(action) = hit {
+            if action == Action::Dismiss
+                && self.ui.menu == Some(Menu::Colors)
+                && selected.contains(position)
+                && !matches!(self.ui.tool, 0 | marks::TEXT | marks::NUMBER)
+            {
+                self.dismiss_color();
+                self.pointer_drag = Some(PointerDrag::AfterPicker(position));
+                self.dirty = true;
+                return;
+            }
+            if self.ui.menu == Some(Menu::Colors)
+                && !matches!(
+                    action,
+                    Action::Picker(_) | Action::Dismiss | Action::Open(Menu::Colors)
+                )
+            {
+                self.ui.menu = None;
+            }
             self.ui.pressed = Some(action);
             match action {
                 Action::Grip => {
@@ -1413,6 +1763,10 @@ impl Core {
                             position.1 - f64::from(toolbar.y),
                         ),
                     });
+                }
+                Action::Picker(Pick::Adjust(track)) => {
+                    self.pointer_drag = Some(PointerDrag::Color(track));
+                    self.update_pointer_drag(position);
                 }
                 Action::Width | Action::Strength => {
                     let strength = action == Action::Strength;
@@ -1429,6 +1783,7 @@ impl Core {
         }
         if !self.ui.editing {
             self.hovered = true;
+            self.pending_motion = None;
             self.snapped = false;
             // 悬停候选边缘可能恰好经过指针；框选阶段拖动必须优先手动接管，
             // 不能因此变成拉伸候选框。确认后各工具状态仍可拖边/角微调。
@@ -1528,12 +1883,19 @@ impl Core {
     }
 
     pub fn handle_release(&mut self, position: (f64, f64)) {
+        if self.export_pending.is_some() {
+            return;
+        }
         self.update_pointer_drag(position);
         let drag = self.pointer_drag.take();
         if let Some(action) = self.ui.pressed.take() {
             if !matches!(
                 drag,
-                Some(PointerDrag::Toolbar { .. } | PointerDrag::Slider { .. })
+                Some(
+                    PointerDrag::Toolbar { .. }
+                        | PointerDrag::Slider { .. }
+                        | PointerDrag::Color(_)
+                )
             ) && self.ui.hit(self.logical, self.ui_selection(), position) == Some(action)
             {
                 self.set_ui_from_action(action);
@@ -1571,8 +1933,36 @@ impl Core {
     }
 
     pub fn key(&mut self, key: Keysym, utf8: Option<&str>) {
+        if self.export_pending.is_some() {
+            return;
+        }
+        self.poll_candidates();
         let (ctrl, shift) = (self.ctrl, self.shift);
         self.dirty = true;
+        if self.ui.picker.input.is_some() {
+            match key {
+                Keysym::Escape => self.ui.picker.input = None,
+                Keysym::Return | Keysym::KP_Enter | Keysym::Tab => self.finish_color_input(),
+                Keysym::BackSpace => {
+                    if let Some((_, s)) = &mut self.ui.picker.input {
+                        s.pop();
+                    }
+                }
+                Keysym::c | Keysym::C if ctrl => self.picker_action(Pick::Copy),
+                _ => {
+                    if !ctrl && let Some(text) = utf8 {
+                        self.ui.picker.type_char(text)
+                    }
+                }
+            }
+            return;
+        }
+        if key == Keysym::Escape && self.dismiss_color() {
+            return;
+        }
+        if self.ui.picker.sampling {
+            return;
+        }
         if self.ui.number_input.is_some() && !ctrl {
             match key {
                 Keysym::Escape => self.ui.number_input = None,
@@ -1685,5 +2075,271 @@ pub fn selection_edge(selection: BoxF, position: (f64, f64)) -> u8 {
         4
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::smart_select::{Candidate, Pending};
+    use std::sync::mpsc;
+    const LEFT: RectPx = RectPx::new(0, 0, 500, 600);
+    const RIGHT: RectPx = RectPx::new(500, 0, 500, 600);
+
+    fn setup() -> (
+        Core,
+        mpsc::Sender<Vec<Candidate>>,
+        std::os::unix::net::UnixStream,
+    ) {
+        let (tx, result) = mpsc::channel();
+        let (ready, signal) = std::os::unix::net::UnixStream::pair().unwrap();
+        let core = Core::new(CoreInit {
+            source: Arc::new(ShmImage::new(1000, 600, 4000).unwrap()),
+            physical: (1000, 600),
+            logical: (800, 480),
+            selection: LEFT,
+            direct_edit: false,
+            canvas: false,
+            save_dir: PathBuf::new(),
+            output: None,
+            candidates: Some(Pending {
+                windows: Vec::new(),
+                result,
+                ready,
+            }),
+            settings: Default::default(),
+        });
+        (core, tx, signal)
+    }
+
+    #[test]
+    fn picker_drag_and_eyedropper_match_export_after_fractional_scaling() {
+        let (mut core, _, _) = setup();
+        core.ui.editing = true;
+        core.ui.tool = marks::PEN;
+        core.ui.set_value(8);
+        core.selection = LEFT;
+        for px in Arc::get_mut(&mut core.source)
+            .unwrap()
+            .bytes_mut()
+            .chunks_exact_mut(4)
+        {
+            px.copy_from_slice(&[80, 40, 20, 255]);
+        }
+        core.set_ui_from_action(Action::Open(Menu::Colors));
+        core.set_ui_from_action(Action::Picker(Pick::Input(picker::Field::Hex)));
+        core.key(Keysym::a, Some("FF0000"));
+        core.key(Keysym::Return, None);
+        let m = core
+            .ui
+            .menu_box(core.logical, core.ui_selection(), Menu::Colors);
+        let at = |x: f32, y: f32| (f64::from(m.x + x), f64::from(m.y + y));
+        core.handle_press(at(180., 292.));
+        core.pointer_motion(at(300., 292.));
+        core.handle_release(at(208., 292.));
+        assert_eq!(core.ui.color, [255, 0, 0, 128]);
+        let start = (30., 90.);
+        core.handle_press(start);
+        core.handle_release(start);
+        assert!(core.marks.is_empty());
+        core.set_ui_from_action(Action::Open(Menu::Colors));
+        core.handle_press(start);
+        core.pointer_motion((115., 90.));
+        core.handle_release((150., 90.));
+        assert_eq!(core.marks.len(), 1);
+        assert_eq!(core.ui.picker.recent, [[255, 0, 0, 255]]);
+        let pos = (88., 90.);
+        let sampled = core.sample_color(pos).unwrap();
+        assert!(sampled[0].abs_diff(138) <= 1 && sampled[1].abs_diff(20) <= 1);
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("paint.png");
+        core.export_to(&path).unwrap();
+        assert_eq!(ShmImage::read_png(&path).unwrap().rgba(110, 112), sampled);
+        core.set_ui_from_action(Action::Picker(Pick::Sample));
+        core.handle_press(pos);
+        core.handle_release(pos);
+        assert_eq!(core.marks.len(), 1);
+        assert_eq!(&core.ui.color[..3], &sampled[..3]);
+        assert_eq!(core.ui.color[3], 128);
+        assert_eq!(core.ui.menu, Some(Menu::Colors));
+        core.key(Keysym::Escape, None);
+        assert!(!core.exit && core.ui.menu.is_none());
+    }
+
+    #[test]
+    fn sampling_scrolled_page_and_frozen_backdrop_uses_distinct_origins() {
+        let (mut core, _, _) = setup();
+        core.selection = RectPx::new(100, 100, 200, 250);
+        let bg = Arc::get_mut(&mut core.source).unwrap();
+        bg.bytes_mut()[0..4].copy_from_slice(&[44, 33, 22, 255]);
+        let mut page = ShmImage::new(200, 1200, 800).unwrap();
+        let index = (225 * 200 + 25) * 4;
+        page.bytes_mut()[index..index + 4].copy_from_slice(&[6, 23, 72, 255]);
+        core.enter_canvas(page);
+        assert!(core.scroll_view(160.));
+        assert_eq!(core.sample_color((100., 100.)).unwrap(), [72, 23, 6, 255]);
+        assert_eq!(core.sample_color((0., 0.)).unwrap(), [22, 33, 44, 255]);
+    }
+
+    fn wait_job(core: &mut Core) {
+        let mut fd = libc::pollfd {
+            fd: core.job_fd().unwrap(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: fd 由 core 持有，poll 期间保持打开。
+        assert_eq!(unsafe { libc::poll(&mut fd, 1, 3000) }, 1);
+        core.poll_jobs();
+        assert!(core.job_fd().is_none());
+    }
+
+    #[test]
+    fn export_uses_confirmed_snapshot_and_ignores_duplicate_save() {
+        let (mut core, _, _) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        core.save_dir = dir.path().to_owned();
+        core.selection = RectPx::new(1, 2, 56, 78);
+        core.save().unwrap();
+        let fd = core.job_fd().unwrap();
+        core.key(Keysym::Escape, None);
+        core.save().unwrap();
+        assert_eq!(core.job_fd(), Some(fd));
+        assert!(!core.exit);
+        core.selection = RIGHT;
+        wait_job(&mut core);
+        assert!(core.exit);
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        let image = ShmImage::read_png(&files[0].as_ref().unwrap().path()).unwrap();
+        assert_eq!((image.width(), image.height()), (56, 78));
+    }
+
+    #[test]
+    fn failed_export_keeps_editor_open_for_retry() {
+        let (mut core, _, _) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        core.save_dir = dir.path().join("file");
+        std::fs::write(&core.save_dir, "not a directory").unwrap();
+        core.save().unwrap();
+        wait_job(&mut core);
+        assert!(!core.exit && core.ui.error.is_some());
+        core.save_dir = dir.path().to_owned();
+        core.save().unwrap();
+        wait_job(&mut core);
+        assert!(core.exit && core.ui.error.is_none());
+    }
+
+    #[test]
+    fn ocr_worker_encodes_selection_and_wakes_editor() {
+        let (mut core, _, _) = setup();
+        core.ocr_config.command = Some(config::OcrCommand::Shell(
+            r#"test -s "$BABRY_OCR_IMAGE" && test "$BABRY_OCR_WIDTH" = 500 || exit 1"#.into(),
+        ));
+        core.start_ocr();
+        assert!(core.ui.ocr_busy);
+        wait_job(&mut core);
+        assert!(!core.ui.ocr_busy && !core.exit);
+        assert!(core.ui.error.is_none(), "{:?}", core.ui.error);
+        assert!(core.ui.active_banner().unwrap().0.contains("未识别"));
+    }
+
+    #[test]
+    fn canvas_keeps_history_in_local_coordinates() {
+        let (mut core, _, _) = setup();
+        core.selection = RectPx::new(300, 200, 220, 240);
+        for x in [340., 360.] {
+            core.pending = Some(Mark::new(marks::PEN, x, 240., [255, 0, 0, 255], 4));
+            core.commit_pending();
+        }
+        core.undo();
+        core.enter_canvas(ShmImage::new(220, 1600, 880).unwrap());
+        core.redo();
+        assert_eq!(core.marks[0].points[0], (40., 40.));
+        assert_eq!(core.marks[1].points[0], (60., 40.));
+        core.dirty = false;
+        core.pointer_motion((311., 120.));
+        assert!(!core.dirty);
+    }
+
+    fn windows() -> Vec<Candidate> {
+        [LEFT, RIGHT]
+            .map(|rect| Candidate {
+                rect,
+                quality: 1.0,
+                seed: true,
+                primary: rect == LEFT,
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn last_motion_before_completion_is_applied_without_another_motion() {
+        let (mut core, tx, _signal) = setup();
+        core.pointer_enter((100., 100.));
+        core.pointer_motion((200., 100.));
+        core.pointer_motion((560., 240.));
+        core.dirty = false;
+        tx.send(windows()).unwrap();
+        core.poll_candidates();
+        assert!(core.dirty);
+        assert_eq!(core.selection, RIGHT);
+        core.handle_press((560., 240.));
+        core.handle_release((560., 240.));
+        assert!(core.ui.editing);
+        assert_eq!(core.selection, RIGHT);
+    }
+
+    #[test]
+    fn provisional_window_is_refined_only_until_confirmed() {
+        for confirmed in [true, false] {
+            let (mut core, tx, _signal) = setup();
+            core.candidates = windows();
+            let point = (560., 240.);
+            core.pointer_motion(point);
+            assert_eq!(core.selection, RIGHT);
+            if confirmed {
+                core.handle_press(point);
+                core.handle_release(point);
+            }
+            let mut result = windows();
+            let control = RectPx::new(680, 280, 40, 40);
+            result.push(Candidate {
+                rect: control,
+                quality: 1.,
+                seed: false,
+                primary: false,
+            });
+            tx.send(result).unwrap();
+            core.poll_candidates();
+            assert_eq!(core.selection, if confirmed { RIGHT } else { control });
+        }
+    }
+
+    #[test]
+    fn enter_keeps_focus_and_late_candidates_respect_drag() {
+        let (mut core, tx, _signal) = setup();
+        core.pointer_enter((560., 240.));
+        tx.send(windows()).unwrap();
+        core.poll_candidates();
+        assert_eq!(core.selection, LEFT);
+        let (mut core, tx, _signal) = setup();
+        core.pointer_motion((560., 240.));
+        core.handle_press((560., 240.));
+        core.pointer_motion((640., 320.));
+        tx.send(windows()).unwrap();
+        core.poll_candidates();
+        assert_eq!(core.selection, RectPx::new(700, 300, 100, 100));
+    }
+
+    #[test]
+    fn ready_signal_follows_result_even_if_poll_starts_late() {
+        use std::io::Read;
+        let mut pending = Pending::spawn(Vec::new(), |_| windows()).unwrap();
+        pending
+            .ready
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert_eq!(pending.ready.read(&mut [0]).unwrap(), 0);
+        assert_eq!(pending.result.try_recv().unwrap(), windows());
     }
 }

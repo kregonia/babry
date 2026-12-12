@@ -4,6 +4,47 @@
 //! 矩形为边界单独分析，像素分辨率相对窗口而不是屏幕，因此按钮、输入框、列表行等
 //! 小区域也能达到可检测的尺寸。两层候选共用同一套父子层级，滚轮仍可逐级切换。
 use crate::{compositor::WindowSeed, core::RectPx, shm_image::ShmImage};
+use std::{os::unix::net::UnixStream, sync::mpsc};
+
+/// 一次性结果。先发送候选，再关闭写端，poll 即使在分析结束后才开始也能收到通知。
+pub struct Pending {
+    /// 首帧即可用于跨窗口悬停，CV 完成后再细化到控件。
+    pub windows: Vec<Candidate>,
+    pub result: mpsc::Receiver<Vec<Candidate>>,
+    pub ready: UnixStream,
+}
+
+impl Pending {
+    pub fn spawn(
+        seeds: Vec<WindowSeed>,
+        detect: impl FnOnce(&[WindowSeed]) -> Vec<Candidate> + Send + 'static,
+    ) -> Result<Self, String> {
+        let windows = seeds
+            .iter()
+            .enumerate()
+            .map(|(i, seed)| Candidate {
+                rect: seed.preferred,
+                quality: 1.,
+                seed: true,
+                primary: i == 0,
+            })
+            .collect();
+        let (ready, signal) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let (tx, result) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("babry-select".into())
+            .spawn(move || {
+                let _ = tx.send(detect(&seeds));
+                drop(signal);
+            })
+            .map_err(|e| format!("无法启动选区分析: {e}"))?;
+        Ok(Self {
+            windows,
+            result,
+            ready,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Line {
@@ -134,11 +175,7 @@ pub fn detect_windows(image: &ShmImage, seeds: &[WindowSeed]) -> Vec<Candidate> 
         return fallback;
     }
     let global = Grid::new(image, full, SCREEN);
-    let mut candidates = global.regions();
-    let radius = (width as f32 / global.aw as f32).ceil() as i32 + 2;
-    refine_all(image, &mut candidates, radius);
-    let (snapped_seeds, snapped_inners) = global.snap_window_seeds(seeds);
-    candidates.extend(snapped_seeds);
+    let (mut candidates, snapped_inners) = global.snap_window_seeds(seeds);
     // 窗口内部分析：基于对齐后的纯窗口内容区域以窗口尺寸归一化，细小的控件不会在整屏缩小时消失。
     let mut analyzed: Vec<RectPx> = snapped_inners
         .into_iter()
@@ -146,31 +183,67 @@ pub fn detect_windows(image: &ShmImage, seeds: &[WindowSeed]) -> Vec<Candidate> 
         .filter(|rect| rect.width >= 48 && rect.height >= 48)
         .filter(|rect| rect.width < width * 98 / 100 || rect.height < height * 98 / 100)
         .collect();
-    analyzed.dedup();
+    // 重叠或堆叠窗口可能被其他候选隔开，按原顺序只分析一次。
+    let mut seen = std::collections::HashSet::new();
+    analyzed.retain(|r| seen.insert((r.x, r.y, r.width, r.height)));
+    // 精修前预留三倍名额用于去重，整屏和窗口均分。单个网格最多占两倍，
+    // 多窗口平铺时仍给每个窗口至少四分之一份，避免挤掉其他窗口的小控件。
+    let budget =
+        (3 * MAX_CANDIDATES / (1 + analyzed.len())).clamp(MAX_CANDIDATES / 4, 2 * MAX_CANDIDATES);
+    candidates.extend(global.refined_regions(budget));
+    drop(global);
     for rect in analyzed {
-        let grid = Grid::new(image, rect, WINDOW);
-        let mut inner = grid.regions();
-        let radius = (rect.width as f32 / grid.aw as f32).ceil() as i32 + 2;
-        refine_all(image, &mut inner, radius);
-        for candidate in &mut inner {
-            candidate.rect = candidate.rect.clamp_to(rect);
-        }
-        candidates.extend(inner);
+        candidates.extend(Grid::new(image, rect, WINDOW).refined_regions(budget));
     }
-    candidates.retain(|candidate| candidate.seed || candidate.quality >= 0.5);
     deduplicate(&mut candidates);
-    // 小区域优先，悬停时先命中更具体的控件；种子由合成器提供，保留在列表里。
-    candidates.sort_by_key(|candidate| {
-        u64::from(candidate.rect.width) * u64::from(candidate.rect.height)
-    });
-    candidates.truncate(768);
+    limit_candidates(&mut candidates, full, MAX_CANDIDATES);
+    candidates.sort_by_key(area);
     candidates
 }
 
-fn refine_all(image: &ShmImage, candidates: &mut [Candidate], radius: i32) {
-    for candidate in candidates.iter_mut().filter(|candidate| !candidate.seed) {
-        candidate.rect = refine(image, candidate.rect, radius);
+const MAX_CANDIDATES: usize = 768;
+
+fn area(c: &Candidate) -> u64 {
+    u64::from(c.rect.width) * u64::from(c.rect.height)
+}
+
+/// 只在超额时取舍。窗口本身（包括边框和内容两种尺寸）始终优先。
+/// 按中心位置分成 8×8 格，先取每格最小的控件，再取每格第二小的控件，依此类推。
+fn limit_candidates(items: &mut Vec<Candidate>, bounds: RectPx, limit: usize) {
+    if items.len() <= limit {
+        return;
     }
+    items.sort_by_key(area);
+    let mut counts = [0usize; 64];
+    let mut seeds = 0;
+    let mut ranked = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let rank = if item.seed {
+            seeds += 1;
+            0
+        } else {
+            let r = item.rect;
+            let x = (r.x - bounds.x) as u64 + u64::from(r.width / 2);
+            let y = (r.y - bounds.y) as u64 + u64::from(r.height / 2);
+            let col = (8 * x / u64::from(bounds.width)).min(7);
+            let row = (8 * y / u64::from(bounds.height)).min(7);
+            let count = &mut counts[(row * 8 + col) as usize];
+            *count += 1;
+            *count
+        };
+        ranked.push((rank, index));
+    }
+    let keep = limit.max(seeds);
+    if keep >= ranked.len() {
+        return;
+    }
+    // 只对名额内的索引恢复面积顺序，从前向后压缩时不会覆盖尚未读取的候选。
+    let (selected, _, _) = ranked.select_nth_unstable(keep);
+    selected.sort_unstable_by_key(|&(_, index)| index);
+    for (dest, &(_, src)) in selected.iter().enumerate() {
+        items[dest] = items[src];
+    }
+    items.truncate(keep);
 }
 
 pub fn at(candidates: &[Candidate], point: (f32, f32), fallback: RectPx) -> RectPx {
@@ -268,6 +341,37 @@ impl Cursor {
         self.anchor = Some(point);
         step(candidates, point, current, bounds, direction)
     }
+}
+
+struct Span {
+    start: usize,
+    end: usize,
+    support: Vec<f32>,
+}
+
+fn spans(
+    lines: &[Line],
+    cross: &[Line],
+    gap: usize,
+    measure: impl Fn(usize, usize, usize) -> f32,
+) -> Vec<Span> {
+    let mut result = Vec::new();
+    for (start, a) in lines.iter().enumerate() {
+        for (end, b) in lines.iter().enumerate() {
+            if b.position > a.position + gap {
+                let support = cross
+                    .iter()
+                    .map(|line| measure(line.position, a.position, b.position))
+                    .collect();
+                result.push(Span {
+                    start,
+                    end,
+                    support,
+                });
+            }
+        }
+    }
+    result
 }
 
 /// 一张降采样后的分析图。所有坐标都是相对 `bounds` 的局部坐标。
@@ -374,6 +478,15 @@ impl<'a> Grid<'a> {
         )
     }
 
+    fn refined_regions(&self, budget: usize) -> Vec<Candidate> {
+        let mut regions = self.regions();
+        regions.retain(|c| c.quality >= 0.5);
+        limit_candidates(&mut regions, self.bounds, budget);
+        let radius = (self.bounds.width as f32 / self.aw as f32).ceil() as i32 + 2;
+        refine_regions(self.image, &mut regions, radius, self.bounds);
+        regions
+    }
+
     fn regions(&self) -> Vec<Candidate> {
         let h_scores = line_scores(&self.gy, self.aw, self.ah, self.threshold, true);
         let v_scores = line_scores(&self.gx, self.aw, self.ah, self.threshold, false);
@@ -409,52 +522,48 @@ impl<'a> Grid<'a> {
         let min_h = (self.ah / self.profile.min_gap_div.max(1) as usize).max(4);
         let min_rect_w = (self.bounds.width / self.profile.min_rect_div.max(1)) as usize;
         let min_rect_h = (self.bounds.height / self.profile.min_rect_div.max(1)) as usize;
-        for top in &h_lines {
-            for bottom in h_lines
-                .iter()
-                .filter(|line| line.position > top.position + min_h)
-            {
-                for left in &v_lines {
-                    for right in v_lines
-                        .iter()
-                        .filter(|line| line.position > left.position + min_w)
-                    {
-                        if !self.profile.bounds_edges && (top.position == 0 || left.position == 0) {
-                            continue;
-                        }
-                        // 每条边都必须在自己的跨度上连续成立；文字行只能提供断续的梯度。
-                        let sides = [
-                            self.support_horizontal(top.position, left.position, right.position),
-                            self.support_horizontal(bottom.position, left.position, right.position),
-                            self.support_vertical(left.position, top.position, bottom.position),
-                            self.support_vertical(right.position, top.position, bottom.position),
-                        ];
-                        let weakest = sides.iter().copied().fold(1.0_f32, f32::min);
-                        let average = sides.iter().sum::<f32>() / 4.0;
-                        if weakest < self.profile.weakest || average < self.profile.average {
-                            continue;
-                        }
-                        let rect = self.region(
-                            left.position,
-                            top.position,
-                            right.position,
-                            bottom.position,
-                        );
-                        if rect.width as usize <= min_rect_w
-                            || rect.height as usize <= min_rect_h
-                            || rect.width > self.bounds.width * 995 / 1000
-                            || rect.height > self.bounds.height * 995 / 1000
-                        {
-                            continue;
-                        }
-                        candidates.push(Candidate {
-                            rect,
-                            quality: (self.profile.base_quality + average * 0.45).min(0.95),
-                            seed: false,
-                            primary: false,
-                        });
-                    }
+        // 同一条边可与多条对边组合。按跨度缓存其支持度，每条边只遍历一次像素。
+        let widths = spans(&v_lines, &h_lines, min_w, |row, left, right| {
+            self.support_horizontal(row, left, right)
+        });
+        let heights = spans(&h_lines, &v_lines, min_h, |column, top, bottom| {
+            self.support_vertical(column, top, bottom)
+        });
+        for h in &heights {
+            let top = h_lines[h.start];
+            let bottom = h_lines[h.end];
+            for w in &widths {
+                let left = v_lines[w.start];
+                let right = v_lines[w.end];
+                if !self.profile.bounds_edges && (top.position == 0 || left.position == 0) {
+                    continue;
                 }
+                let sides = [
+                    w.support[h.start],
+                    w.support[h.end],
+                    h.support[w.start],
+                    h.support[w.end],
+                ];
+                let weakest = sides.iter().copied().fold(1.0_f32, f32::min);
+                let average = sides.iter().sum::<f32>() / 4.0;
+                if weakest < self.profile.weakest || average < self.profile.average {
+                    continue;
+                }
+                let rect =
+                    self.region(left.position, top.position, right.position, bottom.position);
+                if rect.width as usize <= min_rect_w
+                    || rect.height as usize <= min_rect_h
+                    || rect.width > self.bounds.width * 995 / 1000
+                    || rect.height > self.bounds.height * 995 / 1000
+                {
+                    continue;
+                }
+                candidates.push(Candidate {
+                    rect,
+                    quality: (self.profile.base_quality + average * 0.45).min(0.95),
+                    seed: false,
+                    primary: false,
+                });
             }
         }
         if self.profile.bands {
@@ -508,25 +617,26 @@ impl<'a> Grid<'a> {
     fn flat_regions(&self) -> Vec<Candidate> {
         let (aw, ah) = (self.aw, self.ah);
         let n = aw * ah;
-        let mut parent: Vec<u32> = (0..n as u32).collect();
+        let mut parent = Vec::with_capacity(n);
         let similar = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 3);
+        // 扫描到当前像素时，左侧和上方已经有标签。仅在两者标签不同时才需要合并。
         for y in 0..ah {
             for x in 0..aw {
                 let i = y * aw + x;
-                for j in [
-                    (x + 1 < aw).then_some(i + 1),
-                    (y + 1 < ah).then_some(i + aw),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    if similar(self.rgb[i], self.rgb[j]) {
-                        let (a, b) = (find(&mut parent, i as u32), find(&mut parent, j as u32));
-                        if a != b {
-                            parent[a.max(b) as usize] = a.min(b);
-                        }
+                let left = (x > 0 && similar(self.rgb[i], self.rgb[i - 1])).then(|| parent[i - 1]);
+                let above =
+                    (y > 0 && similar(self.rgb[i], self.rgb[i - aw])).then(|| parent[i - aw]);
+                let label = match (left, above) {
+                    (Some(a), Some(b)) if a != b => {
+                        let a = find(&mut parent, a);
+                        let b = find(&mut parent, b);
+                        parent[a.max(b) as usize] = a.min(b);
+                        a.min(b)
                     }
-                }
+                    (Some(id), _) | (_, Some(id)) => id,
+                    _ => i as u32,
+                };
+                parent.push(label);
             }
         }
         let mut counts = vec![0u32; n];
@@ -654,8 +764,14 @@ impl<'a> Grid<'a> {
                     let mut trial = sides;
                     trial[first] = a as usize;
                     trial[second] = b as usize;
-                    let score =
-                        support(trial, first) + support(trial, second) - delta.abs() as f32 * 0.002;
+                    let first_score = support(trial, first);
+                    let second_score = support(trial, second);
+                    // 屏幕截断边只有假定分数。对边也无图像证据时，保留合成器位置，
+                    // 避免把低对比度窗口从屏幕中间拉到边缘。
+                    if (a <= 1 && second_score == 0.0) || (b + 2 >= limit && first_score == 0.0) {
+                        continue;
+                    }
+                    let score = first_score + second_score - delta.abs() as f32 * 0.002;
                     if score > best.0 {
                         best = (score, delta);
                     }
@@ -720,7 +836,8 @@ impl<'a> Grid<'a> {
                 candidates.push(Candidate {
                     rect: snapped_inner,
                     quality: if strong { 0.92 } else { 0.5 + average * 0.4 },
-                    seed: strong,
+                    // 低对比度只影响评分，不改变合成器提供的窗口身份。
+                    seed: true,
                     primary: index == 0,
                 });
             }
@@ -1027,9 +1144,11 @@ fn refine_window_translation(
 }
 
 /// 在原分辨率上把每条边吸附到 ±radius 像素内最强的颜色跳变。
-fn refine(image: &ShmImage, rect: RectPx, radius: i32) -> RectPx {
+fn refine_regions(image: &ShmImage, regions: &mut [Candidate], radius: i32, bounds: RectPx) {
     let (w, h) = (image.width() as i32, image.height() as i32);
-    let best = |original: i32, vertical: bool, from: i32, to: i32| -> i32 {
+    // 表格相邻单元格共享边。缓存相同跨度的最终像素坐标，生命周期只覆盖本次分析网格。
+    let mut edges = std::collections::HashMap::new();
+    let mut best = |original: i32, vertical: bool, from: i32, to: i32| -> i32 {
         let limit = if vertical { w } else { h };
         if original <= radius {
             return 0;
@@ -1037,23 +1156,35 @@ fn refine(image: &ShmImage, rect: RectPx, radius: i32) -> RectPx {
         if original >= limit - radius {
             return limit;
         }
-        let mut choice = (edge_jump(image, original, vertical, from, to), original);
-        for p in original - radius..=original + radius {
-            let value = edge_jump(image, p, vertical, from, to) - (p - original).abs() as f32 * 0.5;
-            if value > choice.0 {
-                choice = (value, p);
-            }
-        }
-        if choice.0 >= 6.0 { choice.1 } else { original }
+        *edges
+            .entry((original, vertical, from, to))
+            .or_insert_with(|| {
+                let mut choice = (edge_jump(image, original, vertical, from, to), original);
+                for p in original - radius..=original + radius {
+                    if p == original {
+                        continue;
+                    }
+                    let value =
+                        edge_jump(image, p, vertical, from, to) - (p - original).abs() as f32 * 0.5;
+                    if value > choice.0 {
+                        choice = (value, p);
+                    }
+                }
+                if choice.0 >= 6.0 { choice.1 } else { original }
+            })
     };
-    let left = best(rect.x, true, rect.y, rect.bottom());
-    let right = best(rect.right(), true, rect.y, rect.bottom());
-    let top = best(rect.y, false, left, right);
-    let bottom = best(rect.bottom(), false, left, right);
-    if right - left < 4 || bottom - top < 4 {
-        return rect;
+    for candidate in regions {
+        let rect = candidate.rect;
+        let left = best(rect.x, true, rect.y, rect.bottom());
+        let right = best(rect.right(), true, rect.y, rect.bottom());
+        let top = best(rect.y, false, left, right);
+        let bottom = best(rect.bottom(), false, left, right);
+        if right - left < 4 || bottom - top < 4 {
+            continue;
+        }
+        candidate.rect =
+            RectPx::new(left, top, (right - left) as u32, (bottom - top) as u32).clamp_to(bounds);
     }
-    RectPx::new(left, top, (right - left) as u32, (bottom - top) as u32)
 }
 
 fn deduplicate(candidates: &mut Vec<Candidate>) {
@@ -1130,6 +1261,88 @@ mod tests {
             && (rect.y - expected.y).abs() <= tolerance
             && (rect.right() - expected.right()).abs() <= tolerance
             && (rect.bottom() - expected.bottom()).abs() <= tolerance
+    }
+
+    #[test]
+    fn crowded_candidates_keep_both_borders_and_distant_controls() {
+        let bounds = RectPx::new(100, 200, 1000, 1000);
+        let outer = RectPx::new(102, 202, 995, 995);
+        let inner = RectPx::new(104, 204, 991, 991);
+        let far = RectPx::new(900, 1000, 60, 60);
+        let mut items: Vec<_> = (1..=100)
+            .map(|i| candidate(RectPx::new(110, 210, i, i), false))
+            .collect();
+        items.push(candidate(far, false));
+        items.push(candidate(inner, true));
+        items.push(Candidate {
+            primary: true,
+            ..candidate(outer, true)
+        });
+        deduplicate(&mut items);
+        limit_candidates(&mut items, bounds, 4);
+        assert_eq!(items.len(), 4);
+        assert!(items.iter().any(|c| c.primary && c.rect == outer));
+        let point = (920., 1020.);
+        assert_eq!(at(&items, point, bounds), far);
+        assert_eq!(step(&items, point, far, bounds, 1), inner);
+        assert_eq!(step(&items, point, inner, bounds, 1), outer);
+    }
+
+    #[test]
+    fn low_contrast_windows_remain_selectable() {
+        let image = image_from(512, 300, |_, _| 80);
+        let windows = [
+            RectPx::new(40, 40, 140, 180),
+            RectPx::new(260, 40, 140, 180),
+        ];
+        let items = detect(&image, &windows);
+        for (i, window) in windows.iter().enumerate() {
+            assert!(
+                items
+                    .iter()
+                    .any(|c| c.seed && c.rect == *window && c.primary == (i == 0))
+            );
+        }
+    }
+
+    #[test]
+    fn dense_4k_grid_keeps_all_four_windows_and_cells() {
+        let mut image = ShmImage::new(3840, 2160, 3840 * 4).unwrap();
+        for (y, row) in image.bytes_mut().chunks_exact_mut(3840 * 4).enumerate() {
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                let v = if x % 120 < 6 || y % 72 < 6 {
+                    30
+                } else {
+                    210 + (y / 72 % 30) as u8
+                };
+                pixel.copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let windows = [0, 1, 2, 3].map(|i| RectPx::new(i * 960 + 6, 6, 948, 2148));
+        let start = std::time::Instant::now();
+        let items = detect(&image, &windows);
+        eprintln!("4K grid detection: {:?}", start.elapsed());
+        assert_eq!(items.len(), MAX_CANDIDATES);
+        assert_eq!(items.iter().filter(|c| c.seed).count(), windows.len());
+        assert_eq!(items.iter().filter(|c| c.primary).count(), 1);
+        let bounds = RectPx::new(0, 0, 3840, 2160);
+        for (i, window) in windows.iter().enumerate() {
+            let point = ((window.x + 154) as f32, 90.);
+            let hit = at(&items, point, bounds);
+            assert!(
+                close(hit, RectPx::new(window.x + 120, 78, 114, 66), 2),
+                "{hit:?}"
+            );
+            let seed = items
+                .iter()
+                .find(|c| c.seed && contains_rect(c.rect, hit))
+                .unwrap();
+            assert_eq!(seed.primary, i == 0);
+            assert_eq!(
+                (seed.rect.width, seed.rect.height),
+                (window.width, window.height)
+            );
+        }
     }
 
     #[test]

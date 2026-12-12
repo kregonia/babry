@@ -190,6 +190,13 @@ impl Input {
                 if ctrl {
                     command.args(["-p", "Control_L"]);
                 }
+                // niri 26.04 可沿用前一个虚拟键盘的键位表，但新编辑器收到的
+                // 是普通键盘表。交替释放未按下的功能键，让 wtype 每次发布
+                // 不同的键位表，避免连续两次 Ctrl+S 的第二次被识别成 Esc。
+                static ALTERNATE: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                let alternate = ALTERNATE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                command.args(["-p", if alternate { "F13" } else { "F14" }]);
                 assert!(command.status().unwrap().success());
             }
         }
@@ -515,6 +522,20 @@ fn niri_window_seeds_and_inner_candidates_drive_selection() {
                 .skip(1)
                 .any(|window| contains_rect(*window, candidate.rect))
         })
+        // 尺寸过滤只用于挑测试目标。中心若还覆盖更小的文字或子控件，
+        // 悬停可以正确地命中子控件，不能拿外层框的尺寸做断言。
+        .filter(|candidate| {
+            let rect = candidate.rect;
+            let center = babry::core::PointPx {
+                x: (rect.x + rect.width as i32 / 2) as f32,
+                y: (rect.y + rect.height as i32 / 2) as f32,
+            };
+            !candidates.iter().any(|other| {
+                other.rect.contains(center)
+                    && u64::from(other.rect.width) * u64::from(other.rect.height)
+                        < u64::from(rect.width) * u64::from(rect.height)
+            })
+        })
         .min_by_key(|candidate| u64::from(candidate.rect.width) * u64::from(candidate.rect.height))
         .map(|candidate| candidate.rect)
         .expect("非焦点窗口内应有小控件候选");
@@ -532,7 +553,9 @@ fn niri_window_seeds_and_inner_candidates_drive_selection() {
     assert_size(&newest_export(&export), seeds[0], "initial selection");
 
     // 2) 悬停到另一个窗口内的小控件，导出应为该控件。
-    let mut editor = Editor::start(&dir, false);
+    let hover_dir = dir.join("hover");
+    std::fs::create_dir_all(&hover_dir).unwrap();
+    let mut editor = Editor::start(&hover_dir, false);
     pause(500);
     let center = (
         f64::from(target.x + target.width as i32 / 2) / scale,
@@ -542,6 +565,10 @@ fn niri_window_seeds_and_inner_candidates_drive_selection() {
     pause(300);
     input.key(46, "s", true);
     editor.wait();
-    assert_size(&newest_export(&export), target, "hovered candidate");
+    assert_size(
+        &newest_export(&hover_dir.join("export")),
+        target,
+        "hovered candidate",
+    );
     println!("niri 窗口种子与窗口内候选通过: {}", dir.display());
 }

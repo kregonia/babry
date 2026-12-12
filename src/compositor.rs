@@ -6,7 +6,7 @@ use crate::{
 use serde_json::Value;
 use smithay_client_toolkit::reexports::client::{
     Connection, EventQueue, QueueHandle,
-    globals::registry_queue_init,
+    globals::{GlobalList, registry_queue_init},
     protocol::wl_output::{Transform, WlOutput},
 };
 use smithay_client_toolkit::{
@@ -93,11 +93,11 @@ fn niri_query(request: &str) -> Result<Value, String> {
         .take(4 * 1024 * 1024)
         .read_line(&mut data)
         .map_err(|e| e.to_string())?;
-    let value: Value = serde_json::from_str(&data).map_err(|e| e.to_string())?;
-    value
-        .get("Ok")
-        .cloned()
-        .ok_or_else(|| format!("niri IPC 返回错误: {value}"))
+    let mut value: Value = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+    match value.get_mut("Ok") {
+        Some(payload) => Ok(payload.take()),
+        None => Err(format!("niri IPC 返回错误: {value}")),
+    }
 }
 fn hypr_query(request: &str) -> Result<Value, String> {
     use std::io::Read;
@@ -170,12 +170,28 @@ pub struct BoundOutput {
 }
 
 pub fn bind_output(connection: &Connection, name: &str) -> Result<BoundOutput, String> {
-    let (globals, mut queue) =
-        registry_queue_init::<Probe>(connection).map_err(|e| e.to_string())?;
+    let (globals, queue) = registry_queue_init::<Probe>(connection).map_err(|e| e.to_string())?;
+    find_output(&globals, queue, name)
+}
+
+/// 使用编辑器已获取的全局列表，不再重新向合成器请求 registry。
+pub fn bind_known_output(
+    connection: &Connection,
+    globals: &GlobalList,
+    name: &str,
+) -> Result<BoundOutput, String> {
+    find_output(globals, connection.new_event_queue(), name)
+}
+
+fn find_output(
+    globals: &GlobalList,
+    mut queue: EventQueue<Probe>,
+    name: &str,
+) -> Result<BoundOutput, String> {
     let qh = queue.handle();
     let mut state = Probe {
-        registry: RegistryState::new(&globals),
-        outputs: OutputState::new(&globals, &qh),
+        registry: RegistryState::new(globals),
+        outputs: OutputState::new(globals, &qh),
     };
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
@@ -211,12 +227,15 @@ pub fn outputs() -> Result<Vec<OutputInfo>, String> {
     };
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
     queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
-    let focused = focused_name();
-    Ok(state
-        .outputs
+    Ok(wayland_outputs(&state.outputs, focused_name().as_deref()))
+}
+
+/// 枚举与截图共用的输出逻辑坐标、旋转和缩放换算。
+pub(crate) fn wayland_outputs(outputs: &OutputState, focused: Option<&str>) -> Vec<OutputInfo> {
+    outputs
         .outputs()
         .filter_map(|o| {
-            let i = state.outputs.info(&o)?;
+            let i = outputs.info(&o)?;
             let name = i.name?;
             let (x, y) = i.logical_position?;
             let (w, h) = i.logical_size?;
@@ -244,7 +263,7 @@ pub fn outputs() -> Result<Vec<OutputInfo>, String> {
                 })
                 .unwrap_or(i.scale_factor as f32);
             Some(OutputInfo {
-                focused: focused.as_ref() == Some(&name),
+                focused: focused == Some(name.as_str()),
                 name,
                 x,
                 y,
@@ -253,7 +272,7 @@ pub fn outputs() -> Result<Vec<OutputInfo>, String> {
                 scale,
             })
         })
-        .collect())
+        .collect()
 }
 /// niri 26.04 的平铺窗口不返回 `tile_pos_in_workspace_view`（只有浮动窗口和新版
 /// niri 才返回），因此必须用列/行索引、tile 尺寸和焦点列居中重建可见几何。
@@ -270,7 +289,12 @@ struct NiriTile {
     focused: bool,
 }
 
-fn place_niri_tiles(tiles: &[NiriTile], view: (f64, f64), gap: f64) -> Vec<(f64, f64, f64, f64)> {
+fn place_niri_tiles(
+    tiles: &[NiriTile],
+    view: (f64, f64),
+    layout: NiriLayoutConfig,
+) -> Vec<(f64, f64, f64, f64)> {
+    let gap = layout.gaps;
     let mut placed = vec![(0.0, 0.0, 0.0, 0.0); tiles.len()];
     if tiles.is_empty() {
         return placed;
@@ -326,13 +350,23 @@ fn place_niri_tiles(tiles: &[NiriTile], view: (f64, f64), gap: f64) -> Vec<(f64,
     let top = view.1 - working;
     let focus_column = tiles[anchor].column;
     let focus_width = column_width(focus_column);
-    let focus_x = ((view.0 - focus_width) / 2.0).max(0.0);
     let focus_index = columns
         .iter()
         .position(|(column, _)| *column == focus_column)
         .unwrap_or(0);
+    // 旧版 IPC 没有平铺坐标。所有列都放得下时，默认从左侧间距开始；
+    // 显式居中或滚动偏移未知时，再以焦点列为锚点交给图像分析细调。
+    let total_width = gap + columns.iter().map(|(_, w)| w + gap).sum::<f64>();
+    let centered = layout.center_focused || (columns.len() == 1 && layout.center_single);
     let mut xs = vec![0.0; columns.len()];
-    xs[focus_index] = focus_x;
+    xs[focus_index] = if !centered && total_width <= view.0 + 1.0 {
+        gap + columns[..focus_index]
+            .iter()
+            .map(|(_, w)| w + gap)
+            .sum::<f64>()
+    } else {
+        ((view.0 - focus_width) / 2.0).max(0.0)
+    };
     for index in (focus_index + 1)..columns.len() {
         xs[index] = xs[index - 1] + columns[index - 1].1 + gap;
     }
@@ -403,6 +437,8 @@ impl WindowSeed {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct NiriLayoutConfig {
     gaps: f64,
+    center_focused: bool,
+    center_single: bool,
     focus_ring_on: bool,
     focus_ring_width: f64,
     border_on: bool,
@@ -413,6 +449,8 @@ impl Default for NiriLayoutConfig {
     fn default() -> Self {
         Self {
             gaps: 16.0,
+            center_focused: false,
+            center_single: false,
             focus_ring_on: true,
             focus_ring_width: 4.0,
             border_on: false,
@@ -775,6 +813,10 @@ fn parse_niri_kdl(
 fn apply_niri_layout_nodes(nodes: &[KdlNode], layout: &mut NiriLayoutConfig) {
     for node in nodes {
         match node.name.as_str() {
+            "center-focused-column" => {
+                layout.center_focused = node.args.first().is_some_and(|s| s == "always");
+            }
+            "always-center-single-column" => layout.center_single = true,
             "gaps" => {
                 if let Some(gaps) = node.args.first().and_then(|value| parse_kdl_f64(value)) {
                     layout.gaps = gaps;
@@ -1032,7 +1074,7 @@ pub fn window_seeds_with_config(
                 }
             }
             let view = (f64::from(output.width), f64::from(output.height));
-            let placed = place_niri_tiles(&tiles, view, layout_config.gaps);
+            let placed = place_niri_tiles(&tiles, view, layout_config);
             let focused = tiles.iter().position(|tile| tile.focused);
             let order = focused
                 .into_iter()
@@ -1082,7 +1124,7 @@ mod tests {
             tile(2, 1338.4, 1086.4, true),
             tile(3, 1338.4, 1086.4, false),
         ];
-        let placed = place_niri_tiles(&tiles, (2048.0, 1152.0), 16.0);
+        let placed = place_niri_tiles(&tiles, (2048.0, 1152.0), NiriLayoutConfig::default());
         let close = |a: f64, b: f64| (a - b).abs() < 0.6;
         assert!(close(placed[1].0, 354.8), "{:?}", placed);
         // 顶栏占 33.6 逻辑像素，上下各留 16。
@@ -1092,19 +1134,48 @@ mod tests {
     }
 
     #[test]
+    fn niri_visible_columns_honor_centering_preferences() {
+        let cfg = NiriLayoutConfig {
+            gaps: 12.0,
+            ..Default::default()
+        };
+        let tiles = [tile(1, 596.0, 776.0, false), tile(2, 596.0, 776.0, true)];
+        let view = (1280., 800.);
+        let placed = place_niri_tiles(&tiles, view, cfg);
+        assert_eq!(placed[0].0, 12.);
+        assert_eq!(placed[1].0, 620.);
+        assert_eq!(place_niri_tiles(&tiles[..1], view, cfg)[0].0, 12.);
+        let single = NiriLayoutConfig {
+            center_single: true,
+            ..cfg
+        };
+        assert_eq!(place_niri_tiles(&tiles[..1], view, single)[0].0, 342.);
+        assert_eq!(place_niri_tiles(&tiles, view, single)[1].0, 620.);
+        let always = NiriLayoutConfig {
+            center_focused: true,
+            ..cfg
+        };
+        assert_eq!(place_niri_tiles(&tiles, view, always)[1].0, 342.);
+    }
+
+    #[test]
     fn niri_exact_positions_are_used_when_all_are_known() {
         let mut exact = tile(1, 400.0, 300.0, true);
         exact.exact = Some((120.0, 80.0));
         let mut second = tile(2, 400.0, 300.0, false);
         second.exact = Some((536.0, 80.0));
-        let placed = place_niri_tiles(&[exact, second], (1024.0, 768.0), 16.0);
+        let placed = place_niri_tiles(
+            &[exact, second],
+            (1024.0, 768.0),
+            NiriLayoutConfig::default(),
+        );
         assert_eq!(placed[0], (120.0, 80.0, 400.0, 300.0));
         assert_eq!(placed[1], (536.0, 80.0, 400.0, 300.0));
     }
 
     #[test]
     fn niri_placement_handles_missing_window_list() {
-        assert!(place_niri_tiles(&[], (2048.0, 1152.0), 16.0).is_empty());
+        assert!(place_niri_tiles(&[], (2048.0, 1152.0), NiriLayoutConfig::default()).is_empty());
     }
 
     #[test]
@@ -1112,7 +1183,11 @@ mod tests {
         let first = tile(1, 400.0, 300.0, true);
         let mut second = tile(1, 400.0, 300.0, false);
         second.row = 2;
-        let placed = place_niri_tiles(&[first, second], (1024.0, 768.0), 16.0);
+        let placed = place_niri_tiles(
+            &[first, second],
+            (1024.0, 768.0),
+            NiriLayoutConfig::default(),
+        );
         assert!(
             close_enough(placed[1].1, placed[0].1 + 300.0 + 16.0),
             "{:?}",
@@ -1158,6 +1233,8 @@ mod tests {
             r#"
             layout {
                 gaps 12
+                center-focused-column "always"
+                always-center-single-column
                 focus-ring {
                     width 6
                 }
@@ -1184,6 +1261,7 @@ mod tests {
         let mut visited = HashSet::new();
         load_niri_kdl_file(&main_kdl, &mut layout, &mut visited, 0);
         assert_eq!(layout.gaps, 12.0);
+        assert!(layout.center_focused && layout.center_single);
         assert!(layout.focus_ring_on);
         assert_eq!(layout.focus_ring_width, 6.0);
         assert!(!layout.border_on);

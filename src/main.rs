@@ -166,6 +166,7 @@ fn dispatch_wrapped(command: cli::Command, save_dir: Option<PathBuf>) -> Result<
 }
 
 fn dispatch_standalone(command: cli::Command, save_dir: Option<PathBuf>) -> Result<(), String> {
+    let _lease = presentation::editor_lease()?;
     match command {
         cli::Command::Region => capture_session(false, None, save_dir),
         cli::Command::Screen => capture_session(true, None, save_dir),
@@ -201,23 +202,25 @@ fn capture_session(
     output: Option<String>,
     save_dir: Option<PathBuf>,
 ) -> Result<(), String> {
-    let _lease = presentation::editor_lease()?;
+    // standalone 和转发失败的本地路径均已持有编辑器共享锁。
     let started = Instant::now();
     let trace = std::env::var_os("BABRY_TRACE").is_some();
-    let outputs = compositor::outputs()?;
-    let selected = compositor::select_output(&outputs, output.as_deref())?;
     let x11 = babry::clipboard::x11_session();
-    let source = match if x11 {
-        x11_capture(&selected)
+    let (selected, source) = if x11 {
+        let selected = compositor::select_output(&compositor::outputs()?, output.as_deref())?;
+        let image = x11_capture(&selected)?;
+        (selected, image)
     } else {
-        screencopy::capture(Some(&selected.name))
-    } {
-        Ok(image) => image,
-        // KDE 只提供 ScreenShot2；像素经 pipe 直接读入 memfd。
-        Err(error) if !x11 && compositor::Backend::detect()? == compositor::Backend::Kde => {
-            kde::capture(&selected.name).map_err(|_| error)?
+        match screencopy::capture_selected(output.as_deref()) {
+            Ok(result) => result,
+            Err(_) if compositor::Backend::detect().ok() == Some(compositor::Backend::Kde) => {
+                let selected =
+                    compositor::select_output(&compositor::outputs()?, output.as_deref())?;
+                let image = kde::capture(&selected.name)?;
+                (selected, image)
+            }
+            Err(error) => return Err(error),
         }
-        Err(error) => return Err(error),
     };
     if trace {
         eprintln!(
@@ -228,10 +231,7 @@ fn capture_session(
         );
     }
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
-    let niri_config = config::resolve_niri_config()?;
-    let ocr_config = config::resolve_ocr_config()?;
-    let tools_config = config::resolve_tools_config()?;
-    let dark = config::resolve_appearance()?.is_dark();
+    let (settings, niri_config) = config::EditorSettings::load(true)?;
     let full = babry::core::RectPx::new(0, 0, source.width(), source.height());
     let source = Arc::new(source);
     let (candidates, selection) = if direct_edit {
@@ -248,12 +248,11 @@ fn capture_session(
             )
         };
         // 智能选区分析与 Wayland 初始化并行；首帧先显示合成器给出的焦点窗口。
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let selection = seeds.first().map(|seed| seed.preferred).unwrap_or(full);
         let image = source.clone();
-        let detect_seeds = seeds.clone();
-        thread::spawn(move || {
+        let pending = smart_select::Pending::spawn(seeds, move |seeds| {
             let started = Instant::now();
-            let candidates = smart_select::detect_windows(&image, &detect_seeds);
+            let candidates = smart_select::detect_windows(&image, seeds);
             if trace {
                 eprintln!(
                     "babry: 智能选区 {} 个候选 {:.1}ms",
@@ -261,11 +260,9 @@ fn capture_session(
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
-            let _ = sender.send(candidates);
-        });
-        // 焦点窗口排在最前，首帧直接选中它，而不是面积最大的窗口。
-        let selection = seeds.first().map(|seed| seed.preferred).unwrap_or(full);
-        (Some(receiver), selection)
+            candidates
+        })?;
+        (Some(pending), selection)
     };
     launch_editor(EditorLaunch {
         source,
@@ -275,9 +272,7 @@ fn capture_session(
         canvas: false,
         save_dir: directory,
         candidates,
-        ocr_config,
-        tools_config,
-        dark,
+        settings,
         x11,
     })
 }
@@ -289,10 +284,8 @@ struct EditorLaunch {
     direct_edit: bool,
     canvas: bool,
     save_dir: PathBuf,
-    candidates: Option<std::sync::mpsc::Receiver<Vec<smart_select::Candidate>>>,
-    ocr_config: config::OcrConfig,
-    tools_config: config::ToolsConfig,
-    dark: bool,
+    candidates: Option<smart_select::Pending>,
+    settings: config::EditorSettings,
     x11: bool,
 }
 
@@ -306,9 +299,7 @@ fn launch_editor(launch: EditorLaunch) -> Result<(), String> {
             canvas: launch.canvas,
             save_dir: launch.save_dir,
             candidates: launch.candidates,
-            ocr_config: launch.ocr_config,
-            tools_config: launch.tools_config,
-            dark: launch.dark,
+            settings: launch.settings,
         });
     }
     editor::NativeEditor::run(editor::Session {
@@ -321,9 +312,7 @@ fn launch_editor(launch: EditorLaunch) -> Result<(), String> {
         selection: launch.selection,
         candidates: launch.candidates,
         output_info: Some(launch.selected),
-        ocr_config: launch.ocr_config,
-        tools_config: launch.tools_config,
-        dark: launch.dark,
+        settings: launch.settings,
     })
 }
 
@@ -341,9 +330,7 @@ fn edit_image_session(
     let outputs = compositor::outputs()?;
     let selected = compositor::select_output(&outputs, output.as_deref())?;
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
-    let ocr_config = config::resolve_ocr_config()?;
-    let tools_config = config::resolve_tools_config()?;
-    let dark = config::resolve_appearance()?.is_dark();
+    let (settings, _) = config::EditorSettings::load(false)?;
     let selection = babry::core::RectPx::new(0, 0, source.width(), source.height());
     launch_editor(EditorLaunch {
         source,
@@ -353,9 +340,7 @@ fn edit_image_session(
         canvas: true,
         save_dir: directory,
         candidates: None,
-        ocr_config,
-        tools_config,
-        dark,
+        settings,
         x11: babry::clipboard::x11_session(),
     })
 }
@@ -476,18 +461,23 @@ fn list_outputs() -> Result<(), String> {
 }
 
 fn native_pin(path: &Path, output: Option<String>) -> Result<(), String> {
-    native_pin_with_cleanup(path, output, false)
+    run_pin(
+        babry::clip_pin::PreparedPin {
+            path: path.to_owned(),
+            image: babry::clip_pin::load_image(path)?,
+            delete_on_exit: false,
+        },
+        output,
+    )
 }
 
-fn native_pin_with_cleanup(
-    path: &Path,
-    output: Option<String>,
-    cleanup_on_exit: bool,
-) -> Result<(), String> {
-    if babry::clipboard::x11_session() {
-        return x11_pin::run_with_cleanup(path, output, cleanup_on_exit);
-    }
-    native_pin::run_surface_with_cleanup(path, output, cleanup_on_exit)
+fn run_pin(pin: babry::clip_pin::PreparedPin, output: Option<String>) -> Result<(), String> {
+    let run = if babry::clipboard::x11_session() {
+        x11_pin::run_prepared
+    } else {
+        native_pin::run_prepared
+    };
+    run(&pin.path, output, pin.delete_on_exit, pin.image)
 }
 
 fn pin_clipboard(output: Option<String>) -> Result<(), String> {
@@ -495,7 +485,7 @@ fn pin_clipboard(output: Option<String>) -> Result<(), String> {
     let selected = compositor::select_output(&outputs, output.as_deref())?;
     let prepared =
         babry::clip_pin::prepare_clipboard_pin((selected.width, selected.height), selected.scale)?;
-    native_pin_with_cleanup(&prepared.path, Some(selected.name), prepared.delete_on_exit)
+    run_pin(prepared, Some(selected.name))
 }
 
 /// X11：截取所选显示器在根窗口中的范围。

@@ -115,7 +115,9 @@ impl ShmImage {
         Self::read_png_reader(std::io::Cursor::new(bytes))
     }
 
-    fn read_png_reader<R: std::io::BufRead + std::io::Seek>(input: R) -> Result<Self, String> {
+    pub(crate) fn read_png_reader<R: std::io::BufRead + std::io::Seek>(
+        input: R,
+    ) -> Result<Self, String> {
         let mut decoder = png::Decoder::new(input);
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = decoder
@@ -136,13 +138,7 @@ impl ShmImage {
         let mut image = Self::new(width, height, width.checked_mul(4).ok_or("PNG 尺寸溢出")?)?;
         image.alpha = matches!(color, png::ColorType::Rgba | png::ColorType::GrayscaleAlpha);
         let stride = image.stride as usize;
-        for y in 0..height as usize {
-            let row = reader
-                .next_row()
-                .map_err(|error| format!("解码 PNG 失败: {error}"))?
-                .ok_or("PNG 行数不足")?;
-            let data = row.data();
-            let dst = &mut image.map[y * stride..y * stride + width as usize * 4];
+        let convert = |data: &[u8], dst: &mut [u8]| {
             for (src, d) in data.chunks_exact(channels).zip(dst.chunks_exact_mut(4)) {
                 let (r, g, b, a) = match channels {
                     4 => (src[0], src[1], src[2], src[3]),
@@ -152,6 +148,26 @@ impl ShmImage {
                 };
                 let premultiply = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
                 d.copy_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
+            }
+        };
+        let mut offset = 0;
+        let mut pass_row = Vec::new();
+        while let Some(row) = reader
+            .next_interlaced_row()
+            .map_err(|e| format!("解码 PNG 失败: {e}"))?
+        {
+            let data = row.data();
+            match row.interlace() {
+                png::InterlaceInfo::Null(_) => {
+                    convert(data, &mut image.map[offset..offset + stride]);
+                    offset += stride;
+                }
+                png::InterlaceInfo::Adam7(info) => {
+                    // 每轮只包含部分像素，按 Adam7 的实际坐标写回，不缓存完整副本。
+                    pass_row.resize(data.len() / channels * 4, 0);
+                    convert(data, &mut pass_row);
+                    png::expand_interlaced_row(&mut image.map, stride, &pass_row, info, 32);
+                }
             }
         }
         Ok(image)
@@ -292,18 +308,21 @@ impl ShmImage {
 
     /// 把 `[x, x + out.len() / 4)` 的一行转换为预乘 RGBA；越界部分填充透明。
     pub fn read_row(&self, x: i32, y: i32, out: &mut [u8]) {
-        out.fill(0);
         if y < 0 || y as u32 >= self.height {
+            out.fill(0);
             return;
         }
         let start = x.max(0) as u32;
         let end = (x + (out.len() / 4) as i32).clamp(0, self.width as i32) as u32;
         if end <= start {
+            out.fill(0);
             return;
         }
         let row = y as usize * self.stride as usize;
         let src = &self.map[row + start as usize * 4..row + end as usize * 4];
         let offset = (start as i32 - x) as usize * 4;
+        out[..offset].fill(0);
+        out[offset + src.len()..].fill(0);
         for (s, d) in src.chunks_exact(4).zip(out[offset..].chunks_exact_mut(4)) {
             d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
         }
@@ -314,6 +333,31 @@ impl ShmImage {
 mod tests {
     use super::*;
     use crate::pixels::PixelSize;
+
+    #[test]
+    fn adam7_restores_all_passes_at_odd_dimensions() {
+        // 9×7 RGB 红底，蓝色矩形覆盖 (3,2)..=(8,5)。
+        let png = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 9, 0, 0, 0, 7,
+            8, 2, 0, 0, 1, 34, 254, 192, 161, 0, 0, 0, 54, 73, 68, 65, 84, 8, 215, 117, 141, 65,
+            10, 0, 64, 8, 2, 167, 216, 255, 127, 217, 189, 84, 84, 144, 224, 65, 83, 51, 1, 128,
+            130, 8, 100, 205, 44, 101, 132, 155, 215, 196, 208, 175, 39, 253, 140, 237, 13, 214, 4,
+            243, 101, 193, 239, 26, 31, 129, 245, 16, 7, 191, 32, 123, 253, 0, 0, 0, 0, 73, 69, 78,
+            68, 174, 66, 96, 130,
+        ];
+        let image = ShmImage::read_png_bytes(png).unwrap();
+        for y in 0..7 {
+            for x in 0..9 {
+                let expected = if x >= 3 && (2..=5).contains(&y) {
+                    [0, 0, 255, 255]
+                } else {
+                    [255, 0, 0, 255]
+                };
+                assert_eq!(image.rgba(x, y), expected, "({x}, {y})");
+            }
+        }
+        assert!(ShmImage::read_png_bytes(&png[..60]).is_err());
+    }
 
     #[test]
     fn converts_rgba_and_reads_rows_with_clipping() {

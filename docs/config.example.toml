@@ -6,6 +6,9 @@
 # 相对路径以本配置文件所在目录为基准。
 save_dir = "~/Pictures/Babry"
 
+# 显式保存 PNG 的无损压缩等级。复制、贴图与 OCR 始终使用 fast。
+# png_compression = "balanced"  # fast（较快）/ balanced（默认）/ high（较小）
+
 # 优先级：--save-dir > BABRY_SAVE_DIR > 本配置 > XDG_PICTURES_DIR > ~/Pictures。
 # 后台模式每次由调用端重新读取配置，无需重启后台。
 
@@ -32,10 +35,10 @@ include_border = true
 # command = ["tesseract", "{image}", "stdout", "-l", "chi_sim+eng", "--psm", "6"]
 # input = "file"          # "file"（默认，支持 {image} 占位符或末尾追加临时 PNG 路径）或 "stdin"（向标准输入传入 PNG 字节）
 # format = "auto"         # "auto"（默认，优先尝试 babry-ocr/v1 JSON，否则按纯文本处理） / "json" / "text"
-# timeout_ms = 15000      # 超时毫秒数（默认 15000）
+# timeout_ms = 3000       # 单次 OCR 请求总超时，默认 3 秒
 # after_copy = "keep"     # "keep"（默认，识别后复制全文并在框内高亮可点选文本块） / "close"（复制后自动关闭编辑器）
 #
-# 示例 2：调用本地常驻 OCR 服务（Unix Domain Socket，一次长度前缀为大端 u32 的 PNG，返回纯文本或 babry-ocr/v1 JSON）：
+# 示例 2：调用本地常驻 OCR 服务（Unix Domain Socket，每次发送一行含 version、image_path、width、height 的 JSON，服务端读取临时 PNG，返回纯文本或 babry-ocr/v1 JSON）：
 # socket = "/run/user/1000/babry-ocr.sock"
 
 # 各标注工具的像素范围与默认值（支持 1..=1024 整数，未配置时使用下方默认值）。

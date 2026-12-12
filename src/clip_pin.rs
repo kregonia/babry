@@ -2,7 +2,7 @@
 use crate::{clipboard, font::Fonts, shm_image::ShmImage, x11};
 use std::{
     fs::{self, OpenOptions},
-    io::{BufWriter, Write},
+    io::{BufReader, BufWriter, Read, Seek, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -18,8 +18,8 @@ const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_CARD_CHARS: usize = 16_000;
 
 /// 准备好的贴图文件路径与清理标记；临时生成文件在贴图退出时自动删除。
-#[derive(Clone, Debug)]
 pub struct PreparedPin {
+    pub image: ShmImage,
     pub path: PathBuf,
     pub delete_on_exit: bool,
 }
@@ -44,20 +44,44 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .mode(0o600)
         .open(path)
         .map_err(|error| format!("无法创建临时贴图文件 {}: {error}", path.display()))?;
-    file.write_all(bytes)
-        .map_err(|error| format!("无法写入临时贴图文件 {}: {error}", path.display()))?;
+    if let Err(error) = file.write_all(bytes) {
+        let _ = fs::remove_file(path);
+        return Err(format!("无法写入临时贴图文件 {}: {error}", path.display()));
+    }
     Ok(())
 }
 
 /// 读取任意常见图片文件并解码到 `ShmImage`：PNG 直接流式解码，其它格式按需调用系统工具转为 PNG。
 pub fn load_image(path: &Path) -> Result<ShmImage, String> {
-    let bytes =
-        fs::read(path).map_err(|error| format!("无法读取图片 {}: {error}", path.display()))?;
-    if bytes.starts_with(PNG_MAGIC) {
-        return ShmImage::read_png_bytes(&bytes);
+    decode_image(path).map(|(image, _)| image)
+}
+
+// 只有非 PNG 文件才需要保留转换结果，供 URI 贴图另存为临时 PNG。
+fn decode_image(path: &Path) -> Result<(ShmImage, Option<Vec<u8>>), String> {
+    let error = |e| format!("无法读取图片 {}: {e}", path.display());
+    let mut input = BufReader::new(fs::File::open(path).map_err(error)?);
+    let mut magic = [0; 8];
+    input.read_exact(&mut magic).map_err(error)?;
+    input.rewind().map_err(error)?;
+    if &magic == PNG_MAGIC {
+        return ShmImage::read_png_reader(input).map(|image| (image, None));
     }
-    let png_bytes = convert_image_bytes_to_png(&bytes)?;
-    ShmImage::read_png_bytes(&png_bytes)
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes).map_err(error)?;
+    let png = convert_image_bytes_to_png(&bytes)?;
+    drop(bytes);
+    Ok((ShmImage::read_png_bytes(&png)?, Some(png)))
+}
+
+fn prepare_png(bytes: &[u8]) -> Result<PreparedPin, String> {
+    let image = ShmImage::read_png_bytes(bytes)?;
+    let path = temp_png_path("babry-clip-pin");
+    write_private_file(&path, bytes)?;
+    Ok(PreparedPin {
+        image,
+        path,
+        delete_on_exit: true,
+    })
 }
 
 /// 读取剪贴板（Wayland / X11）并转为可直接贴图的 PNG 文件：
@@ -73,14 +97,7 @@ pub fn prepare_clipboard_pin(
     }
 
     if let Some(png_bytes) = pick_and_read_exact(&backend, &types, &["image/png"])? {
-        // 先解码校验确实为有效 PNG。
-        let _ = ShmImage::read_png_bytes(&png_bytes)?;
-        let path = temp_png_path("babry-clip-pin");
-        write_private_file(&path, &png_bytes)?;
-        return Ok(PreparedPin {
-            path,
-            delete_on_exit: true,
-        });
+        return prepare_png(&png_bytes);
     }
 
     if let Some(uri_bytes) = pick_and_read_exact(&backend, &types, &["text/uri-list"])? {
@@ -94,23 +111,12 @@ pub fn prepare_clipboard_pin(
         && let Some(raw) = backend.read_type(mime)?
     {
         let png_bytes = convert_image_bytes_to_png(&raw)?;
-        let _ = ShmImage::read_png_bytes(&png_bytes)?;
-        let path = temp_png_path("babry-clip-pin");
-        write_private_file(&path, &png_bytes)?;
-        return Ok(PreparedPin {
-            path,
-            delete_on_exit: true,
-        });
+        return prepare_png(&png_bytes);
     }
 
     if let Some(text) = read_plain_text(&backend, &types)? {
         let png_bytes = render_text_card_png(&text, logical_screen, scale)?;
-        let path = temp_png_path("babry-clip-pin");
-        write_private_file(&path, &png_bytes)?;
-        return Ok(PreparedPin {
-            path,
-            delete_on_exit: true,
-        });
+        return prepare_png(&png_bytes);
     }
 
     if let Some(html_bytes) = pick_and_read_prefix(&backend, &types, "text/html")? {
@@ -118,12 +124,7 @@ pub fn prepare_clipboard_pin(
         let text = html_to_plain_text(&raw_html);
         if !text.trim().is_empty() {
             let png_bytes = render_text_card_png(&text, logical_screen, scale)?;
-            let path = temp_png_path("babry-clip-pin");
-            write_private_file(&path, &png_bytes)?;
-            return Ok(PreparedPin {
-                path,
-                delete_on_exit: true,
-            });
+            return prepare_png(&png_bytes);
         }
     }
 
@@ -262,25 +263,22 @@ fn try_pin_from_uri_list(uri_list: &str) -> Result<Option<PreparedPin>, String> 
         if !path.is_file() {
             continue;
         }
-        let Ok(bytes) = fs::read(&path) else {
+        let Ok((image, converted)) = decode_image(&path) else {
             continue;
         };
-        if bytes.starts_with(PNG_MAGIC) && ShmImage::read_png_bytes(&bytes).is_ok() {
-            return Ok(Some(PreparedPin {
-                path,
-                delete_on_exit: false,
-            }));
-        }
-        if let Ok(png_bytes) = convert_image_bytes_to_png(&bytes)
-            && ShmImage::read_png_bytes(&png_bytes).is_ok()
-        {
+        let delete_on_exit = converted.is_some();
+        let path = if let Some(png) = converted {
             let tmp = temp_png_path("babry-clip-pin");
-            write_private_file(&tmp, &png_bytes)?;
-            return Ok(Some(PreparedPin {
-                path: tmp,
-                delete_on_exit: true,
-            }));
-        }
+            write_private_file(&tmp, &png)?;
+            tmp
+        } else {
+            path
+        };
+        return Ok(Some(PreparedPin {
+            image,
+            path,
+            delete_on_exit,
+        }));
     }
     Ok(None)
 }

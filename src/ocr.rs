@@ -9,7 +9,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
     net::Shutdown,
-    os::unix::{fs::OpenOptionsExt, net::UnixStream},
+    os::unix::{fs::OpenOptionsExt, net::UnixStream, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -40,25 +40,26 @@ struct TempPng {
 }
 
 impl TempPng {
-    fn write(bytes: &[u8]) -> Result<Self, String> {
+    fn encode(encode: impl FnOnce(&mut dyn Write) -> Result<(), String>) -> Result<Self, String> {
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let seq = OCR_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = base.join(format!("babry-ocr-{}-{seq}.png", std::process::id()));
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
             .open(&path)
             .map_err(|error| format!("无法创建 OCR 临时图片: {error}"))?;
-        if let Err(error) = file.write_all(bytes) {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(format!("写入 OCR 临时图片失败: {error}"));
-        }
-        Ok(Self { path })
+        let temp = Self { path };
+        let mut writer = std::io::BufWriter::new(file);
+        encode(&mut writer)?;
+        writer
+            .flush()
+            .map_err(|e| format!("写入 OCR 临时图片失败: {e}"))?;
+        Ok(temp)
     }
 }
 
@@ -75,14 +76,110 @@ pub fn run(
     height: u32,
     config: &OcrConfig,
 ) -> Result<OcrResult, String> {
+    if config.socket.is_none() && config.input == OcrInput::Stdin {
+        let spec = config.command.as_ref().ok_or("未配置 OCR 后端")?;
+        return run_command(
+            spec,
+            None,
+            png_bytes,
+            width,
+            height,
+            config,
+            &Deadline::new(config),
+        );
+    }
+    run_encoded(width, height, config, |out| {
+        out.write_all(&png_bytes).map_err(|e| e.to_string())
+    })
+}
+
+/// 文件和 socket 直接写入私有临时文件，长图不必再持有一份完整的 PNG。
+pub(crate) fn run_encoded(
+    width: u32,
+    height: u32,
+    config: &OcrConfig,
+    encode: impl FnOnce(&mut dyn Write) -> Result<(), String>,
+) -> Result<OcrResult, String> {
+    let deadline = Deadline::new(config);
     if let Some(socket) = &config.socket {
-        let temp = TempPng::write(&png_bytes)?;
-        return run_socket(socket, &temp.path, width, height, config);
+        let temp = TempPng::encode(encode)?;
+        return run_socket(socket, &temp.path, width, height, config, &deadline);
     }
     let Some(command) = &config.command else {
         return Err("未配置 OCR 后端".into());
     };
-    run_command(command, png_bytes, width, height, config)
+    match config.input {
+        OcrInput::File => {
+            let temp = TempPng::encode(encode)?;
+            run_command(
+                command,
+                Some(&temp.path),
+                Vec::new(),
+                width,
+                height,
+                config,
+                &deadline,
+            )
+        }
+        OcrInput::Stdin => {
+            let mut bytes = Vec::new();
+            encode(&mut bytes)?;
+            run_command(command, None, bytes, width, height, config, &deadline)
+        }
+    }
+}
+
+struct Deadline {
+    start: Instant,
+    timeout: Duration,
+}
+
+impl Deadline {
+    fn new(config: &OcrConfig) -> Self {
+        Self {
+            start: Instant::now(),
+            timeout: Duration::from_millis(config.timeout_ms.max(1)),
+        }
+    }
+
+    fn remaining(&self) -> Result<Duration, String> {
+        let left = self.timeout.saturating_sub(self.start.elapsed());
+        if left.is_zero() {
+            Err(format!(
+                "OCR 识别超时（超过 {} ms）",
+                self.timeout.as_millis()
+            ))
+        } else {
+            Ok(left)
+        }
+    }
+}
+
+// Linux 的 Unix socket 在连接队列满时返回 EAGAIN，阻塞连接则可能无限等待。
+fn connect_socket(path: &Path, deadline: &Deadline) -> Result<UnixStream, String> {
+    use rustix::net::{
+        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with,
+    };
+    let error = |err| format!("连接 OCR 服务失败 {}: {err}", path.display());
+    let addr = SocketAddrUnix::new(path).map_err(error)?;
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )
+    .map_err(error)?;
+    loop {
+        let left = deadline.remaining()?;
+        match connect(&fd, &addr) {
+            Ok(()) => break,
+            Err(rustix::io::Errno::AGAIN) => thread::sleep(left.min(Duration::from_millis(5))),
+            Err(e) => return Err(error(e)),
+        }
+    }
+    let stream = UnixStream::from(fd);
+    stream.set_nonblocking(false).map_err(|e| e.to_string())?;
+    Ok(stream)
 }
 
 fn run_socket(
@@ -91,50 +188,71 @@ fn run_socket(
     width: u32,
     height: u32,
     config: &OcrConfig,
+    deadline: &Deadline,
 ) -> Result<OcrResult, String> {
-    let mut stream = UnixStream::connect(socket_path)
-        .map_err(|error| format!("连接 OCR 服务失败 {}: {error}", socket_path.display()))?;
-    let timeout = Duration::from_millis(config.timeout_ms.max(1));
-    stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|()| stream.set_write_timeout(Some(timeout)))
-        .map_err(|error| error.to_string())?;
+    let mut stream = connect_socket(socket_path, deadline)?;
     let request = json!({
         "version": 1,
         "image_path": image_path.to_string_lossy(),
         "width": width,
         "height": height,
     });
-    writeln!(stream, "{request}").map_err(|error| format!("发送 OCR 请求失败: {error}"))?;
-    stream
-        .flush()
-        .map_err(|error| format!("发送 OCR 请求失败: {error}"))?;
+    let request = format!("{request}\n");
+    let mut pending = request.as_bytes();
+    while !pending.is_empty() {
+        stream
+            .set_write_timeout(Some(deadline.remaining()?))
+            .map_err(|e| e.to_string())?;
+        match stream.write(pending) {
+            Ok(0) => return Err("OCR 服务已断开".into()),
+            Ok(n) => pending = &pending[n..],
+            Err(e) if retry_io(&e) => continue,
+            Err(e) => return Err(format!("发送 OCR 请求失败: {e}")),
+        }
+    }
     let _ = stream.shutdown(Shutdown::Write);
-    let mut response = String::new();
-    stream
-        .take(MAX_OUTPUT_BYTES)
-        .read_to_string(&mut response)
-        .map_err(|error| format!("读取 OCR 响应失败: {error}"))?;
-    parse_output(&response, config.format)
+    let mut response = Vec::new();
+    let mut buf = [0; 8192];
+    loop {
+        stream
+            .set_read_timeout(Some(deadline.remaining()?))
+            .map_err(|e| e.to_string())?;
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) if response.len() + n > MAX_OUTPUT_BYTES as usize => {
+                return Err("OCR 响应超过 4 MiB".into());
+            }
+            Ok(n) => response.extend_from_slice(&buf[..n]),
+            Err(e) if retry_io(&e) => continue,
+            Err(e) => return Err(format!("读取 OCR 响应失败: {e}")),
+        }
+    }
+    deadline.remaining()?;
+    parse_output(
+        std::str::from_utf8(&response).map_err(|e| e.to_string())?,
+        config.format,
+    )
+}
+
+fn retry_io(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+    )
 }
 
 fn run_command(
     spec: &OcrCommand,
+    image_path: Option<&Path>,
     png_bytes: Vec<u8>,
     width: u32,
     height: u32,
     config: &OcrConfig,
+    deadline: &Deadline,
 ) -> Result<OcrResult, String> {
-    let temp = if config.input == OcrInput::File {
-        Some(TempPng::write(&png_bytes)?)
-    } else {
-        None
-    };
-    let mut cmd = build_command(
-        spec,
-        temp.as_ref().map(|file| file.path.as_path()),
-        config.input,
-    )?;
+    deadline.remaining()?;
+    let mut cmd = build_command(spec, image_path, config.input)?;
     cmd.env("BABRY_OCR_WIDTH", width.to_string())
         .env("BABRY_OCR_HEIGHT", height.to_string())
         .env("BABRY_OCR_FORMAT", "png")
@@ -145,11 +263,13 @@ fn run_command(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(file) = &temp {
-        cmd.env("BABRY_OCR_IMAGE", &file.path);
+    if let Some(path) = image_path {
+        cmd.env("BABRY_OCR_IMAGE", path);
     }
 
+    // 外部脚本可能再启动 OCR 引擎，超时时应一并结束同组进程。
     let mut child = cmd
+        .process_group(0)
         .spawn()
         .map_err(|error| format!("无法启动 OCR 命令: {error}"))?;
 
@@ -177,27 +297,31 @@ fn run_command(
         })
     });
 
-    let deadline = Instant::now() + Duration::from_millis(config.timeout_ms.max(1));
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(handle) = stdin_writer {
-                    let _ = handle.join();
-                }
-                if let Some(handle) = stdout_reader {
-                    let _ = handle.join();
-                }
-                if let Some(handle) = stderr_reader {
-                    let _ = handle.join();
-                }
-                return Err(format!("OCR 识别超时（超过 {} ms）", config.timeout_ms));
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(error) => return Err(format!("等待 OCR 进程失败: {error}")),
+        // 所有管道关闭后才回收组长，避免 shell 已退出但孙进程仍持有管道，
+        // 同时保证发送组信号时组长 PID 尚未被复用。
+        if stdin_writer.as_ref().is_none_or(|t| t.is_finished())
+            && stdout_reader.as_ref().is_none_or(|t| t.is_finished())
+            && stderr_reader.as_ref().is_none_or(|t| t.is_finished())
+            && let Some(status) = child
+                .try_wait()
+                .map_err(|e| format!("等待 OCR 进程失败: {e}"))?
+        {
+            break status;
         }
+        let remaining = match deadline.remaining() {
+            Ok(left) => left,
+            Err(error) => {
+                // SAFETY: process_group(0) 让此子进程独占新进程组，尚未回收组长。
+                if unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) } != 0 {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+                // 独立会话中的进程仍可能持有管道，超时后不再无限等待 I/O 线程。
+                return Err(error);
+            }
+        };
+        thread::sleep(Duration::from_millis(20).min(remaining));
     };
 
     if let Some(handle) = stdin_writer {
@@ -422,6 +546,52 @@ mod tests {
             ..Default::default()
         };
         assert!(run(vec![1, 2, 3], 10, 10, &cfg_timeout).is_err());
+    }
+
+    #[test]
+    fn timeout_includes_shell_descendants_holding_pipes() {
+        for script in ["sleep 2; echo done", "sleep 2 & exit 0"] {
+            let cfg = OcrConfig {
+                command: Some(OcrCommand::Shell(script.into())),
+                input: OcrInput::Stdin,
+                timeout_ms: 80,
+                ..Default::default()
+            };
+            let start = Instant::now();
+            let err = run(vec![1], 1, 1, &cfg).unwrap_err();
+            assert!(err.contains("超时"), "{err}");
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "{script} elapsed {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn socket_progress_does_not_extend_deadline() {
+        assert_eq!(OcrConfig::default().timeout_ms, 3000);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slow.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.read_to_end(&mut Vec::new()).unwrap();
+            for _ in 0..12 {
+                if conn.write_all(b"x").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let config = OcrConfig {
+            socket: Some(path),
+            timeout_ms: 120,
+            ..Default::default()
+        };
+        let err = run(vec![1], 10, 10, &config).unwrap_err();
+        assert!(err.contains("超时"), "{err}");
+        server.join().unwrap();
     }
 
     #[test]

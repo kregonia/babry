@@ -323,6 +323,7 @@ struct ToolbarKey {
     ocr_busy: bool,
     longshot: bool,
     dark: bool,
+    colors_open: bool,
     hovered: Option<native_ui::Action>,
     pressed: Option<native_ui::Action>,
     number_input: Option<(bool, String)>,
@@ -360,7 +361,7 @@ pub struct Scene {
     preview_cache: marks::PreviewCache,
     label_key: Option<(String, bool, bool, IRect, RectPx)>,
     toolbar_key: Option<ToolbarKey>,
-    menu_key: Option<(ToolbarKey, Option<native_ui::Menu>, IRect)>,
+    menu_key: Option<(ToolbarKey, native_ui::Menu, native_ui::Picker)>,
     tooltip_key: Option<(String, bool, IRect, RectPx)>,
     error_key: Option<(String, NoticeKind, bool, IRect, RectPx)>,
 }
@@ -681,6 +682,7 @@ impl ToolbarKey {
             ocr_busy: ui.ocr_busy,
             longshot: ui.longshot,
             dark: ui.dark,
+            colors_open: ui.menu == Some(native_ui::Menu::Colors),
             hovered: ui.hit(logical, s, ui.pointer),
             pressed: ui.pressed,
             number_input: ui.number_input.clone(),
@@ -762,7 +764,7 @@ impl Scene {
             }
         }
 
-        if ui.editing {
+        if ui.editing && !ui.picker.sampling {
             let b = ui.toolbar(self.logical, s);
             let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
             let key = ToolbarKey::new(ui, self.logical, s, rect, selection);
@@ -801,8 +803,8 @@ impl Scene {
             let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
             let key = (
                 ToolbarKey::new(ui, self.logical, s, rect, selection),
-                Some(menu),
-                rect,
+                menu,
+                ui.picker.clone(),
             );
             if self.menu_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);

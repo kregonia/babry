@@ -457,6 +457,11 @@ fn round_stroke(width: f32) -> Stroke {
     }
 }
 
+pub(crate) fn highlight_color(mut color: [u8; 4]) -> [u8; 4] {
+    color[3] = ((u16::from(color[3]) * 96 + 127) / 255) as u8;
+    color
+}
+
 fn draw_mark(target: &mut PixmapMut<'_>, origin: (i32, i32), mark: &Mark, fonts: &mut Fonts) {
     let transform = Transform::from_translate(-origin.0 as f32, -origin.1 as f32);
     match mark.kind {
@@ -466,7 +471,7 @@ fn draw_mark(target: &mut PixmapMut<'_>, origin: (i32, i32), mark: &Mark, fonts:
                 return;
             };
             let mut paint = if mark.kind == HIGHLIGHTER {
-                paint([mark.color[0], mark.color[1], mark.color[2], 96])
+                paint(highlight_color(mark.color))
             } else {
                 paint(mark.color)
             };
@@ -994,9 +999,9 @@ fn draw_number(target: &mut PixmapMut<'_>, mark: &Mark, transform: Transform, fo
         + u32::from(mark.color[1]) * 587
         + u32::from(mark.color[2]) * 114;
     let ink = if light > 160_000 {
-        [20, 25, 35, 255]
+        [20, 25, 35, mark.color[3]]
     } else {
-        [255, 255, 255, 255]
+        [255, 255, 255, mark.color[3]]
     };
     let text = mark.number.to_string();
     let size = mark.font_size.max(1.0);
