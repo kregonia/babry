@@ -1,6 +1,6 @@
 //! 只写 UI 实际改动的键。用编辑型 TOML 保留注释、未知配置及图形工具的继承规则。
-use babry::config::{self, NiriConfig, OcrAfterCopy, ToolSizeConfig, ToolsConfig};
 pub use babry::config::Appearance;
+use babry::config::{self, NiriConfig, OcrAfterCopy, ToolSizeConfig, ToolsConfig};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -54,8 +54,19 @@ pub struct Values {
     pub dir: Option<String>,
     pub niri: NiriConfig,
     pub tools: ToolsConfig,
+    pub catalog: crate::profiles::Catalog,
+    pub timeout_ms: u64,
     pub ocr_enabled: Option<bool>,
     pub after_copy: OcrAfterCopy,
+}
+
+impl Values {
+    pub fn remove_ocr(&mut self, index: usize) {
+        if self.catalog.active == Some(index) {
+            self.ocr_enabled = Some(false);
+        }
+        self.catalog.remove(index);
+    }
 }
 
 pub struct Settings {
@@ -63,7 +74,6 @@ pub struct Settings {
     source: Option<String>,
     original: Values,
     pub draft: Values,
-    pub ocr_backend: Option<&'static str>,
 }
 
 fn read(path: &Path) -> Result<Option<String>, String> {
@@ -91,20 +101,16 @@ impl Settings {
                 .map(str::to_owned),
             niri,
             tools,
+            catalog: crate::profiles::Catalog::read(&doc)?,
+            timeout_ms: ocr.timeout_ms,
             ocr_enabled: ocr.enabled,
             after_copy: ocr.after_copy,
-        };
-        let ocr_backend = if ocr.socket.is_some() {
-            Some("Unix Socket")
-        } else {
-            ocr.command.as_ref().map(|_| "外部命令")
         };
         Ok(Self {
             path,
             source,
             draft: original.clone(),
             original,
-            ocr_backend,
         })
     }
     pub fn dirty(&self) -> bool {
@@ -172,6 +178,17 @@ impl Settings {
                 },
             )?;
         }
+        if b.catalog != a.catalog {
+            b.catalog.patch(&a.catalog, &mut doc)?;
+        }
+        if b.timeout_ms != a.timeout_ms {
+            set(
+                &mut doc,
+                &["ocr"],
+                "timeout_ms",
+                Value::from(b.timeout_ms as i64),
+            )?;
+        }
         if b.ocr_enabled != a.ocr_enabled
             && let Some(on) = b.ocr_enabled
         {
@@ -218,7 +235,12 @@ impl Settings {
     }
 }
 
-fn set(doc: &mut DocumentMut, path: &[&str], key: &str, mut val: Value) -> Result<(), String> {
+pub(crate) fn set(
+    doc: &mut DocumentMut,
+    path: &[&str],
+    key: &str,
+    mut val: Value,
+) -> Result<(), String> {
     let mut here = doc.as_item_mut();
     for &part in path {
         let inline = here.is_inline_table();
@@ -278,7 +300,102 @@ mod tests {
         assert_eq!(again.draft.tools.pen.default, 12);
         assert!(!again.draft.niri.include_border);
         assert_eq!(again.draft.after_copy, OcrAfterCopy::Close);
-        assert_eq!(again.ocr_backend, Some("外部命令"));
+        assert_eq!(
+            again.draft.catalog.selected().map(|p| p.kind()),
+            Some("外部命令")
+        );
+    }
+    #[test]
+    fn ocr_profiles_switch_without_losing_socket_or_custom_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path,"[ocr]\nsocket = './old.sock' # original path\nformat = 'text'\ninput = 'stdin'\nafter_copy='close'\n").unwrap();
+        let mut prefs = Settings::load(path.clone()).unwrap();
+        let c = &mut prefs.draft.catalog;
+        assert_eq!(c.active, Some(3));
+        c.edit(Some(3), "原服务", "").unwrap();
+        c.edit(Some(0), "我的识别", "").unwrap();
+        c.edit(None, "多语言", "my-tool {image}").unwrap();
+        assert!(c.edit(None, "多语言", "echo").is_err());
+        assert!(c.edit(None, " ", "echo").is_err());
+        prefs.save().unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("# original path")
+        );
+        prefs.draft.catalog.active = Some(0);
+        prefs.draft.timeout_ms = 30_000;
+        prefs.save().unwrap();
+        let cfg = config::validate_file(&path).unwrap().2;
+        assert!(cfg.socket.is_none() && cfg.command.is_some());
+        assert_eq!(cfg.format, config::OcrFormat::Json);
+        assert_eq!(cfg.input, config::OcrInput::File);
+        assert_eq!(cfg.timeout_ms, 30000);
+        let mut next = Settings::load(path.clone()).unwrap();
+        assert_eq!(next.draft.catalog.selected().unwrap().name, "我的识别");
+        next.draft.catalog.active = Some(4);
+        next.save().unwrap();
+        let mut next = Settings::load(path.clone()).unwrap();
+        assert_eq!(next.draft.catalog.selected().unwrap().name, "多语言");
+        next.draft.catalog.active = Some(3);
+        next.draft.catalog.remove(4);
+        next.save().unwrap();
+        let restored = config::validate_file(&path).unwrap().2;
+        assert_eq!(restored.socket.unwrap(), dir.path().join("old.sock"));
+        assert_eq!(restored.format, config::OcrFormat::Text);
+        assert_eq!(restored.input, config::OcrInput::Stdin);
+        assert_eq!(restored.after_copy, OcrAfterCopy::Close);
+        assert!(restored.command.is_none());
+        assert!(!fs::read_to_string(&path).unwrap().contains("my-tool"));
+    }
+    #[test]
+    fn mobile_is_listed_and_keeps_its_own_command_after_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut prefs = Settings::load(path.clone()).unwrap();
+        let catalog = &mut prefs.draft.catalog;
+        let names: Vec<_> = catalog.entries.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["paddle-ocr-1.8", "PP-OCRv5 Mobile", "Tesseract"]);
+        catalog.active = Some(1);
+        prefs.draft.ocr_enabled = Some(true);
+        prefs.save().unwrap();
+
+        let reloaded = Settings::load(path.clone()).unwrap();
+        assert_eq!(
+            reloaded.draft.catalog.selected().unwrap().engine,
+            Some(crate::installer::Engine::Mobile)
+        );
+        let config::OcrCommand::Args(args) =
+            config::validate_file(&path).unwrap().2.command.unwrap()
+        else {
+            panic!("Mobile 应使用预设脚本");
+        };
+        assert!(args[0].ends_with("/ocr/pp-ocrv5-mobile/run.py"));
+        assert_eq!(args[1], "{image}");
+    }
+
+    #[test]
+    fn ocr_default_and_removal_preserve_other_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut prefs = Settings::load(path.clone()).unwrap();
+        assert_eq!(prefs.draft.timeout_ms, 3000);
+        assert_eq!(prefs.draft.catalog.entries[0].name, "paddle-ocr-1.8");
+        assert_eq!(prefs.draft.catalog.active, None);
+        prefs.draft.catalog.edit(None, "A", "echo abc").unwrap();
+        prefs.draft.catalog.edit(None, "B", "echo def").unwrap();
+        prefs.draft.catalog.active = Some(4);
+        prefs.draft.catalog.remove(3);
+        prefs.draft.ocr_enabled = Some(true);
+        prefs.save().unwrap();
+        let mut prefs = Settings::load(path.clone()).unwrap();
+        assert_eq!(prefs.draft.catalog.selected().unwrap().name, "B");
+        prefs.draft.remove_ocr(3);
+        prefs.save().unwrap();
+        let cfg = config::validate_file(&path).unwrap().2;
+        assert!(!cfg.is_available());
+        assert_eq!(Settings::load(path).unwrap().draft.catalog.entries.len(), 3);
     }
     #[test]
     fn appearance_is_optional_and_only_patched_on_save() {

@@ -206,7 +206,7 @@ fn canvas_regions(core: &mut Core, screen: RectPx) -> Vec<RectPx> {
     if let Some(menu) = ui.menu {
         add(ui.menu_box(core.logical, selected, menu));
     }
-    if let Some((box_, _)) = ui.tooltip(core.logical, selected, &mut core.fonts) {
+    if let Some((box_, _)) = ui.popup(core.logical, selected, &mut core.fonts) {
         add(box_);
     }
     if let Some((text, _)) = ui.active_banner() {
@@ -430,8 +430,8 @@ pub fn render_buffer(
         if ui.menu.is_some() {
             native_ui::draw_menu(frame, size, transform, logical, s, ui, fonts, bg)?;
         }
-        if let Some((tb, label)) = ui.tooltip(logical, s, fonts) {
-            native_ui::draw_tooltip(frame, size, transform, tb, label, fonts, bg, ui.dark)?;
+        if let Some((tb, label)) = ui.popup(logical, s, fonts) {
+            native_ui::draw_popup(frame, size, transform, tb, label, fonts, bg, ui)?;
         }
     }
     if let Some((message, kind)) = ui.active_banner() {

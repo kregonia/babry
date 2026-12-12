@@ -36,7 +36,7 @@ include_border = true
 # input = "file"          # "file"（默认，支持 {image} 占位符或末尾追加临时 PNG 路径）或 "stdin"（向标准输入传入 PNG 字节）
 # format = "auto"         # "auto"（默认，优先尝试 babry-ocr/v1 JSON，否则按纯文本处理） / "json" / "text"
 # timeout_ms = 3000       # 单次 OCR 请求总超时，默认 3 秒
-# after_copy = "keep"     # "keep"（默认，识别后复制全文并在框内高亮可点选文本块） / "close"（复制后自动关闭编辑器）
+# after_copy = "keep"     # "keep"（默认，复制全文后保留可拖选的识别结果面板） / "close"（复制后自动关闭编辑器）
 #
 # 示例 2：调用本地常驻 OCR 服务（Unix Domain Socket，每次发送一行含 version、image_path、width、height 的 JSON，服务端读取临时 PNG，返回纯文本或 babry-ocr/v1 JSON）：
 # socket = "/run/user/1000/babry-ocr.sock"

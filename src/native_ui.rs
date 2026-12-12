@@ -139,6 +139,13 @@ impl UiPalette {
 }
 
 pub mod picker;
+pub mod reading;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Popup {
+    Hint(&'static str),
+    Reading(Instant, usize, usize, usize, Option<reading::Hit>),
+}
 pub use picker::{Pick, Picker, SWATCHES, Track};
 pub const QUICK_COLORS: [ColorValue; 5] = [
     [255, 59, 48, 255],
@@ -325,6 +332,7 @@ pub struct EditorUi {
     /// 仅当用户在配置中启用并配置了 OCR 后端时显示 OCR 按钮。
     pub ocr_enabled: bool,
     pub ocr_busy: bool,
+    pub ocr_result: Option<Box<reading::Panel>>,
     /// 长截图进行中：长截图按钮高亮并显示为“停止”。
     pub longshot: bool,
     /// 控件对齐的逻辑网格步长；使控件边缘落在整数物理像素上。
@@ -360,6 +368,7 @@ impl EditorUi {
             notice: None,
             ocr_enabled: false,
             ocr_busy: false,
+            ocr_result: None,
             longshot: false,
             grid: 1.0,
             dark: true,
@@ -821,6 +830,20 @@ impl EditorUi {
             }
         }
         controls
+    }
+
+    // 文字结果和工具提示互斥，复用同一个 Wayland 子表面。
+    pub fn popup(
+        &self,
+        screen: (u32, u32),
+        selection: BoxF,
+        fonts: &mut Fonts,
+    ) -> Option<(BoxF, Popup)> {
+        if let Some(panel) = &self.ocr_result {
+            return Some((panel.bounds, panel.key(self.pointer)));
+        }
+        self.tooltip(screen, selection, fonts)
+            .map(|(b, text)| (b, Popup::Hint(text)))
     }
 
     pub fn tooltip(
@@ -1655,6 +1678,31 @@ pub fn draw_error(
         None,
         dark,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_popup(
+    bytes: &mut [u8],
+    size: (u32, u32),
+    transform: Transform,
+    b: BoxF,
+    popup: Popup,
+    fonts: &mut Fonts,
+    backdrop: Option<Backdrop<'_>>,
+    ui: &EditorUi,
+) -> Result<(), String> {
+    if let Popup::Hint(label) = popup {
+        return draw_tooltip(bytes, size, transform, b, label, fonts, backdrop, ui.dark);
+    }
+    if let Some(panel) = &ui.ocr_result {
+        panel.draw(
+            &mut painter(bytes, size, transform)?,
+            fonts,
+            ui.dark,
+            ui.pointer,
+        );
+    }
+    Ok(())
 }
 
 /// 绘制工具按钮悬停 Tooltip（小巧磨砂胶囊）。

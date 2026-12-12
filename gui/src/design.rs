@@ -193,7 +193,7 @@ pub fn hot(id: impl Into<SharedString>, t: Theme) -> Stateful<Div> {
         .active(|s| s.opacity(0.82))
 }
 pub fn button(
-    id: &'static str,
+    id: impl Into<SharedString>,
     title: &'static str,
     primary: bool,
     t: Theme,
@@ -208,13 +208,7 @@ pub fn button(
         .h(px(28.))
         .px(px(13.))
         .bg(rgb(if primary { t.accent } else { t.control }))
-        .hover(move |s| {
-            s.bg(rgb(if primary {
-                t.accent_hover
-            } else {
-                t.hover
-            }))
-        })
+        .hover(move |s| s.bg(rgb(if primary { t.accent_hover } else { t.hover })))
         .child(text(title, 12., if primary { t.on_accent } else { t.ink }).whitespace_nowrap())
         .on_click(f)
 }

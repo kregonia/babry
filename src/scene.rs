@@ -362,7 +362,7 @@ pub struct Scene {
     label_key: Option<(String, bool, bool, IRect, RectPx)>,
     toolbar_key: Option<ToolbarKey>,
     menu_key: Option<(ToolbarKey, native_ui::Menu, native_ui::Picker)>,
-    tooltip_key: Option<(String, bool, IRect, RectPx)>,
+    tooltip_key: Option<(native_ui::Popup, bool, IRect, RectPx)>,
     error_key: Option<(String, NoticeKind, bool, IRect, RectPx)>,
 }
 
@@ -836,16 +836,16 @@ impl Scene {
             self.menu_key = None;
         }
 
-        if let Some((b, label)) = ui.tooltip(self.logical, s, fonts) {
+        if let Some((b, label)) = ui.popup(self.logical, s, fonts) {
             let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
-            let key = (label.to_string(), ui.dark, rect, selection);
+            let key = (label, ui.dark, rect, selection);
             if self.tooltip_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
                 if self
                     .tooltip
                     .render(&mut self.panel_pool, rect, size, |bytes, size| {
-                        native_ui::draw_tooltip(
+                        native_ui::draw_popup(
                             bytes,
                             size,
                             transform,
@@ -853,7 +853,7 @@ impl Scene {
                             label,
                             fonts,
                             Some(backdrop),
-                            ui.dark,
+                            ui,
                         )
                     })?
                 {

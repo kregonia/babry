@@ -17,9 +17,31 @@
 3. 点击「保存更改」或 `Ctrl+S` 写入 `$XDG_CONFIG_HOME/babry/config.toml`（通常为 `~/.config/babry/config.toml`）。未保存时可撤销；退出保护会避免丢失草稿。
 4. 在「截图」页启动区域或全屏截图。工作台会先退出，原生底栏保留拖动把手和独立子菜单；宽屏时快捷色与工具同排，窄屏回到参数行。
 
+## OCR 引擎
+
+打开「偏好设置 → OCR 识别」。新配置默认推荐 `paddle-ocr-1.8`，点击「一键安装」才下载。已配置的外部命令或 Unix Socket 会保留在列表中。安装成功自动启用并保存，有其他未保存编辑时，需点击「保存更改」。切换、改名和自定义命令也需保存。
+
+| 预设 | 本地运行方式 | 安装条件 |
+| --- | --- | --- |
+| [PaddleOCR-VL-1.8](https://www.paddleocr.ai/main/en/version3.x/algorithm/PaddleOCR-VL/PaddleOCR-VL-1.8.html) | Transformers 对选区识别，返回整段文本。支持自动选卡或逐个指定设备。 | Linux x86_64，Python 3.11–3.14，下载约 2–9 GB，GPU 版建议至少预留 20 GB |
+| [PP-OCRv5 Mobile 检测](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx)与[文字识别](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx) | 返回文字、行框和置信度。CPU 使用 ONNX Runtime，GPU 使用 PaddlePaddle 提供的 safetensors 模型和 PyTorch。 | Linux x86_64，Python 3.11–3.14，CPU 版下载约 150 MB，GPU 版另需数 GB |
+| [Tesseract](https://github.com/tesseract-ocr/tesseract) | [tesserocr](https://pypi.org/project/tesserocr/) 内的原生库和 [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) 简中、英文数据，返回文字、词框和置信度。 | Linux x86_64，Python 3.10–3.15，下载约 12 MB |
+
+每个内置引擎都有独立的「设备」面板。自动模式按 NVIDIA CUDA、AMD ROCm、Intel XPU、CPU 的顺序检查。手动选择只尝试指定的设备。Tesseract 的预编译库仅支持 CPU，选择加速器时会说明原因。「重新检测」只检查硬件和驱动。点击「应用设备」后，安装器会验证运行库和模型，设备不可用、加速库安装失败或初始化失败时回退 CPU。运行中加速失败也会尝试用 CPU 重新处理当次图片。面板分别显示所选设备和实际后端。自定义命令和 Socket 服务自行管理设备。
+
+NVIDIA 使用 CUDA 13 构建，AMD 使用 ROCm 7.2 构建，需要能访问渲染节点和 `/dev/kfd`。Intel 使用 XPU 构建，需要可用的 Level Zero 驱动与加载器（Arch / CachyOS 上为 `intel-compute-runtime` 和 `level-zero-loader`）。部分早期核显能被系统检测到，但不在 PyTorch 官方支持范围内。首次编译可能需要数分钟，安装会实际运行模型后再确定后端。安装器只安装用户目录下的运行库，不修改系统显卡驱动。ROCm 的 PyTorch 包本身约 6.2 GB。磁盘或网络有限时，可为 Mobile 单独选择 CPU。
+
+进度条分阶段显示。模型和预置包按实际字节计数，并核对 SHA-256。Paddle 的 uv 运行库安装阶段按已完成的大组件计数。识别在本机完成。安装器、模型、脚本和缓存都在 `$HOME/.config/babry/ocr/` 下，无需 sudo。Python 主次版本变化后可能需要删除并重新安装预设。
+
+Paddle 安装后自动预热，工作进程通过私有 Unix Socket 接收图片，空闲 3 分钟自动退出。识别默认总超时为 **3 秒**。首次预热可能需要数十秒，冷启动或长文本可能超时，可在识别前点击「预热」，或选择 30 / 90 秒并保存。启用内存限额时，安装器和 Paddle 工作进程使用独立的 systemd 用户 scope，模型占用的内存和显存需另外计算。
+
+「自定义 OCR」与「改名」使用 zenity。仅添加信任的 Shell 命令，例如 `my-ocr {image}`。Babry 将未加引号的 `{image}` 替换为带引号的 PNG 路径，读取标准输出中的文本或 `babry-ocr/v1` JSON。当前识别接口写入 `[ocr]`，预设别名与自定义列表保存在 `[gui.ocr]`。
+
+删除内置引擎会立即停用该引擎并清理它的模型、运行库和私有缓存，预设仍可重新安装。删除自定义 OCR 仅移除配置，保留外部脚本和文件。
+
 ## 安装与资源限制
 
-[完整包和源码安装步骤](../README.md#快速开始)。完整包内 `install.sh` 安装桌面入口、启动器和两个 systemd 用户单元。`babry` 启动器默认启用严格预算：`babry-background.slice`（后台与工作台合计 **79,953,920 B**）和 `babry.slice`（全流程合计 **159,973,376 B**），均禁用 swap。单文件 CLI、未安装的 `bin/babry` 和直接构建的二进制默认不施加硬限额。严格入口与非严格入口不共用 daemon，请通过同一入口启动后台、发起截图和查询状态。
+[完整包和源码安装步骤](../README.md#快速开始)。完整包内 `install.sh` 安装桌面入口、启动器和两个 systemd 用户单元。`babry` 启动器默认启用严格预算：`babry-background.slice`（后台与工作台合计 **79,953,920 B**）和 `babry.slice`（截图及工作台合计 **159,973,376 B**），均禁用 swap。单文件 CLI、未安装的 `bin/babry` 和直接构建的二进制默认不施加硬限额。严格入口与非严格入口不共用 daemon，请通过同一入口启动后台、发起截图和查询状态。
 
 在实际 2560×1440、1.25 倍缩放的 niri 桌面复测安装入口与源码入口的打开、点击切页。严格入口还在专用 niri、KWin Wayland、X11（rootful Xwayland + Openbox）会话验证设置保存、全屏及区域截图、PNG 尺寸和标注像素。`effects_follow_pointer_over_stacked_history` 会在松开鼠标前检查笔迹是否更新，叠加 16 笔效果后再测画笔、荧光笔和橡皮。大面积跨入未缓存区域的效果仍比普通笔迹耗时。这些常规场景不保证任意大的图或任意外部 OCR 都能在硬限额下完成。
 

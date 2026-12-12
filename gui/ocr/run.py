@@ -1,0 +1,258 @@
+#!/usr/bin/env -S python3 -I
+"""Private, local-only Babry OCR v1 adapter. No image data is persisted."""
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import select
+import socket
+import subprocess
+import time
+
+BASE = Path(__file__).resolve().parent
+
+
+def tesseract(path):
+    import tesserocr as tess
+
+    with tess.PyTessBaseAPI(path=str(BASE / "model"), lang="chi_sim+eng", psm=6) as api:
+        if path is None:
+            return
+        api.SetImageFile(path)
+        api.Recognize()
+        blocks = []
+        for line in api.GetTSVText(0).splitlines():
+            fields = line.split("\t", 11)
+            if len(fields) == 12 and fields[0] == "5" and fields[11].strip():
+                blocks.append(dict(text=fields[11], box=list(map(int, fields[6:10])),
+                                   confidence=float(fields[10]) / 100))
+        return dict(version=1, text=api.GetUTF8Text().strip(), blocks=blocks)
+
+
+def load_model(device):
+    import torch
+    from PIL import Image
+    from transformers import AutoProcessor, AutoModelForImageTextToText, StoppingCriteria
+
+    class Cancelled(StoppingCriteria):
+        def __init__(self, peer):
+            self.peer = peer
+
+        def __call__(self, *args, **kwargs):
+            return bool(select.select([self.peer], [], [], 0)[0])
+
+    dtype = torch.float32
+    if device != "cpu":
+        dtype = torch.bfloat16 if getattr(torch, device).is_bf16_supported() else torch.float16
+    model_dir = str(BASE / "model")
+    opts = dict(local_files_only=True, trust_remote_code=False)
+    processor = AutoProcessor.from_pretrained(model_dir, **opts)
+    model = AutoModelForImageTextToText.from_pretrained(
+        model_dir, dtype=dtype, **opts
+    ).to(device).eval()
+
+    @torch.inference_mode()
+    def recognize(data, peer):
+        if data:
+            with Image.open(io.BytesIO(data)) as im:
+                image = im.convert("RGB")
+        else:
+            image = Image.new("RGB", (280, 112), "white")
+        chat = [{"role": "user", "content": [
+            {"type": "image", "image": image}, {"type": "text", "text": "OCR:"}
+        ]}]
+        batch = processor.apply_chat_template(
+            chat, add_generation_prompt=True, tokenize=True,
+            return_tensors="pt", return_dict=True,
+        )
+        batch = batch.to(device, dtype)
+        # The published generation_config disables KV reuse.
+        ids = model.generate(**batch, use_cache=True, max_new_tokens=512 if data else 2,
+                             do_sample=False, stopping_criteria=[Cancelled(peer)])
+        text = processor.decode(ids[0, batch["input_ids"].shape[-1]:], skip_special_tokens=True)
+        return {"version": 1, "text": text.strip(), "blocks": []}
+
+    return recognize
+
+
+def load_backend(backend):
+    if (BASE / "model/det/inference.onnx").exists():
+        import mobile
+        return mobile.load("cpu")
+    import torch
+    torch.set_num_threads(min(6, os.cpu_count() or 1))
+    device = "cpu"
+    if backend in ("CUDA", "ROCm"):
+        if not torch.cuda.is_available() or bool(torch.version.hip) != (backend == "ROCm"):
+            raise RuntimeError(f"{backend} 不可用")
+        # PyTorch ROCm builds intentionally reuse the cuda API.
+        device = "cuda"
+    elif backend == "XPU":
+        import warnings
+        with warnings.catch_warnings(record=True) as notices:
+            if not torch.xpu.is_available():
+                raise RuntimeError("XPU 不可用")
+        if any("not officially supported" in str(w.message) for w in notices):
+            (BASE / "warning").write_text("此核显未获 PyTorch 官方支持，建议先测试识别效果")
+        device = "xpu"
+    if (BASE / "mobile.py").exists():
+        import mobile
+        return mobile.load(device)
+    return load_model(device)
+
+
+def actual(backend):
+    dest = BASE / "runtime"
+    if not dest.exists() or dest.read_text() != backend:
+        tmp = dest.with_suffix(f".{os.getpid()}")
+        tmp.write_text(backend)
+        tmp.replace(dest)
+
+
+def infer(backend, recognize, data, peer):
+    try:
+        if recognize is None:
+            recognize = load_backend(backend)
+        result = recognize(data, peer)
+    except Exception:
+        if backend == "CPU":
+            raise
+        # Retry the same image locally if a driver disappears or runs out of memory.
+        recognize = None
+    else:
+        actual(backend)
+        return backend, recognize, result
+    actual("CPU")
+    recognize = load_backend("CPU")
+    return "CPU", recognize, recognize(data, peer)
+
+
+# One local worker per installation. The lock handles simultaneous first requests;
+# the private socket carries image bytes, never filenames or shell commands.
+SOCKET = Path("worker.sock")
+
+
+def serve():
+    with open("worker.lock", "a") as lock, socket.socket(socket.AF_UNIX) as server:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        SOCKET.unlink(missing_ok=True)
+        server.bind(str(SOCKET))
+        server.listen(4)
+        server.settimeout(180)
+        backend = (BASE / "backend").read_text()
+        recognize = None
+        try:
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except TimeoutError:
+                    return
+                with conn:
+                    conn.settimeout(10)
+                    data = None
+                    try:
+                        with conn.makefile("rb") as reader:
+                            header = reader.read(4)
+                            if header == b"stop":
+                                return
+                            size = int.from_bytes(header)
+                            if len(header) != 4 or size > 256 * 1024 * 1024:
+                                continue
+                            data = reader.read(size)
+                        if len(data) != size:
+                            continue
+                        # An expired client closes its socket. Finish warming the model
+                        # without continuing to generate text from an abandoned request.
+                        if select.select([conn], [], [], 0)[0]:
+                            data = b""
+                        backend, recognize, reply = infer(backend, recognize, data, conn)
+                    except Exception as exc:
+                        reply = dict(version=1, error=str(exc))
+                    try:
+                        conn.sendall(json.dumps(reply).encode())
+                    except OSError:
+                        pass  # Babry's request deadline expired.
+                    del data, reply
+        finally:
+            SOCKET.unlink(missing_ok=True)
+
+
+def paddle(path):
+    data = Path(path).read_bytes() if path else b""
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(600 if path is None else 180)
+        for attempt in range(100):
+            try:
+                client.connect(str(SOCKET))
+                break
+            except (ConnectionRefusedError, FileNotFoundError):
+                if attempt == 0:
+                    command = [sys.executable, "-I", str(BASE / "run.py"), "--serve"]
+                    if os.environ.get("BABRY_MEMORY_LIMITS") == "1":
+                        command = ["systemd-run", "--user", "--quiet", "--scope",
+                                   "--collect", *command]
+                    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                time.sleep(0.05)
+        else:
+            raise RuntimeError("无法启动 Paddle 后台进程")
+        client.sendall(len(data).to_bytes(4))
+        client.sendall(data)
+        with client.makefile("rb") as reader:
+            return json.load(reader)
+
+
+def main():
+    os.umask(0o077)
+    # Intel's wheels place SYCL and oneMKL in <target>/lib. The ELF loader
+    # reads LD_LIBRARY_PATH at exec time. Limit it to the private worker/check.
+    if sys.argv[1] in ("--serve", "--check") and (BASE / "backend").read_text() == "XPU":
+        libs = str(BASE / "lib/lib")
+        current = os.environ.get("LD_LIBRARY_PATH", "")
+        if libs not in current.split(os.pathsep):
+            os.environ["LD_LIBRARY_PATH"] = libs + (os.pathsep + current if current else "")
+            os.execv(sys.executable, [sys.executable, "-I", str(BASE / "run.py"), sys.argv[1]])
+    lock = os.open(BASE, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(lock, fcntl.LOCK_SH)
+    arg = sys.argv[1]
+    path = None if arg.startswith("--") else str(Path(arg).absolute())
+    os.chdir(BASE)
+    cache = BASE / "cache"
+    cache.mkdir(exist_ok=True)
+    os.environ.update(XDG_CACHE_HOME=str(cache), TORCH_HOME=str(cache / "torch"),
+                      CUDA_CACHE_PATH=str(cache), CUDA_CACHE_MAXSIZE="1073741824",
+                      TMPDIR=str(cache), HOME=str(BASE))
+    sys.path.insert(0, str(BASE / "lib"))
+    os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_PROGRESS_BARS="1",
+                      HF_HOME=str(cache / "hf"), TOKENIZERS_PARALLELISM="false")
+    sys.path.insert(0, str(BASE))
+    if (BASE / "model/eng.traineddata").is_file():
+        actual("CPU")
+        return tesseract(path)
+    if arg == "--serve":
+        return serve()
+    if arg == "--check":
+        backend = (BASE / "backend").read_text()
+        recognize = load_backend(backend)
+        peer, client = socket.socketpair()
+        with peer, client:
+            recognize(b"", peer)
+        actual(backend)
+        return
+    return paddle(path)
+
+
+if __name__ == "__main__":
+    try:
+        result = main()
+        if result is not None:
+            if sys.argv[1] == "--warm" and result.get("error"):
+                sys.exit(result["error"])
+            print(json.dumps(result, ensure_ascii=False))
+    except Exception as exc:
+        sys.exit(f"OCR: {exc}")

@@ -1,0 +1,165 @@
+{
+  "model_rev": "104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5",
+  "model": {
+    "added_tokens.json": [
+      "d6c4f5455c5a5f4fe27fc12fcb48e1823829ace3cf43c64fd9f08199e0c91a73",
+      25435
+    ],
+    "chat_template.jinja": [
+      "2f27812dab7f333e471884e0c803d807f11953d5453140dfb1aaba234f872bc8",
+      1474
+    ],
+    "config.json": [
+      "7dc0128ff592e66934f0894d894fef61a960a9446995801ff98c895b77c0c7f3",
+      2155
+    ],
+    "generation_config.json": [
+      "f688e88f7f102d267e2d4b774b521f019f92ad279ad4b9cfbf7d1fd9f6abd28c",
+      133
+    ],
+    "model.safetensors": [
+      "f81de9c1db9fa5efcc0e7b330ae139303293706c071bbaeea2b0e8cd21c66b61",
+      1917255968
+    ],
+    "preprocessor_config.json": [
+      "111872ab1e8bb7fd040ac5087bfced7ab8f011f02139b088cba294964c3b1d0e",
+      641
+    ],
+    "processor_config.json": [
+      "1568858960a9760c54431dae693a6152e601ff55cdf6d2eab97a4a99958faea0",
+      137
+    ],
+    "special_tokens_map.json": [
+      "215bf3a1b155fafe3497f8790bedf280af92d29c2f0286c2f87a5c78baff8f7c",
+      1152
+    ],
+    "tokenizer.json": [
+      "c8a215a59183d0d0781adc33bacd3ce6162716f7fd568fb30234a74d69803a7d",
+      11189060
+    ],
+    "tokenizer.model": [
+      "34ef7db83df785924fb83d7b887b6e822a031c56e15cff40aaf9b982988180df",
+      1614363
+    ],
+    "tokenizer_config.json": [
+      "60a639c9e6933f4b4f14fa53a57bc15eb3d14ea6909637577582c27975d37c23",
+      186948
+    ]
+  },
+  "uv": [
+    "https://files.pythonhosted.org/packages/fa/b1/e01d6b8b1941530c1cac5553cbcfd3d28715afb18438032b7fe6a87f8dda/uv-0.13.14-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+    "85c4e2d5f0523ada5960ac12795462083e0b5a28a32498637563704d7bff4632",
+    18246145
+  ],
+  "tesserocr": {
+    "cp310": [
+      "https://files.pythonhosted.org/packages/cb/21/1ef8631afc46614a4afbd9a0a851379b1e1764793ff3a35bbab7b0b0df33/tesserocr-2.13.0-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "eaec4ad9f9c94857a05db60aa68b21871848cebaf8800d3b529e933ac4979260",
+      5574744
+    ],
+    "cp311": [
+      "https://files.pythonhosted.org/packages/94/d3/fa8b03b1d6dcefe164924f149e1e1260479c2b374123506e615b7ca9cfcf/tesserocr-2.13.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "f56150f5a9eded87a942a13eea358a4339690e968959c40e67b5c40c5a487323",
+      5640673
+    ],
+    "cp312": [
+      "https://files.pythonhosted.org/packages/81/1f/b856cc14973005ed41680bc1a9709a6c2ce5bff8eb9cead7bf3b365154f8/tesserocr-2.13.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "a3e260356d153c080b1af169ea5858a3abfe71c86765b0aea32251295183dceb",
+      5601202
+    ],
+    "cp313": [
+      "https://files.pythonhosted.org/packages/cf/fe/9d2ac05a141c5d154620aa58214ba93e95a7eaeb39116c8d1235447e1406/tesserocr-2.13.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "2c9dbfe7332bf2e9dc20256f776ad8235a5a20f3de69396fe9f0981e6c6a8d14",
+      5605145
+    ],
+    "cp314": [
+      "https://files.pythonhosted.org/packages/0e/d1/60ec97d15598bc5edfadbe5ab3296af6e66bfb52ad6bdfbd22099d2d6cd9/tesserocr-2.13.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "cf93b4f914985a7d1b559a9036795f3c98a4a46b2b454b83c1ffdadfe2463080",
+      5598485
+    ],
+    "cp315": [
+      "https://files.pythonhosted.org/packages/d6/a0/b504de9ee1de4d66245fdff686775a896d4ac0df6e0d777bca37faa50a3d/tesserocr-2.13.0-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "65002fd26b5692ecab25a4814006865223740c9bdd1884be5f93392d3880c337",
+      5598701
+    ]
+  },
+  "tess_rev": "87416418657359cb625c412a48b6e1d6d41c29bd",
+  "tessdata": {
+    "eng.traineddata": [
+      "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+      4113088
+    ],
+    "chi_sim.traineddata": [
+      "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730",
+      2469156
+    ]
+  },
+  "mobile": {
+    "onnx": {
+      "det/inference.onnx": [
+        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx",
+        "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+        4826518
+      ],
+      "rec/inference.onnx": [
+        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/ed152b8b495f84de93cda5709d768548a9127622/inference.onnx",
+        "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092",
+        16534782
+      ],
+      "rec/preprocessor_config.json": [
+        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_safetensors/resolve/485a9a9781535ad477de3b1eea5f96a2e7300d8d/preprocessor_config.json",
+        "66c17f46fe813495d27e2c246de2256b5d7388780b8c87861f0fb47c5043427f",
+        203006
+      ]
+    },
+    "safetensors": {
+      "det/config.json": [
+        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_safetensors/resolve/c5041d225cf951ff06900ab81a3c7d543c45e2ad/config.json",
+        "f4f66922bfb21ce8be118fee59f8f7b0fddbfed950041d45dd234f92c8862acd",
+        423
+      ],
+      "det/model.safetensors": [
+        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_safetensors/resolve/c5041d225cf951ff06900ab81a3c7d543c45e2ad/model.safetensors",
+        "c49eea87d579f931c79bf29ac1ffb1b3166f86f6811b8e46b982bb66e3f0f287",
+        14330820
+      ],
+      "rec/config.json": [
+        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_safetensors/resolve/485a9a9781535ad477de3b1eea5f96a2e7300d8d/config.json",
+        "e33ccc6f68b0e710bbc5116b38995d8430f4ead7f6e15e745325e844cfe463f4",
+        1134
+      ],
+      "rec/model.safetensors": [
+        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_safetensors/resolve/485a9a9781535ad477de3b1eea5f96a2e7300d8d/model.safetensors",
+        "0bce74901be5dc8aef6d62a09eef40e46d9687fe7b087b37639e80f5d80219a3",
+        31152668
+      ],
+      "rec/preprocessor_config.json": [
+        "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_safetensors/resolve/485a9a9781535ad477de3b1eea5f96a2e7300d8d/preprocessor_config.json",
+        "66c17f46fe813495d27e2c246de2256b5d7388780b8c87861f0fb47c5043427f",
+        203006
+      ]
+    }
+  },
+  "rocm": {
+    "cp311": [
+      "https://download-r2.pytorch.org/whl/rocm7.2/torch-2.12.0%2Brocm7.2-cp311-cp311-manylinux_2_28_x86_64.whl",
+      "48813ff9c75c65751c7c622bbc44932546c3bd9aa1ed2a51ee43e1c89b91a8ba",
+      6176922925
+    ],
+    "cp312": [
+      "https://download-r2.pytorch.org/whl/rocm7.2/torch-2.12.0%2Brocm7.2-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "452df412efec07c748feaa4503b0b5db14ae8ee4e4f08f35131b96429f4adb3d",
+      6177014524
+    ],
+    "cp313": [
+      "https://download-r2.pytorch.org/whl/rocm7.2/torch-2.12.0%2Brocm7.2-cp313-cp313-manylinux_2_28_x86_64.whl",
+      "58c07e4cc60c1c47d96bbffb9222f47c1090fc5dea8d9418146d2508a87b785e",
+      6177018819
+    ],
+    "cp314": [
+      "https://download-r2.pytorch.org/whl/rocm7.2/torch-2.12.0%2Brocm7.2-cp314-cp314-manylinux_2_28_x86_64.whl",
+      "17c228c996984a5f0401926a86bbe8c0e1d2bb118735978e624cb31b599fdc29",
+      6177020429
+    ]
+  }
+}

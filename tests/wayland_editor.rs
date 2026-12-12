@@ -5,6 +5,7 @@
 //! KWIN_DISABLE_UDMABUF_IMPORT=0 强制覆盖共享内存 DMA-BUF 导入路径。
 
 include!("support/workflow.rs");
+include!("support/ocr.rs");
 include!("support/kde_ime.rs");
 include!("support/daemon.rs");
 include!("support/longshot.rs");

@@ -56,9 +56,9 @@
   </table>
 </div>
 
-运行 `babry --settings` 可切换跟随系统／浅色／深色（同时同步原生截图编辑栏外观）、选择保存目录、设置 niri 边框和 OCR 行为。在「标注工具」页直接点选工具，即可调整默认粗细、字号和范围，滑动时会更新样张。点击「保存更改」才写入与 CLI 共用的 `config.toml`。工作台按需启动 GPUI；进入截图时关闭，不会随后台常驻。
+运行 `babry --settings` 可切换跟随系统／浅色／深色（同时同步原生截图编辑栏外观）、选择保存目录、设置 niri 边框和 OCR 行为。在「标注工具」页直接点选工具，即可调整默认粗细、字号和范围，滑动时会更新样张。普通设置点击「保存更改」后写入与 CLI 共用的 `config.toml`。在「OCR 识别」页可为 PaddleOCR-VL-1.8、PP-OCRv5 Mobile 和 Tesseract 选择设备并一键安装，也可管理自定义命令。安装和删除会立即操作磁盘，详见 [OCR 引擎](gui/README.md#ocr-引擎)。工作台按需启动 GPUI；进入截图时关闭，不会随后台常驻。
 
-[OCR 设置预览](docs/images/workbench/ocr.png) · [工作台使用说明](gui/README.md)
+[OCR 设置预览](docs/images/workbench/ocr.png) · [拖选识别结果](docs/images/ocr-selection.png) · [工作台使用说明](gui/README.md)
 
 ## 为什么是 Babry
 
@@ -118,16 +118,16 @@
 
 ### 1. 安装 Babry
 
-**Linux x86-64 完整版（含工作台）**：从 [v0.6.0 Release](https://github.com/kregonia/babry/releases/tag/v0.6.0) 下载 `babry-amd64-linux-v0.6.0.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.6.1 Release](https://github.com/kregonia/babry/releases/tag/v0.6.1) 下载 `babry-amd64-linux-v0.6.1.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf babry-amd64-linux-v0.6.0.tar.gz
-./babry-amd64-linux-v0.6.0/install.sh
+tar -xzf babry-amd64-linux-v0.6.1.tar.gz
+./babry-amd64-linux-v0.6.1/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.6.0/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.6.1/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
 
 NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 
@@ -253,7 +253,7 @@ include_border = true   # true 默认含完整边框；false 默认纯窗口内�
 # input = "file"        # "file"（默认，支持 {image} 或追加临时 PNG） / "stdin"
 # format = "auto"       # "auto"（默认，优先尝试 JSON） / "json" / "text"
 # timeout_ms = 3000  # 单次 OCR 请求总超时（毫秒）
-# after_copy = "keep"   # "keep"（复制后留在编辑器并高亮 blocks） / "close"
+# after_copy = "keep"   # "keep"（复制后保留可选文本） / "close"
 
 # 各工具独立像素范围与默认值（支持 rectangle/square/circle/line/arrow/shape/pen/text/number/mosaic/blur/eraser/highlighter）：
 # [tools.eraser]
@@ -347,9 +347,10 @@ niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只�
 - **移动标注**：不选工具时按住已有的图形、线条、文字、序号或笔迹拖动即可平移，空白处拖动仍移动选区；移动可撤销/重做。橡皮擦和马赛克/模糊不参与选择。
 - **旋转和缩放标注**：点中标注后出现选中框，拖四角以中心等比缩放（线宽不变，文字和序号字号随之缩放），拖顶部圆形手柄旋转，按住 `Shift` 吸附 15°；可撤销/重做，`Esc` 取消选中。
 - **长截图**：点击工具栏的长截图按钮开始，按钮变为停止。编辑器和工具栏保持在原处，选区外侧显示边框和进度，选区内的滚轮和键盘交给下方窗口，照常向下滚动页面；再次点击按钮停止。拼接结果放在原选区的位置和大小里，滚轮上下翻页，选区外仍是原截图的遮罩，可以继续用工具栏标注、保存、复制或贴图。吸顶标题栏和底部固定栏只保留一份；连续两帧对不上时会提示“滚动过快”，往回滚一点即可接上。只支持向下滚动，结果最高 40000 px。启用内存限额时，开始采集前会按剩余预算和选区宽度降低上限。达到上限会自动结束并保留已拼接的内容。若剩余预算不足以开始，请缩小选区或关闭部分贴图。
-- **OCR（按配置显示）**：在配置文件设置 `[ocr]` 的 `command` 或 `socket` 后，工具栏自动出现 OCR 按钮（未配置或 `enabled = false` 时默认隐藏）。点击后会把当前选区与已标注内容导出为临时 PNG（或经 `stdin` / Unix socket 发送）传给外部 OCR 程序：
+- **OCR（按配置显示）**：在设置页启用识别引擎，或在配置文件设置 `[ocr]` 的 `command` 或 `socket` 后，工具栏自动出现 OCR 按钮（未配置或 `enabled = false` 时默认隐藏）。点击后会把当前选区与已标注内容导出为临时 PNG（或经 `stdin` / Unix socket 发送）传给外部 OCR 程序：
   - 支持纯文本输出，也支持 `babry-ocr/v1` JSON（`{"text": "...", "blocks": [{"text": "...", "box": [x, y, w, h], "confidence": 0.98}]}`）；
-  - 识别完成后自动复制全文到剪贴板；若返回了 `blocks` 坐标，选区内会高亮可点击的文本块，点击任意块可单独复制该块文本，`after_copy = "close"` 则复制全文后直接退出编辑器。
+  - 识别完成后自动复制全文，默认显示可选文本面板。拖动可跨行选字，按住 Shift 点击可扩展选择。按 Ctrl+C 或点复制按钮复制选中内容，Ctrl+A 全选。滚轮可浏览长文本，Esc 关闭面板。
+  - 默认尝试合并同一行的碎片和句中的断行。若结果有变化，可关闭「合并断行」查看原始换行，再点「复制全部」复制原文。显示时的自动折行不会写入剪贴板。设置 `after_copy = "close"` 可在自动复制成功后直接退出。
   - 若需使用本地 Unix Socket 常驻服务，协议为：客户端写入一行 UTF-8 JSON，例如 `{"version":1,"image_path":"/run/user/1000/babry-ocr-example.png","width":320,"height":180}`，随后关闭写半部。服务端读取该路径的临时 PNG，返回 UTF-8 纯文本或 `babry-ocr/v1` JSON 并关闭连接。请求结束时临时文件会被删除。
 - **预留功能**：折线、录屏、翻译尚未实现，不显示在工具栏。
 - **文字**：选择 `字` 工具，在选区内点击即可原位输入。
@@ -548,7 +549,7 @@ babry --debug-selection screenshot.png /tmp/babry-cv-debug
 - 编辑器和贴图需要合成器支持 `wp_viewporter`；niri、Hyprland 和 KWin 均支持。
 - 输入法预编辑依赖合成器转发 `text-input-v3`；不支持时仍可直接键入。
 - 跨显示器拖动 Pin、贴图持久化尚未实现；长截图暂不支持向上或横向滚动。
-- Babry 不内置 OCR 引擎；需要文字识别时请按上述 `[ocr]` 配置接入本地 CLI 或 Unix Socket 服务。
+- 需要文字识别时，在设置页按需下载引擎，或按上述 `[ocr]` 配置接入本地 CLI 或 Unix Socket 服务。
 - X11 下文字工具不支持输入法，没有窗口级智能选区。
 
 ## 参与贡献

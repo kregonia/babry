@@ -1,0 +1,544 @@
+use super::*;
+use crate::installer::{self, Device, Engine, Progress};
+use std::process::Command;
+
+#[derive(Default)]
+pub(super) struct Manager {
+    pub busy: bool,
+    progress: Option<(Engine, Progress)>,
+    pub confirm: Option<usize>,
+    pub picker: Option<(Engine, Device)>,
+    detection: String,
+}
+
+fn prompt(name: Option<String>) -> Result<Option<(String, String)>, String> {
+    let mut command = Command::new("zenity");
+    command.args(["--width=420", "--no-markup"]);
+    if let Some(name) = &name {
+        command
+            .args(["--entry", "--title=重命名 OCR", "--text=显示名称"])
+            .arg(format!("--entry-text={name}"));
+    } else {
+        command.args(["--forms","--title=添加自定义 OCR","--separator=\u{1f}",
+            "--text=仅添加可信的 Shell 命令。用 {image} 表示选区 PNG 路径。\n命令应输出纯文本或 Babry OCR JSON。",
+            "--add-entry=名称","--add-entry=命令"]);
+    }
+    let output = command.output().map_err(|_| "添加或重命名需要 zenity")?;
+    match output.status.code() {
+        Some(1) => return Ok(None),
+        Some(0) => (),
+        _ => return Err("无法打开 OCR 编辑窗口".into()),
+    }
+    let input = String::from_utf8(output.stdout).map_err(|_| "输入不是有效的 UTF-8")?;
+    let input = input.trim_end_matches('\n');
+    let (title, cmd) = if name.is_some() {
+        (input, "")
+    } else {
+        input.split_once('\u{1f}').ok_or("请填写名称与命令")?
+    };
+    Ok(Some((title.to_owned(), cmd.to_owned())))
+}
+
+impl Center {
+    fn finish_ocr(&mut self, result: Result<&str, String>, cx: &mut Context<Self>) {
+        self.manager.busy = false;
+        self.manager.progress = None;
+        self.error = result.is_err();
+        self.status = result.map_or_else(|e| e, str::to_owned);
+        cx.notify();
+    }
+    fn edit_profile(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        let Ok(p) = &self.model else { return };
+        let name = index.map(|i| p.draft.catalog.entries[i].name.clone());
+        self.manager.busy = true;
+        self.changed(cx);
+        cx.spawn(async move |this, cx| {
+            let result = smol::unblock(move || prompt(name)).await;
+            let _ = this.update(cx, |s, cx| {
+                let result = result.and_then(|value| {
+                    let Some((name, cmd)) = value else {
+                        return Ok("");
+                    };
+                    let p = s.model.as_mut().map_err(|e| e.clone())?;
+                    p.draft.catalog.edit(index, &name, &cmd)?;
+                    Ok("请保存更改")
+                });
+                s.finish_ocr(result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn warm(&mut self, engine: Engine, cx: &mut Context<Self>) {
+        self.manager.busy = true;
+        self.manager.progress = Some((
+            engine,
+            Progress {
+                done: 1,
+                total: 1,
+                label: "正在预热 Paddle 模型".into(),
+            },
+        ));
+        self.changed(cx);
+        cx.spawn(async move |this, cx| {
+            let result = smol::unblock(move || installer::warm(engine)).await;
+            let _ = this.update(cx, |s, cx| {
+                s.finish_ocr(
+                    result
+                        .map(|()| "预热完成，空闲 3 分钟后释放")
+                        .map_err(|e| e.to_string()),
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+    fn install_engine(&mut self, engine: Engine, device: Device, cx: &mut Context<Self>) {
+        let replacing = engine.installed();
+        self.manager.picker = None;
+        self.manager.busy = true;
+        self.manager.progress = Some((
+            engine,
+            Progress {
+                done: 0,
+                total: 0,
+                label: "准备下载".into(),
+            },
+        ));
+        self.changed(cx);
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = smol::channel::unbounded();
+            let job = smol::unblock(move || {
+                installer::install(engine, device, |step| {
+                    let _ = tx.try_send(step);
+                })
+            });
+            while let Ok(step) = rx.recv().await {
+                let _ = this.update(cx, |s, cx| {
+                    s.manager.progress = Some((engine, step));
+                    cx.notify();
+                });
+            }
+            let result = job.await;
+            let _ = this.update(cx, |s, cx| {
+                let status = result.map_err(|e| e.to_string()).and_then(|()| {
+                    let p = s.model.as_mut().map_err(|e| e.clone())?;
+                    if replacing {
+                        return Ok("设备已更新，识别引擎的选择保持不变");
+                    }
+                    let pending = p.dirty();
+                    p.draft.catalog.active = p
+                        .draft
+                        .catalog
+                        .entries
+                        .iter()
+                        .position(|p| p.engine == Some(engine));
+                    p.draft.ocr_enabled = Some(true);
+                    if pending {
+                        return Ok("已安装，请保存更改以启用");
+                    }
+                    p.save()?;
+                    Ok("已安装并启用")
+                });
+                s.finish_ocr(status, cx);
+            });
+        })
+        .detach();
+    }
+    fn remove_profile(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.manager.confirm = None;
+        let Ok(p) = &mut self.model else { return };
+        let engine = p.draft.catalog.entries[index].engine;
+        if engine.is_some() && p.dirty() {
+            self.finish_ocr(Err("请先保存或撤销更改，再删除引擎".into()), cx);
+            return;
+        }
+        let Some(engine) = engine else {
+            p.draft.remove_ocr(index);
+            self.finish_ocr(Ok("已移除配置，请保存更改"), cx);
+            return;
+        };
+        self.manager.busy = true;
+        self.status = "正在清理引擎和缓存…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let prepared = smol::unblock(move || installer::Removal::prepare(engine)).await;
+            let result = this.update(cx, |s, _| {
+                let removal = prepared.map_err(|e| e.to_string())?;
+                let p = s.model.as_mut().map_err(|e| e.clone())?;
+                if p.dirty() {
+                    return Err("设置已更改，请保存后再删除".to_owned());
+                }
+                p.draft.remove_ocr(index);
+                if let Err(e) = p.save() {
+                    p.revert();
+                    return Err(e);
+                }
+                Ok(removal)
+            });
+            let status = match result {
+                Err(_) => return,
+                Ok(Err(e)) => Err(e),
+                Ok(Ok(removal)) => smol::unblock(move || removal.finish())
+                    .await
+                    .map(|()| "已删除引擎和缓存")
+                    .map_err(|e| e.to_string()),
+            };
+            let _ = this.update(cx, |s, cx| s.finish_ocr(status, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn ocr(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        let catalog = &p.draft.catalog;
+        let mut list = group(t);
+        for (i, entry) in catalog.entries.iter().enumerate() {
+            let installed = entry.engine.is_none_or(Engine::installed);
+            let selected = catalog.active == Some(i);
+            let default = catalog.active.is_none() && i == 0;
+            let hint = match entry.engine {
+                Some(e) if installed => format!("已安装 · {}", e.runtime()),
+                Some(Engine::Paddle) => "自动选择设备 · 约 2–9 GB".into(),
+                Some(Engine::Mobile) => "轻量识别 · CPU 版约 150 MB".into(),
+                Some(Engine::Tesseract) => "简中 / 英文 · CPU · 12 MB".into(),
+                None => entry.kind().to_owned(),
+            };
+            if i != 0 {
+                list = list.child(divider(t));
+            }
+            let name = row()
+                .gap(px(6.))
+                .child(strong(entry.name.clone(), 13., t.ink).truncate().min_w_0())
+                .when(default, |r| {
+                    r.child(text("默认", 11., t.accent).flex_none())
+                })
+                .when(selected && installed, |r| {
+                    r.child(text("当前", 11., t.green).flex_none())
+                });
+            let mut line = list_row().py(px(9.)).gap(px(6.)).child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(name)
+                    .child(text(hint, 11., t.muted)),
+            );
+            if self.manager.confirm == Some(i) {
+                let msg = if entry.engine.is_none() {
+                    "仅移除配置，保留外部程序"
+                } else {
+                    "删除此引擎、模型和全部缓存？"
+                };
+                line = list_row()
+                    .child(text(msg, 12., t.warn).flex_1())
+                    .child(button(
+                        "cancel-remove",
+                        "取消",
+                        false,
+                        t,
+                        cx.listener(|s, _, _, cx| {
+                            s.manager.confirm = None;
+                            s.changed(cx)
+                        }),
+                    ))
+                    .child(button(
+                        "do-remove",
+                        "确认删除",
+                        true,
+                        t,
+                        cx.listener(move |s, _, _, cx| s.remove_profile(i, cx)),
+                    ));
+            } else if !self.manager.busy
+                && self.manager.confirm.is_none()
+                && self.manager.picker.is_none()
+            {
+                if let Some(engine) = entry.engine {
+                    line = line.child(button(
+                        format!("device-{i}"),
+                        "设备",
+                        false,
+                        t,
+                        cx.listener(move |s, _, _, cx| s.detect(engine, engine.requested(), cx)),
+                    ));
+                }
+                line = line.child(button(
+                    format!("edit-{i}"),
+                    "改名",
+                    false,
+                    t,
+                    cx.listener(move |s, _, _, cx| s.edit_profile(Some(i), cx)),
+                ));
+                if installed {
+                    line = line.child(button(
+                        format!("delete-{i}"),
+                        "删除",
+                        false,
+                        t,
+                        cx.listener(move |s, _, _, cx| {
+                            s.manager.confirm = Some(i);
+                            s.changed(cx)
+                        }),
+                    ));
+                    if let Some(engine) = entry.engine
+                        && engine.worker()
+                        && selected
+                    {
+                        line = line.child(button(
+                            "warm",
+                            "预热",
+                            true,
+                            t,
+                            cx.listener(move |s, _, _, cx| s.warm(engine, cx)),
+                        ));
+                    }
+                    if !selected {
+                        line = line.child(button(
+                            format!("use-{i}"),
+                            "使用",
+                            true,
+                            t,
+                            cx.listener(move |s, _, _, cx| {
+                                if let Ok(p) = &mut s.model {
+                                    p.draft.catalog.active = Some(i);
+                                    p.draft.ocr_enabled = Some(true);
+                                }
+                                s.changed(cx);
+                            }),
+                        ));
+                    }
+                } else if let Some(engine) = entry.engine {
+                    line = line.child(button(
+                        format!("install-{i}"),
+                        "一键安装",
+                        default || selected,
+                        t,
+                        cx.listener(move |s, _, _, cx| s.install_engine(engine, Device::Auto, cx)),
+                    ));
+                }
+            }
+            list = list.child(line);
+            if let Some((engine, device)) = self.manager.picker
+                && entry.engine == Some(engine)
+            {
+                list = list.child(self.devices(engine, device, installed, t, cx));
+            }
+            if let Some((engine, step)) = &self.manager.progress
+                && entry.engine == Some(*engine)
+            {
+                let fraction = step.done as f32 / step.total.max(1) as f32;
+                let counter = match step.total {
+                    0 | 1 => String::new(),
+                    2..=1000 => format!("{} / {} 个组件", step.done, step.total),
+                    _ => format!(
+                        "{:.1} / {:.1} MB   {:.1}%",
+                        step.done as f64 / 1e6,
+                        step.total as f64 / 1e6,
+                        100. * fraction
+                    ),
+                };
+                list = list.child(
+                    col()
+                        .px(px(12.))
+                        .pb(px(10.))
+                        .gap(px(5.))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .child(
+                                    text(step.label.clone(), 11.5, t.muted)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate(),
+                                )
+                                .child(strong(counter, 11.5, t.accent)),
+                        )
+                        .child(
+                            div()
+                                .h(px(5.))
+                                .w_full()
+                                .rounded_full()
+                                .bg(rgb(t.control))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(fraction.clamp(0., 1.)))
+                                        .rounded_full()
+                                        .bg(rgb(t.accent)),
+                                ),
+                        ),
+                );
+            }
+        }
+        if !self.manager.busy && self.manager.confirm.is_none() && self.manager.picker.is_none() {
+            list = list.child(divider(t)).child(
+                list_row()
+                    .child(text("~/.config/babry/ocr/", 11.5, t.muted).flex_1())
+                    .child(button(
+                        "new-ocr",
+                        "＋ 自定义 OCR",
+                        false,
+                        t,
+                        cx.listener(|s, _, _, cx| s.edit_profile(None, cx)),
+                    )),
+            );
+        }
+        let timeout = list_row().child(label("识别超时", t)).child(
+            cluster(t).children(
+                [
+                    ("fast", "3 秒", 3000),
+                    ("slow", "30 秒", 30000),
+                    ("long", "90 秒", 90000),
+                ]
+                .into_iter()
+                .map(|(id, name, ms)| {
+                    segment(
+                        id,
+                        name,
+                        p.draft.timeout_ms == ms,
+                        t,
+                        cx.listener(move |s, _, _, cx| {
+                            if let Ok(p) = &mut s.model {
+                                p.draft.timeout_ms = ms;
+                            }
+                            s.changed(cx);
+                        }),
+                    )
+                }),
+            ),
+        );
+        col()
+            .gap(px(10.))
+            .child(section("识别引擎 · 推理设备", list, t))
+            .child(
+                group(t)
+                    .child(self.ocr_rows(p, t, cx))
+                    .child(divider(t))
+                    .child(timeout),
+            )
+            .child(text(
+                "Paddle 空闲 3 分钟后释放。冷启动可先预热，或将超时调至 30 秒。",
+                11.5,
+                t.muted,
+            ))
+    }
+}
+
+impl Center {
+    fn detect(&mut self, engine: Engine, device: Device, cx: &mut Context<Self>) {
+        self.manager.picker = Some((engine, device));
+        self.manager.detection = "检测设备与驱动…".into();
+        self.changed(cx);
+        cx.spawn(async move |this, cx| {
+            let message = smol::unblock(move || device.probe(engine)).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.manager.picker == Some((engine, device)) {
+                    s.manager.detection = message;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn devices(
+        &self,
+        engine: Engine,
+        selected: Device,
+        installed: bool,
+        t: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut panel = col().bg(rgb(t.paper)).px(px(12.)).py(px(9.)).gap(px(6.));
+        let reason = engine.reason();
+        if installed {
+            panel = panel.child(text(
+                format!(
+                    "当前选择：{}　实际使用：{}",
+                    engine.requested().title(),
+                    engine.runtime()
+                ),
+                12.,
+                t.ink,
+            ));
+            if !reason.is_empty() {
+                panel = panel.child(text(format!("安装提示：{reason}"), 11.5, t.warn));
+            }
+        }
+        let choices = row()
+            .flex_wrap()
+            .gap(px(5.))
+            .children(Device::ALL.into_iter().map(|device| {
+                let on = device == selected;
+                hot(format!("device-{}", device.key()), t)
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .gap(px(5.))
+                    .px(px(7.))
+                    .h(px(28.))
+                    .bg(rgb(if on { t.tint } else { t.control }))
+                    .child(
+                        div()
+                            .size(px(11.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(if on { t.accent } else { t.muted }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(on, |d| {
+                                d.child(div().rounded_full().size(px(7.)).bg(rgb(t.accent)))
+                            }),
+                    )
+                    .child(
+                        text(device.title(), 12., if on { t.on_tint } else { t.ink })
+                            .whitespace_nowrap(),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| s.detect(engine, device, cx)))
+            }));
+        let hint = match engine {
+            Engine::Paddle | Engine::Mobile if selected == Device::Rocm => {
+                "ROCm 运行库约 6.2 GB，安装前请预留足够空间。"
+            }
+            Engine::Mobile => "CPU 使用轻量 ONNX，GPU 需另下载 PyTorch 运行库（数 GB）。",
+            Engine::Paddle => "自动按 CUDA、ROCm、XPU 顺序检测，加速失败时回退 CPU。",
+            Engine::Tesseract => "此版本使用 CPU 识别，选择 GPU 也不会下载额外运行库。",
+        };
+        panel
+            .child(strong("推理设备", 12., t.ink))
+            .child(choices)
+            .child(text(self.manager.detection.clone(), 12., t.accent))
+            .child(text(hint, 11.5, t.muted))
+            .child(
+                row()
+                    .gap(px(6.))
+                    .child(button(
+                        "probe",
+                        "重新检测",
+                        false,
+                        t,
+                        cx.listener(move |s, _, _, cx| s.detect(engine, selected, cx)),
+                    ))
+                    .child(div().flex_1())
+                    .child(button(
+                        "close-picker",
+                        "取消",
+                        false,
+                        t,
+                        cx.listener(|s, _, _, cx| {
+                            s.manager.picker = None;
+                            s.changed(cx);
+                        }),
+                    ))
+                    .child(button(
+                        "install-device",
+                        if installed {
+                            "应用设备"
+                        } else {
+                            "安装并启用"
+                        },
+                        true,
+                        t,
+                        cx.listener(move |s, _, _, cx| s.install_engine(engine, selected, cx)),
+                    )),
+            )
+    }
+}

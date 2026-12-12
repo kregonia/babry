@@ -1,4 +1,5 @@
 //! 工作台使用固定侧栏和一个可滚动的内容区。业务状态不依赖主题、窗口尺寸或页面布局。
+mod ocr;
 use crate::{
     artwork,
     design::*,
@@ -77,6 +78,7 @@ impl Field {
 pub struct Center {
     page: Page,
     model: Result<Settings, String>,
+    manager: ocr::Manager,
     focus: FocusHandle,
     launch: Launch,
     status: String,
@@ -116,6 +118,7 @@ impl Center {
             launch,
             focus,
             model: load(),
+            manager: ocr::Manager::default(),
             status: String::new(),
             error: false,
             tool: 0,
@@ -125,6 +128,11 @@ impl Center {
         }
     }
     pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.manager.busy {
+            self.status = "请等待 OCR 操作完成".into();
+            cx.notify();
+            return false;
+        }
         if self.model.as_ref().is_ok_and(Settings::dirty) {
             if self.page == Page::Home {
                 self.page = Page::General;
@@ -138,6 +146,8 @@ impl Center {
         }
     }
     pub fn switch(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.manager.confirm = None;
+        self.manager.picker = None;
         self.page = page;
         self.sliding = false;
         if page == Page::Home {
@@ -266,13 +276,13 @@ impl Center {
                     .h(px(36.))
                     .gap(px(6.))
                     .px(px(5.))
-                    .child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(
-                        if self.daemon.1 {
-                            t.green
-                        } else {
-                            t.muted
-                        },
-                    )))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(rgb(if self.daemon.1 { t.green } else { t.muted })),
+                    )
                     .child(
                         text(
                             self.daemon.0.clone(),
@@ -309,7 +319,7 @@ impl Center {
                             Page::Home => "新建截图，或继续标注已有图片",
                             Page::General => "保存后于下次截图生效，无需重启后台",
                             Page::Brushes => "配置工具的默认值与可用范围",
-                            Page::Ocr => "管理文字识别入口与复制后的行为",
+                            Page::Ocr => "安装、切换和管理本地识别引擎",
                         },
                         12.,
                         t.muted,
@@ -556,11 +566,15 @@ impl Center {
             .child(tile_tinted(Icon::Ocr, t.pink_tint, t.on_pink_tint))
             .child(desc(
                 "工具栏显示 OCR 按钮",
-                p.ocr_backend.unwrap_or("未配置识别后端"),
+                p.draft
+                    .catalog
+                    .selected()
+                    .map_or("未配置识别后端", |entry| entry.name.as_str())
+                    .to_owned(),
                 t,
             ))
             .map(|r| {
-                if p.ocr_backend.is_some() {
+                if p.draft.catalog.active.is_some() {
                     r.child(toggle(
                         "ocr",
                         p.draft.ocr_enabled.unwrap_or(true),
@@ -580,7 +594,7 @@ impl Center {
             list_row().child(label("复制后行为", t)).child(
                 cluster(t).children(
                     [
-                        ("keep", "保留高亮块", OcrAfterCopy::Keep),
+                        ("keep", "保留可选文本", OcrAfterCopy::Keep),
                         ("close-ocr", "自动关闭", OcrAfterCopy::Close),
                     ]
                     .into_iter()
@@ -601,9 +615,6 @@ impl Center {
                 ),
             ),
         )
-    }
-    fn ocr(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
-        col().gap(px(13.)).child(section("OCR 文字识别",group(t).child(self.ocr_rows(p,t,cx)),t)).child(card("识别后端",list_row().child(desc("外部命令或 Unix Socket","在 config.toml 的 [ocr] 中设置 command 或 socket 后，重新载入即可启用识别按钮。",t)),t))
     }
     fn adjust(&mut self, field: Field, step: i32, cx: &mut Context<Self>) {
         let key = NAMES[self.tool].0;
@@ -754,7 +765,11 @@ impl Center {
                                     .flex_none()
                                     .px(px(8.))
                                     .rounded_full()
-                                    .bg(rgb(if i == self.tool { chip_accent } else { t.control }))
+                                    .bg(rgb(if i == self.tool {
+                                        chip_accent
+                                    } else {
+                                        t.control
+                                    }))
                                     .when(i != self.tool, |s| s.hover(move |s| s.bg(rgb(t.hover))))
                                     .child(icons[i].draw(
                                         13.,
@@ -867,6 +882,11 @@ impl Center {
                 false,
                 t,
                 cx.listener(|s, _, w, cx| {
+                    if s.manager.busy {
+                        return;
+                    }
+                    s.manager.confirm = None;
+                    s.manager.picker = None;
                     if let Ok(p) = &mut s.model
                         && p.dirty()
                     {

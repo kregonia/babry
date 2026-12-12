@@ -2,6 +2,8 @@
 mod artwork;
 mod design;
 mod icons;
+mod installer;
+mod profiles;
 mod settings;
 mod view;
 use babry::presentation;
