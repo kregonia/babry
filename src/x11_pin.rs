@@ -177,7 +177,7 @@ pub fn run_prepared(
     )?;
     conn.map_window(window).map_err(|e| e.to_string())?;
     let mut surface = Surface::new(&conn, window, size)?;
-    let mut fonts = Fonts::new();
+    let mut fonts = Fonts::from_system_config();
     let dark = babry::config::resolve_appearance()
         .map(|a| a.is_dark())
         .unwrap_or(true);

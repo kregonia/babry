@@ -12,16 +12,16 @@
 
 ### 1. 安装 Babry
 
-**Linux x86-64 完整版（含工作台）**：从 [v0.6.3 Release](https://github.com/kregonia/babry/releases/tag/v0.6.3) 下载 `babry-amd64-linux-v0.6.3.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.6.4 Release](https://github.com/kregonia/babry/releases/tag/v0.6.4) 下载 `babry-amd64-linux-v0.6.4.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.6.3.tar.gz &&
-./babry-amd64-linux-v0.6.3/install.sh
+tar -xzf babry-amd64-linux-v0.6.4.tar.gz &&
+./babry-amd64-linux-v0.6.4/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.6.3/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.6.4/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
 
 NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 
@@ -136,6 +136,10 @@ save_dir = "~/Pictures/Screenshots"
 [gui]
 appearance = "system"   # "system" / "light" / "dark"，同时控制工作台与截图编辑工具栏
 
+# [font]
+# en = "Noto Sans"         # 英文字体家族名，省略则跟随系统
+# zh = "Noto Sans CJK SC"  # 中文字体家族名，省略则跟随系统
+
 [niri]
 border_width = "auto"   # "auto" 或非负逻辑像素数值（如 0、4、2.5）
 include_border = true   # true 默认含完整边框；false 默认纯窗口内容，均可用滚轮切换另一档
@@ -153,6 +157,9 @@ autostart = true     # 设为 false 可关闭 OCR 随 Babry 启动
 # kill_command = "systemctl --user stop my-ocr.service"
 # status_command = "systemctl --user is-active --quiet my-ocr.service"
 # after_copy = "keep"   # "keep"（复制后保留可选文本） / "close"
+# pip_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple"     # PyPI 镜像（可选，仅支持 https://）
+# pytorch_mirror = "https://mirror.nju.edu.cn/pytorch/whl"    # PyTorch wheel 镜像（可选，仅支持 https://）
+# hf_mirror = "https://hf-mirror.com"                         # HuggingFace 模型镜像（可选，仅支持 https://）
 
 # 各工具独立像素范围与默认值（支持 rectangle/square/circle/line/arrow/shape/pen/text/number/mosaic/blur/eraser/highlighter）：
 # [tools.eraser]
@@ -181,6 +188,16 @@ BABRY_SAVE_DIR=~/Pictures/Babry babry
 「OCR 识别」页的「启动」和「杀死」只改变当前后台进程。保存开关不会立即启停进程。要同时停止当前引擎并关闭自启动，请关闭开关、保存，再点「杀死」。使用 `babry --daemon` 时，手动停止后再次截图或打开设置不会触发预加载，重启 Babry 后台时才按开关决定。未运行常驻后台时，每次独立启动工作台或截图都会检查开关。
 
 内置引擎会复用已运行的进程，未运行时可按次识别。首次加载大型模型可能超过默认的 3 秒超时，可手动启动并等待「运行中」，或调整识别超时。自定义服务的启停命令见 [后台运行](../gui/README.md#后台运行)。
+
+### OCR 依赖与下载镜像
+
+内置引擎的运行库和模型均隔离安装在 `~/.config/babry/ocr/<引擎名>/` 下，不会污染系统 Python 环境：
+
+- **安装器自动选择**：按 **`uv`（创建独立 `venv`）→ `python3 -m venv`（创建独立 `venv`）→ 本地同版本 `pip3`/`pip`（安装到独立 `lib/`）→ 自动下载内置 `uv`** 的顺序选择；优先复用系统中已有的 `uv`、`venv` 或 `pip3`/`pip`。
+- **镜像配置**：可在工作台「OCR 识别 → 下载镜像与环境」中直接点选常用镜像（或输入自定义 `https://` 地址），也可以在配置文件 `[ocr]` 下手动配置：
+  - `pip_mirror`：PyPI 镜像（传给 `uv` / `pip3` / `pip` 的 `-i`，如清华、阿里、中科大源）。
+  - `pytorch_mirror`：PyTorch wheel 镜像（如南大、交大、阿里 PyTorch 镜像）。
+  - `hf_mirror`：HuggingFace 模型镜像（如 `https://hf-mirror.com`，下载模型时优先从镜像拉取并在失败时自动回退官方源，所有文件均校验 SHA-256）。
 
 ### 常驻后台加速唤起
 
@@ -401,7 +418,16 @@ hl.bind("SUPER + ALT + Up", hl.dsp.exec_cmd("babry --nudge expand down 10"), { r
 
 ## 字体配置
 
-文字标注会优先使用 `BABRY_FONT` 指定的字体，并尝试系统中文字体。适合中文环境的示例：
+可在配置文件的 `[font]` 段分别指定英文字体与中文字体，或在工作台「常规设置 → 字体」中直接从 Linux 全局系统字体中选择并实时预览：
+
+```toml
+[font]
+en = "Noto Sans"
+zh = "Noto Sans CJK SC"
+```
+
+- `en` 控制英文、数字及常规符号；`zh` 控制汉字与中文标点。两项均可省略或留空以跟随系统。
+- 原生文字标注与贴图还支持通过 `BABRY_FONT` 环境变量强制覆盖单字体文件（优先级高于 `[font]`），TrueType Collection（`.ttc`）可通过 `BABRY_FONT_INDEX` 选择字体索引：
 
 ```bash
 export BABRY_FONT=/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc
@@ -409,7 +435,7 @@ export BABRY_FONT_INDEX=0
 babry
 ```
 
-TrueType Collection（`.ttc`）可以通过 `BABRY_FONT_INDEX` 选择字体索引。输入阶段和导出阶段使用同一字体来源，减少“输入时一种字体、保存后另一种字体”的偏差。
+输入阶段和导出阶段使用同一字体来源，减少“输入时一种字体、保存后另一种字体”的偏差。
 
 ## 当前边界
 

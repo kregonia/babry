@@ -1,4 +1,5 @@
 //! Only fixed identifiers ever become paths. Custom commands are never managed files.
+use babry::config::OcrMirrors;
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader},
@@ -163,14 +164,42 @@ impl Progress {
     }
 }
 
-pub fn install(engine: Engine, device: Device, progress: impl FnMut(Progress)) -> io::Result<()> {
-    install_at(&root()?, engine, device, progress)
+pub fn probe_installer() -> String {
+    match Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            include_str!("../ocr/install.py"),
+            "--probe-installer",
+        ])
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if text.is_empty() {
+                "自动选择".into()
+            } else {
+                text
+            }
+        }
+        _ => "检测失败，请检查 Python 3 环境".into(),
+    }
+}
+
+pub fn install(
+    engine: Engine,
+    device: Device,
+    mirrors: &OcrMirrors,
+    progress: impl FnMut(Progress),
+) -> io::Result<()> {
+    install_at(&root()?, engine, device, mirrors, progress)
 }
 
 fn install_at(
     root: &Path,
     engine: Engine,
     device: Device,
+    mirrors: &OcrMirrors,
     mut progress: impl FnMut(Progress),
 ) -> io::Result<()> {
     fs::DirBuilder::new()
@@ -204,12 +233,26 @@ fn install_at(
     } else {
         Command::new("python3")
     };
-    let mut child = cmd
-        .args(["-I", "-u"])
+    cmd.args(["-I", "-u"])
         .arg(dir.join("install.py"))
         .arg(engine.id())
         .arg(device.key())
-        .env_remove("BABRY_MEMORY_LIMITS")
+        .env_remove("BABRY_MEMORY_LIMITS");
+    for (key, value) in [
+        ("BABRY_PIP_MIRROR", &mirrors.pip),
+        ("BABRY_PYTORCH_MIRROR", &mirrors.pytorch),
+        ("BABRY_HF_MIRROR", &mirrors.hf),
+    ] {
+        match value {
+            Some(url) => {
+                cmd.env(key, url);
+            }
+            None => {
+                cmd.env_remove(key);
+            }
+        }
+    }
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(File::create(&log)?)
@@ -339,9 +382,13 @@ mod tests {
         ] {
             fs::write(dest.join(name), value).unwrap();
         }
-        install_at(root.path(), engine, Device::Xpu, |_| {
-            panic!("unexpected download")
-        })
+        install_at(
+            root.path(),
+            engine,
+            Device::Xpu,
+            &OcrMirrors::default(),
+            |_| panic!("unexpected download"),
+        )
         .unwrap();
         assert_eq!(fs::read_to_string(dest.join("requested")).unwrap(), "XPU");
         assert_eq!(fs::read_to_string(dest.join("runtime")).unwrap(), "CPU");
@@ -402,6 +449,13 @@ mod tests {
     }
 
     #[test]
+    fn probes_python_installer_environment() {
+        let label = probe_installer();
+        assert!(!label.is_empty());
+        assert!(!label.starts_with("检测失败"), "{label}");
+    }
+
+    #[test]
     #[ignore = "Downloads all built-in engines. Set BABRY_OCR_TEST_IMAGE to a 460x100 Babry OCR 123 PNG."]
     fn online_engines() {
         use babry::{
@@ -412,7 +466,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         for engine in ENGINES {
             let mut progress = false;
-            install_at(root.path(), engine, Device::Auto, |step| {
+            install_at(
+                root.path(),
+                engine,
+                Device::Auto,
+                &OcrMirrors::default(),
+                |step| {
                 if step.total > 1000 && step.done > 0 && step.done < step.total {
                     progress = true;
                 }

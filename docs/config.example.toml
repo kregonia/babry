@@ -16,6 +16,12 @@ save_dir = "~/Pictures/Babry"
 [gui]
 appearance = "system"    # system / light / dark；同步应用于工作台与原生截图工具栏及菜单
 
+# 界面、文字标注与贴图使用的中英文字体（字体家族名，留空或省略表示跟随系统）：
+# 在图形设置「常规设置 -> 字体」中可以直接浏览 Linux 系统已安装的全局字体并实时预览。
+# [font]
+# en = "Noto Sans"         # 英文字体（及数字、符号）
+# zh = "Noto Sans CJK SC"  # 中文字体（汉字与中文标点）
+
 [niri]
 # niri 焦点环（focus-ring）/ 外扩边框粗细（逻辑像素）：
 # - "auto"（默认）：自动读取 niri 配置（~/.config/niri/config.kdl 及其 include 文件）中的 focus-ring 宽度与 gaps，
@@ -44,6 +50,12 @@ autostart = true         # 设为 false 可关闭 OCR 随 Babry 启动。手动�
 # 若省略 status_command，start_command 必须保持前台运行，如 exec my-ocr-server。
 # 此时 kill_command 可使用 $BABRY_OCR_PID 标识由 Babry 启动的进程。
 # after_copy = "keep"     # "keep"（默认，复制全文后保留可拖选的识别结果面板） / "close"（复制后自动关闭编辑器）
+#
+# 内置 OCR 引擎安装镜像（仅支持 https://，省略则使用官方源或系统 uv/pip 默认配置）。
+# 安装依赖时按 uv -> python3 venv -> 本地 pip3/pip -> 内置 uv 的顺序自动选择，并隔离存储在 ~/.config/babry/ocr/ 下：
+# pip_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple"
+# pytorch_mirror = "https://mirror.nju.edu.cn/pytorch/whl"
+# hf_mirror = "https://hf-mirror.com"
 #
 # 示例 2：调用本地常驻 OCR 服务（Unix Domain Socket，每次发送一行含 version、image_path、width、height 的 JSON，服务端读取临时 PNG，返回纯文本或 babry-ocr/v1 JSON）：
 # socket = "/run/user/1000/babry-ocr.sock"

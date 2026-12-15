@@ -1,5 +1,5 @@
 //! 只写 UI 实际改动的键。用编辑型 TOML 保留注释、未知配置及图形工具的继承规则。
-pub use babry::config::Appearance;
+pub use babry::config::{Appearance, FontConfig, OcrMirrors};
 use babry::config::{self, NiriConfig, OcrAfterCopy, ToolSizeConfig, ToolsConfig};
 use std::{
     fs,
@@ -48,9 +48,39 @@ fn read_appearance(doc: &DocumentMut) -> Result<Appearance, String> {
     }
 }
 
+/// 读取 `[font]` 配置；缺失时均为跟随系统。
+fn read_font(doc: &DocumentMut) -> Result<FontConfig, String> {
+    let Some(font) = doc.get("font") else {
+        return Ok(FontConfig::default());
+    };
+    let table = font.as_table_like().ok_or("[font] 必须是配置表")?;
+    let parse_entry = |key: &str| -> Result<Option<String>, String> {
+        let Some(item) = table.get(key) else {
+            return Ok(None);
+        };
+        let raw = item
+            .as_str()
+            .ok_or_else(|| format!("font.{key} 必须是字符串"))?;
+        if raw.contains('\n') || raw.contains('\r') {
+            return Err(format!("font.{key} 不能包含换行符"));
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(trimmed.to_owned()))
+        }
+    };
+    Ok(FontConfig {
+        en: parse_entry("en")?,
+        zh: parse_entry("zh")?,
+    })
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Values {
     pub appearance: Appearance,
+    pub font: FontConfig,
     pub dir: Option<String>,
     pub niri: NiriConfig,
     pub tools: ToolsConfig,
@@ -59,6 +89,7 @@ pub struct Values {
     pub autostart: bool,
     pub ocr_enabled: Option<bool>,
     pub after_copy: OcrAfterCopy,
+    pub mirrors: OcrMirrors,
 }
 
 impl Values {
@@ -97,6 +128,7 @@ impl Settings {
         let (niri, tools, ocr) = config::validate_file(&path)?;
         let original = Values {
             appearance: read_appearance(&doc)?,
+            font: read_font(&doc)?,
             dir: doc
                 .get("save_dir")
                 .and_then(Item::as_str)
@@ -108,6 +140,7 @@ impl Settings {
             autostart: ocr.autostart,
             ocr_enabled: ocr.enabled,
             after_copy: ocr.after_copy,
+            mirrors: ocr.mirrors.clone(),
         };
         Ok(Self {
             path,
@@ -166,6 +199,24 @@ impl Settings {
                 "appearance",
                 Value::from(b.appearance.key()),
             )?;
+        }
+        for (key, before, after) in [
+            ("en", &a.font.en, &b.font.en),
+            ("zh", &a.font.zh, &b.font.zh),
+        ] {
+            if after != before {
+                match after {
+                    Some(name) => set(&mut doc, &["font"], key, Value::from(name.as_str()))?,
+                    None => {
+                        if let Some(table) = doc.get_mut("font").and_then(Item::as_table_like_mut) {
+                            table.remove(key);
+                            if table.is_empty() {
+                                doc.remove("font");
+                            }
+                        }
+                    }
+                }
+            }
         }
         if b.dir != a.dir {
             match &b.dir {
@@ -228,6 +279,25 @@ impl Settings {
                     OcrAfterCopy::Close => "close",
                 }),
             )?;
+        }
+        for (key, before, after) in [
+            ("pip_mirror", &a.mirrors.pip, &b.mirrors.pip),
+            ("pytorch_mirror", &a.mirrors.pytorch, &b.mirrors.pytorch),
+            ("hf_mirror", &a.mirrors.hf, &b.mirrors.hf),
+        ] {
+            if after != before {
+                match after {
+                    Some(url) => set(&mut doc, &["ocr"], key, Value::from(url.as_str()))?,
+                    None => {
+                        if let Some(table) = doc.get_mut("ocr").and_then(Item::as_table_like_mut) {
+                            table.remove(key);
+                            if table.is_empty() {
+                                doc.remove("ocr");
+                            }
+                        }
+                    }
+                }
+            }
         }
         let (mut old, mut new) = (a.tools, b.tools);
         for &(key, _) in NAMES {
@@ -509,6 +579,79 @@ status_command = "systemctl --user is-active --quiet example-ocr"
         s.save().unwrap();
         assert!(Settings::load(path.clone()).unwrap().draft.appearance == Appearance::Dark);
         std::fs::write(&path, "[gui]\nappearance = 7\n").unwrap();
+        assert!(Settings::load(path).is_err());
+    }
+
+    #[test]
+    fn font_is_optional_and_only_patched_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut s = Settings::load(path.clone()).unwrap();
+        assert_eq!(s.draft.font, FontConfig::default());
+        s.draft.font.en = Some("DejaVu Sans".into());
+        s.revert();
+        assert!(!path.exists());
+
+        s.draft.font.en = Some("DejaVu Sans".into());
+        s.draft.font.zh = Some("Noto Sans CJK SC".into());
+        s.save().unwrap();
+        let loaded = Settings::load(path.clone()).unwrap();
+        assert_eq!(loaded.draft.font.en.as_deref(), Some("DejaVu Sans"));
+        assert_eq!(loaded.draft.font.zh.as_deref(), Some("Noto Sans CJK SC"));
+
+        let mut s = loaded;
+        s.draft.font.en = None;
+        s.save().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("en ="), "{text}");
+        assert!(text.contains("zh = \"Noto Sans CJK SC\""), "{text}");
+
+        s.draft.font.zh = None;
+        s.save().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("[font]"), "{text}");
+
+        fs::write(&path, "[font]\nen = 7\n").unwrap();
+        assert!(Settings::load(path).is_err());
+    }
+
+    #[test]
+    fn ocr_mirrors_are_optional_and_patched_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[ocr]\ncommand = 'reader {image}'\n").unwrap();
+        let mut s = Settings::load(path.clone()).unwrap();
+        assert_eq!(s.draft.mirrors, OcrMirrors::default());
+
+        s.draft.mirrors.pip = Some("https://pypi.tuna.tsinghua.edu.cn/simple".into());
+        s.draft.mirrors.pytorch = Some("https://mirror.nju.edu.cn/pytorch/whl".into());
+        s.draft.mirrors.hf = Some("https://hf-mirror.com".into());
+        s.save().unwrap();
+
+        let reloaded = Settings::load(path.clone()).unwrap();
+        assert_eq!(
+            reloaded.draft.mirrors.pip.as_deref(),
+            Some("https://pypi.tuna.tsinghua.edu.cn/simple")
+        );
+        assert_eq!(
+            reloaded.draft.mirrors.pytorch.as_deref(),
+            Some("https://mirror.nju.edu.cn/pytorch/whl")
+        );
+        assert_eq!(
+            reloaded.draft.mirrors.hf.as_deref(),
+            Some("https://hf-mirror.com")
+        );
+
+        let mut s = reloaded;
+        s.draft.mirrors = OcrMirrors::default();
+        s.save().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("command = 'reader {image}'"), "{text}");
+        assert!(!text.contains("pip_mirror"), "{text}");
+        assert!(!text.contains("pytorch_mirror"), "{text}");
+        assert!(!text.contains("hf_mirror"), "{text}");
+
+        fs::write(&path, "[ocr]\npip_mirror = 'http://insecure.example'\n").unwrap();
         assert!(Settings::load(path).is_err());
     }
     #[test]

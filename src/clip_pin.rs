@@ -466,7 +466,7 @@ pub fn render_text_card_png(
         return Err("剪贴板文本为空，无法生成贴图".into());
     }
 
-    let mut fonts = Fonts::new();
+    let mut fonts = Fonts::from_system_config();
     let max_text_logical = (logical_screen.0.max(400) as f32 * 0.68).clamp(280.0, 920.0);
     let max_h_logical = (logical_screen.1.max(300) as f32 * 0.82).clamp(240.0, 1600.0);
     let font_size = 15.0 * scale;

@@ -152,6 +152,14 @@ impl TextSystem {
             return font_id;
         }
         for fallback in &self.fallback_font_stack {
+            let mut styled_fallback = fallback.clone();
+            styled_fallback.weight = font.weight;
+            styled_fallback.style = font.style;
+            styled_fallback.features = font.features.clone();
+            styled_fallback.fallbacks = font.fallbacks.clone();
+            if let Ok(font_id) = self.font_id(&styled_fallback) {
+                return font_id;
+            }
             if let Ok(font_id) = self.font_id(fallback) {
                 return font_id;
             }

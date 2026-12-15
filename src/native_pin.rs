@@ -305,7 +305,7 @@ pub fn run_prepared(
         border_buffer,
         border_strips,
         menu: None,
-        fonts: Fonts::new(),
+        fonts: Fonts::from_system_config(),
         dark,
     };
     while !pin.exit {

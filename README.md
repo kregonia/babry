@@ -28,7 +28,7 @@
 | 你的桌面 | 安装方式 |
 | --- | --- |
 | **Arch Linux** | 用 `yay -S babry-bin` 或 `paru -S babry-bin` 安装 [AUR 完整版](https://aur.archlinux.org/packages/babry-bin) |
-| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.6.3/babry-amd64-linux-v0.6.3.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.6.3/SHA256SUMS)，按下方步骤安装 |
+| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.6.4/babry-amd64-linux-v0.6.4.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.6.4/SHA256SUMS)，按下方步骤安装 |
 | **NixOS** | `nix run github:kregonia/babry` 直接截图，或 [启用 NixOS 模块](docs/guide.md#快速开始)。Flake 仅提供原生版 |
 | **自行编译** | [构建工作台与编辑器](docs/guide.md#快速开始)，或在仓库根目录运行 `cargo build --release --locked` 只构建原生版 |
 
@@ -39,12 +39,12 @@
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.6.3.tar.gz &&
-./babry-amd64-linux-v0.6.3/install.sh
+tar -xzf babry-amd64-linux-v0.6.4.tar.gz &&
+./babry-amd64-linux-v0.6.4/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.6.3/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.6.3) 仅含原生编辑器和命令行。
+安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.6.4/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.6.4) 仅含原生编辑器和命令行。
 
 </details>
 

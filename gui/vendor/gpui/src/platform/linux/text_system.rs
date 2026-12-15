@@ -1,7 +1,8 @@
 use crate::{
-    Bounds, DevicePixels, Font, FontFeatures, FontId, FontMetrics, FontRun, FontStyle, FontWeight,
-    GlyphId, LineLayout, Pixels, PlatformTextSystem, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun, SharedString, Size, point, size,
+    Bounds, DevicePixels, Font, FontFallbacks, FontFeatures, FontId, FontMetrics, FontRun,
+    FontStyle, FontWeight, GlyphId, LineLayout, Pixels, PlatformTextSystem, Point,
+    RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun,
+    SharedString, Size, point, size,
 };
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
@@ -25,11 +26,20 @@ pub(crate) struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
 struct FontKey {
     family: SharedString,
     features: FontFeatures,
+    fallbacks: Option<FontFallbacks>,
 }
 
 impl FontKey {
-    fn new(family: SharedString, features: FontFeatures) -> Self {
-        Self { family, features }
+    fn new(
+        family: SharedString,
+        features: FontFeatures,
+        fallbacks: Option<FontFallbacks>,
+    ) -> Self {
+        Self {
+            family,
+            features,
+            fallbacks,
+        }
     }
 }
 
@@ -47,6 +57,7 @@ struct CosmicTextSystemState {
 struct LoadedFont {
     font: Arc<CosmicTextFont>,
     features: CosmicFontFeatures,
+    fallbacks: Vec<String>,
     is_known_emoji_font: bool,
 }
 
@@ -93,11 +104,16 @@ impl PlatformTextSystem for CosmicTextSystem {
     fn font_id(&self, font: &Font) -> Result<FontId> {
         // todo(linux): Do we need to use CosmicText's Font APIs? Can we consolidate this to use font_kit?
         let mut state = self.0.write();
-        let key = FontKey::new(font.family.clone(), font.features.clone());
+        let key = FontKey::new(
+            font.family.clone(),
+            font.features.clone(),
+            font.fallbacks.clone(),
+        );
         let candidates = if let Some(font_ids) = state.font_ids_by_family_cache.get(&key) {
             font_ids.as_slice()
         } else {
-            let font_ids = state.load_family(&font.family, &font.features)?;
+            let font_ids =
+                state.load_family(&font.family, &font.features, font.fallbacks.as_ref())?;
             state.font_ids_by_family_cache.insert(key.clone(), font_ids);
             state.font_ids_by_family_cache[&key].as_ref()
         };
@@ -211,9 +227,13 @@ impl CosmicTextSystemState {
         &mut self,
         name: &str,
         features: &FontFeatures,
+        fallbacks: Option<&FontFallbacks>,
     ) -> Result<SmallVec<[FontId; 4]>> {
         // TODO: Determine the proper system UI font.
         let name = crate::text_system::font_name_with_fallbacks(name, "IBM Plex Sans");
+        let fallback_names: Vec<String> = fallbacks
+            .map(|fb| fb.fallback_list().to_vec())
+            .unwrap_or_default();
 
         let families = self
             .font_system
@@ -248,6 +268,7 @@ impl CosmicTextSystemState {
             self.loaded_fonts.push(LoadedFont {
                 font,
                 features: features.try_into()?,
+                fallbacks: fallback_names.clone(),
                 is_known_emoji_font: check_is_known_emoji_font(&postscript_name),
             });
         }
@@ -364,6 +385,7 @@ impl CosmicTextSystemState {
             self.loaded_fonts.push(LoadedFont {
                 font,
                 features: CosmicFontFeatures::new(),
+                fallbacks: Vec::new(),
                 is_known_emoji_font: check_is_known_emoji_font(&face.post_script_name),
             });
 
@@ -378,17 +400,58 @@ impl CosmicTextSystemState {
         for run in font_runs {
             let loaded_font = self.loaded_font(run.font_id);
             let font = self.font_system.db().face(loaded_font.font.id()).unwrap();
+            let primary_family = &font.families.first().unwrap().0;
+            let cjk_family = loaded_font.fallbacks.iter().find_map(|fallback| {
+                self.font_system
+                    .db()
+                    .faces()
+                    .find(|face| face.families.iter().any(|(name, _)| name == fallback))
+                    .and_then(|face| face.families.first().map(|(name, _)| name.as_str()))
+            });
 
-            attrs_list.add_span(
-                offs..(offs + run.len),
-                &Attrs::new()
-                    .metadata(run.font_id.0)
-                    .family(Family::Name(&font.families.first().unwrap().0))
-                    .stretch(font.stretch)
-                    .style(font.style)
-                    .weight(font.weight)
-                    .font_features(loaded_font.features.clone()),
-            );
+            let add_span = |attrs_list: &mut AttrsList, range: std::ops::Range<usize>, fam: &str| {
+                attrs_list.add_span(
+                    range,
+                    &Attrs::new()
+                        .metadata(run.font_id.0)
+                        .family(Family::Name(fam))
+                        .stretch(font.stretch)
+                        .style(font.style)
+                        .weight(font.weight)
+                        .font_features(loaded_font.features.clone()),
+                );
+            };
+
+            if let Some(cjk_family) = cjk_family {
+                let run_text = &text[offs..offs + run.len];
+                let mut seg_start = 0;
+                let mut seg_cjk: Option<bool> = None;
+                for (byte_idx, ch) in run_text.char_indices() {
+                    let ch_cjk = is_cjk_char(ch);
+                    match seg_cjk {
+                        Some(prev) if prev != ch_cjk => {
+                            add_span(
+                                &mut attrs_list,
+                                (offs + seg_start)..(offs + byte_idx),
+                                if prev { cjk_family } else { primary_family },
+                            );
+                            seg_start = byte_idx;
+                            seg_cjk = Some(ch_cjk);
+                        }
+                        None => seg_cjk = Some(ch_cjk),
+                        _ => {}
+                    }
+                }
+                if let Some(is_cjk) = seg_cjk {
+                    add_span(
+                        &mut attrs_list,
+                        (offs + seg_start)..(offs + run.len),
+                        if is_cjk { cjk_family } else { primary_family },
+                    );
+                }
+            } else {
+                add_span(&mut attrs_list, offs..(offs + run.len), primary_family);
+            }
             offs += run.len;
         }
 
@@ -578,4 +641,22 @@ fn face_info_into_properties(
 fn check_is_known_emoji_font(postscript_name: &str) -> bool {
     // TODO: Include other common emoji fonts
     postscript_name == "NotoColorEmoji"
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x2E80..=0x2EFF
+            | 0x2F00..=0x2FDF
+            | 0x3000..=0x303F
+            | 0x31C0..=0x31EF
+            | 0x3200..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE1F
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x3FFFF
+    )
 }

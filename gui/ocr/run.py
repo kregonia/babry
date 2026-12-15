@@ -255,10 +255,12 @@ def main():
     # Intel's wheels place SYCL and oneMKL in <target>/lib. The ELF loader
     # reads LD_LIBRARY_PATH at exec time. Limit it to the private worker/check.
     if (sys.argv[1] in ("--serve", "--check") or os.getenv("BABRY_OCR_BACKGROUND") == "0") and (BASE / "backend").read_text() == "XPU":
-        libs = str(BASE / "lib/lib")
+        extra_libs = [str(p) for p in (BASE / "venv/lib", BASE / "lib/lib") if p.is_dir()]
         current = os.environ.get("LD_LIBRARY_PATH", "")
-        if libs not in current.split(os.pathsep):
-            os.environ["LD_LIBRARY_PATH"] = libs + (os.pathsep + current if current else "")
+        parts = [p for p in current.split(os.pathsep) if p]
+        missing = [p for p in extra_libs if p not in parts]
+        if missing:
+            os.environ["LD_LIBRARY_PATH"] = os.pathsep.join([*missing, *parts])
             os.execv(sys.executable, [sys.executable, "-I", str(BASE / "run.py"), sys.argv[1]])
     lock = os.open(BASE, os.O_RDONLY | os.O_DIRECTORY)
     fcntl.flock(lock, fcntl.LOCK_SH)
@@ -270,7 +272,15 @@ def main():
     os.environ.update(XDG_CACHE_HOME=str(cache), TORCH_HOME=str(cache / "torch"),
                       CUDA_CACHE_PATH=str(cache), CUDA_CACHE_MAXSIZE="1073741824",
                       TMPDIR=str(cache), HOME=str(BASE))
-    sys.path.insert(0, str(BASE / "lib"))
+    seen_paths = set()
+    for site in sorted((BASE / "venv").glob("lib*/python*/site-packages")):
+        if site.is_dir():
+            resolved = str(site.resolve())
+            if resolved not in seen_paths:
+                seen_paths.add(resolved)
+                sys.path.insert(0, str(site))
+    if (BASE / "lib").is_dir():
+        sys.path.insert(0, str(BASE / "lib"))
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_PROGRESS_BARS="1",
                       HF_HOME=str(cache / "hf"), TOKENIZERS_PARALLELISM="false")
     sys.path.insert(0, str(BASE))

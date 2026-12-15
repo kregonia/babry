@@ -39,6 +39,52 @@ impl Appearance {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontConfig {
+    pub en: Option<String>,
+    pub zh: Option<String>,
+}
+
+/// 每次加载字体时读取 `[font]` 配置；缺失配置文件或未声明 `[font]` 时使用系统默认。
+pub fn resolve_font_config() -> Result<FontConfig, String> {
+    read_font_config(default_config_path().as_deref())
+}
+
+fn read_font_config(path: Option<&Path>) -> Result<FontConfig, String> {
+    let Some(table) = read_config_table(path)? else {
+        return Ok(FontConfig::default());
+    };
+    parse_font_config(&table)
+}
+
+pub(crate) fn parse_font_config(table: &toml::Table) -> Result<FontConfig, String> {
+    let Some(font_value) = table.get("font") else {
+        return Ok(FontConfig::default());
+    };
+    let font_table = font_value.as_table().ok_or("[font] 必须是配置表")?;
+    let parse_entry = |key: &str| -> Result<Option<String>, String> {
+        let Some(value) = font_table.get(key) else {
+            return Ok(None);
+        };
+        let raw = value
+            .as_str()
+            .ok_or_else(|| format!("font.{key} 必须是字符串"))?;
+        if raw.contains('\n') || raw.contains('\r') {
+            return Err(format!("font.{key} 不能包含换行符"));
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(trimmed.to_owned()))
+        }
+    };
+    Ok(FontConfig {
+        en: parse_entry("en")?,
+        zh: parse_entry("zh")?,
+    })
+}
+
 /// 每次截图或打开贴图菜单时读取外观设置；缺失配置文件或未声明 `[gui]` 时默认跟随系统。
 pub fn resolve_appearance() -> Result<Appearance, String> {
     read_appearance_config(default_config_path().as_deref())
@@ -218,6 +264,31 @@ pub enum OcrAfterCopy {
     Close,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OcrMirrors {
+    pub pip: Option<String>,
+    pub pytorch: Option<String>,
+    pub hf: Option<String>,
+}
+
+impl OcrMirrors {
+    pub fn parse_mirror_url(field: &str, raw: &str) -> Result<Option<String>, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if !trimmed.starts_with("https://")
+            || trimmed.len() <= "https://".len()
+            || trimmed
+                .chars()
+                .any(|c| c.is_ascii_whitespace() || c.is_control())
+        {
+            return Err(format!("{field} 必须是有效的 https:// 镜像地址"));
+        }
+        Ok(Some(trimmed.to_owned()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OcrConfig {
     /// 仅决定是否随 Babry 启动，当前进程状态由 OCR 后台管理器检测。
@@ -230,6 +301,7 @@ pub struct OcrConfig {
     pub format: OcrFormat,
     pub timeout_ms: u64,
     pub after_copy: OcrAfterCopy,
+    pub mirrors: OcrMirrors,
 }
 
 impl Default for OcrConfig {
@@ -244,6 +316,7 @@ impl Default for OcrConfig {
             format: OcrFormat::Auto,
             timeout_ms: 3_000,
             after_copy: OcrAfterCopy::Keep,
+            mirrors: OcrMirrors::default(),
         }
     }
 }
@@ -477,6 +550,20 @@ fn parse_ocr_config(
             }
         };
     }
+    config.mirrors = OcrMirrors {
+        pip: field("pip_mirror")?
+            .map(|raw| OcrMirrors::parse_mirror_url("ocr.pip_mirror", raw))
+            .transpose()?
+            .flatten(),
+        pytorch: field("pytorch_mirror")?
+            .map(|raw| OcrMirrors::parse_mirror_url("ocr.pytorch_mirror", raw))
+            .transpose()?
+            .flatten(),
+        hf: field("hf_mirror")?
+            .map(|raw| OcrMirrors::parse_mirror_url("ocr.hf_mirror", raw))
+            .transpose()?
+            .flatten(),
+    };
     Ok(config)
 }
 
@@ -510,6 +597,7 @@ pub struct EditorSettings {
     pub tools: ToolsConfig,
     pub ocr: OcrConfig,
     pub appearance: Appearance,
+    pub font: FontConfig,
     pub compression: png::Compression,
 }
 
@@ -535,6 +623,7 @@ impl EditorSettings {
             tools: parse_tools_config(path, &table)?,
             ocr: parse_ocr_config(path, &table, home)?,
             appearance: parse_appearance_config(&table)?,
+            font: parse_font_config(&table)?,
             compression: parse_compression(&table)?,
         };
         let niri = if capture {
@@ -1244,6 +1333,62 @@ mod tests {
     }
 
     #[test]
+    fn ocr_mirrors_parse_and_reject_invalid_values() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let config_path = root.path().join("config.toml");
+
+        assert_eq!(
+            read_ocr_config(Some(&config_path), Some(&home))
+                .unwrap()
+                .mirrors,
+            OcrMirrors::default()
+        );
+
+        fs::write(
+            &config_path,
+            "[ocr]\npip_mirror = '  '\npytorch_mirror = ''\nhf_mirror = '   '\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_ocr_config(Some(&config_path), Some(&home))
+                .unwrap()
+                .mirrors,
+            OcrMirrors::default()
+        );
+
+        fs::write(
+            &config_path,
+            "[ocr]\npip_mirror = ' https://pypi.tuna.tsinghua.edu.cn/simple '\npytorch_mirror = 'https://mirror.nju.edu.cn/pytorch/whl'\nhf_mirror = 'https://hf-mirror.com'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_ocr_config(Some(&config_path), Some(&home))
+                .unwrap()
+                .mirrors,
+            OcrMirrors {
+                pip: Some("https://pypi.tuna.tsinghua.edu.cn/simple".into()),
+                pytorch: Some("https://mirror.nju.edu.cn/pytorch/whl".into()),
+                hf: Some("https://hf-mirror.com".into()),
+            }
+        );
+
+        for invalid in [
+            "[ocr]\npip_mirror = 7",
+            "[ocr]\npytorch_mirror = true",
+            "[ocr]\npip_mirror = 'http://pypi.tuna.tsinghua.edu.cn/simple'",
+            "[ocr]\nhf_mirror = 'https://hf-mirror.com extra'",
+            "[ocr]\npip_mirror = \"https://example.com\\nline2\"",
+        ] {
+            fs::write(&config_path, invalid).unwrap();
+            assert!(
+                read_ocr_config(Some(&config_path), Some(&home)).is_err(),
+                "accepted invalid ocr mirror config: {invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn tools_config_parses_ranges_defaults_shape_fallback_and_validates_bounds() {
         let root = tempfile::tempdir().unwrap();
         let config_path = root.path().join("babry/config.toml");
@@ -1378,6 +1523,50 @@ default = 6
             assert!(
                 read_appearance_config(Some(&config_path)).is_err(),
                 "accepted invalid appearance config: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn font_config_parses_en_zh_and_rejects_invalid_values() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.toml");
+
+        assert_eq!(
+            read_font_config(Some(&config_path)).unwrap(),
+            FontConfig::default()
+        );
+
+        fs::write(&config_path, "[font]\nen = '  '\nzh = ''\n").unwrap();
+        assert_eq!(
+            read_font_config(Some(&config_path)).unwrap(),
+            FontConfig::default()
+        );
+
+        fs::write(
+            &config_path,
+            "[font]\nen = ' DejaVu Sans '\nzh = 'Noto Sans CJK SC'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_font_config(Some(&config_path)).unwrap(),
+            FontConfig {
+                en: Some("DejaVu Sans".into()),
+                zh: Some("Noto Sans CJK SC".into()),
+            }
+        );
+
+        for invalid in [
+            "font = 1",
+            "[font]\nen = 7",
+            "[font]\nzh = true",
+            "[font]\nen = \"DejaVu\\nSans\"",
+            "[font]\nzh = \"Noto\\rSC\"",
+        ] {
+            fs::write(&config_path, invalid).unwrap();
+            assert!(
+                read_font_config(Some(&config_path)).is_err(),
+                "accepted invalid font config: {invalid}"
             );
         }
     }

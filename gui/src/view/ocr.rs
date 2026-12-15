@@ -1,6 +1,9 @@
 use super::*;
 use crate::installer::{self, Device, Engine, Progress};
-use babry::ocr_worker::{State, Worker};
+use babry::{
+    config::OcrMirrors,
+    ocr_worker::{State, Worker},
+};
 use std::process::Command;
 
 #[derive(Default)]
@@ -10,8 +13,142 @@ pub(super) struct Manager {
     pub confirm: Option<usize>,
     pub picker: Option<(Engine, Device)>,
     detection: String,
+    env_label: Option<String>,
+    probing_env: bool,
     watching: bool,
     observed: Option<(Worker, Result<State, String>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MirrorKind {
+    Pip,
+    Pytorch,
+    Hf,
+}
+
+impl MirrorKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Pip => "pip",
+            Self::Pytorch => "pytorch",
+            Self::Hf => "hf",
+        }
+    }
+
+    fn field(self) -> &'static str {
+        match self {
+            Self::Pip => "ocr.pip_mirror",
+            Self::Pytorch => "ocr.pytorch_mirror",
+            Self::Hf => "ocr.hf_mirror",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Pip => "PyPI 镜像（uv / pip）",
+            Self::Pytorch => "PyTorch 镜像",
+            Self::Hf => "模型镜像（HuggingFace）",
+        }
+    }
+
+    fn default_hint(self) -> &'static str {
+        match self {
+            Self::Pip => "默认（跟随系统 uv/pip 配置或 PyPI 官方源）",
+            Self::Pytorch => "官方源（download.pytorch.org）",
+            Self::Hf => "官方源（huggingface.co）",
+        }
+    }
+
+    fn presets(self) -> &'static [(&'static str, &'static str, Option<&'static str>)] {
+        match self {
+            Self::Pip => &[
+                ("mirror-pip-official", "官方", None),
+                (
+                    "mirror-pip-tuna",
+                    "清华",
+                    Some("https://pypi.tuna.tsinghua.edu.cn/simple"),
+                ),
+                (
+                    "mirror-pip-ali",
+                    "阿里",
+                    Some("https://mirrors.aliyun.com/pypi/simple/"),
+                ),
+                (
+                    "mirror-pip-ustc",
+                    "中科大",
+                    Some("https://pypi.mirrors.ustc.edu.cn/simple"),
+                ),
+            ],
+            Self::Pytorch => &[
+                ("mirror-pt-official", "官方", None),
+                (
+                    "mirror-pt-nju",
+                    "南大",
+                    Some("https://mirror.nju.edu.cn/pytorch/whl"),
+                ),
+                (
+                    "mirror-pt-sjtu",
+                    "交大",
+                    Some("https://mirror.sjtu.edu.cn/pytorch-wheels"),
+                ),
+                (
+                    "mirror-pt-ali",
+                    "阿里",
+                    Some("https://mirrors.aliyun.com/pytorch-wheels"),
+                ),
+            ],
+            Self::Hf => &[
+                ("mirror-hf-official", "官方", None),
+                ("mirror-hf-mirror", "HF-Mirror", Some("https://hf-mirror.com")),
+            ],
+        }
+    }
+
+    fn get(self, mirrors: &OcrMirrors) -> Option<&str> {
+        match self {
+            Self::Pip => mirrors.pip.as_deref(),
+            Self::Pytorch => mirrors.pytorch.as_deref(),
+            Self::Hf => mirrors.hf.as_deref(),
+        }
+    }
+
+    fn set(self, mirrors: &mut OcrMirrors, value: Option<String>) {
+        match self {
+            Self::Pip => mirrors.pip = value,
+            Self::Pytorch => mirrors.pytorch = value,
+            Self::Hf => mirrors.hf = value,
+        }
+    }
+}
+
+fn prompt_mirror(
+    kind: MirrorKind,
+    current: Option<String>,
+) -> Result<Option<Option<String>>, String> {
+    let mut command = Command::new("zenity");
+    command
+        .args([
+            "--width=460",
+            "--no-markup",
+            "--entry",
+            "--title=自定义镜像地址",
+        ])
+        .arg(format!(
+            "--text=请输入 {} 的 https:// 镜像地址（留空恢复默认）：",
+            kind.title()
+        ));
+    if let Some(url) = &current {
+        command.arg(format!("--entry-text={url}"));
+    }
+    let output = command.output().map_err(|_| "自定义镜像需要 zenity")?;
+    match output.status.code() {
+        Some(1) => return Ok(None),
+        Some(0) => (),
+        _ => return Err("无法打开镜像输入窗口".into()),
+    }
+    let input = String::from_utf8(output.stdout).map_err(|_| "输入不是有效的 UTF-8")?;
+    let parsed = OcrMirrors::parse_mirror_url(kind.field(), input.trim_end_matches('\n'))?;
+    Ok(Some(parsed))
 }
 
 fn prompt(name: Option<String>) -> Result<Option<(String, String)>, String> {
@@ -72,9 +209,43 @@ impl Center {
         .detach();
     }
 
+    fn edit_mirror(&mut self, kind: MirrorKind, cx: &mut Context<Self>) {
+        let Ok(p) = &self.model else { return };
+        let current = kind.get(&p.draft.mirrors).map(str::to_owned);
+        self.manager.busy = true;
+        self.changed(cx);
+        cx.spawn(async move |this, cx| {
+            let result = smol::unblock(move || prompt_mirror(kind, current)).await;
+            let _ = this.update(cx, |s, cx| {
+                let result = result.and_then(|value| {
+                    let Some(url) = value else {
+                        return Ok("");
+                    };
+                    let p = s.model.as_mut().map_err(|e| e.clone())?;
+                    kind.set(&mut p.draft.mirrors, url);
+                    Ok("请保存更改")
+                });
+                s.finish_ocr(result, cx);
+            });
+        })
+        .detach();
+    }
+
     // Only poll while the OCR page is visible. Probes (including user commands)
     // never block the GPUI event loop, nor do they trigger a restart.
     pub(super) fn watch_worker(&mut self, cx: &mut Context<Self>) {
+        if self.manager.env_label.is_none() && !self.manager.probing_env {
+            self.manager.probing_env = true;
+            cx.spawn(async move |this, cx| {
+                let label = smol::unblock(installer::probe_installer).await;
+                let _ = this.update(cx, |s, cx| {
+                    s.manager.env_label = Some(label);
+                    s.manager.probing_env = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if self.manager.watching {
             return;
         }
@@ -253,6 +424,12 @@ impl Center {
     }
     fn install_engine(&mut self, engine: Engine, device: Device, cx: &mut Context<Self>) {
         let replacing = engine.installed();
+        let mirrors = self
+            .model
+            .as_ref()
+            .ok()
+            .map(|p| p.draft.mirrors.clone())
+            .unwrap_or_default();
         self.manager.picker = None;
         self.manager.busy = true;
         self.manager.progress = Some((
@@ -267,7 +444,7 @@ impl Center {
         cx.spawn(async move |this, cx| {
             let (tx, rx) = smol::channel::unbounded();
             let job = smol::unblock(move || {
-                installer::install(engine, device, |step| {
+                installer::install(engine, device, &mirrors, |step| {
                     let _ = tx.try_send(step);
                 })
             });
@@ -571,12 +748,104 @@ impl Center {
                     .child(self.worker_row(p, t, cx)),
             )
             .child(section("识别引擎 · 推理设备", list, t))
+            .child(self.mirrors_section(p, t, cx))
             .child(
                 group(t)
                     .child(self.ocr_rows(p, t, cx))
                     .child(divider(t))
                     .child(timeout),
             )
+    }
+
+    fn mirrors_section(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        let env_row = list_row()
+            .child(
+                col()
+                    .min_w_0()
+                    .flex_1()
+                    .child(strong("Python 依赖环境", 13., t.ink))
+                    .child(text("依赖隔离保存在 ~/.config/babry/ocr/", 11.5, t.muted)),
+            )
+            .child(text(
+                self.manager
+                    .env_label
+                    .clone()
+                    .unwrap_or_else(|| "检测中…".into()),
+                12.,
+                t.accent,
+            ));
+
+        let mirror_row = |kind: MirrorKind| {
+            let current = kind.get(&p.draft.mirrors);
+            let presets = kind.presets();
+            let is_custom = current.is_some_and(|url| {
+                !presets.iter().any(|(_, _, val)| *val == Some(url))
+            });
+            col()
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(6.))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            col()
+                                .min_w_0()
+                                .flex_1()
+                                .child(strong(kind.title(), 13., t.ink))
+                                .child(
+                                    text(
+                                        current.unwrap_or(kind.default_hint()).to_owned(),
+                                        11.5,
+                                        t.muted,
+                                    )
+                                    .truncate(),
+                                ),
+                        )
+                        .child(button(
+                            format!("mirror-{}-custom", kind.key()),
+                            "自定义",
+                            is_custom,
+                            t,
+                            cx.listener(move |s, _, _, cx| s.edit_mirror(kind, cx)),
+                        )),
+                )
+                .child(
+                    row().flex_wrap().gap(px(4.)).child(
+                        cluster(t).children(presets.iter().map(|&(id, name, val)| {
+                            let active = current == val;
+                            segment(
+                                id,
+                                name,
+                                active,
+                                t,
+                                cx.listener(move |s, _, _, cx| {
+                                    if let Ok(p) = &mut s.model {
+                                        kind.set(
+                                            &mut p.draft.mirrors,
+                                            val.map(str::to_owned),
+                                        );
+                                    }
+                                    s.changed(cx);
+                                }),
+                            )
+                        })),
+                    ),
+                )
+        };
+
+        section(
+            "下载镜像与环境",
+            group(t)
+                .child(env_row)
+                .child(divider(t))
+                .child(mirror_row(MirrorKind::Pip))
+                .child(divider(t))
+                .child(mirror_row(MirrorKind::Pytorch))
+                .child(divider(t))
+                .child(mirror_row(MirrorKind::Hf)),
+            t,
+        )
     }
 }
 

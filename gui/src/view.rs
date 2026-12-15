@@ -1,4 +1,5 @@
 //! 工作台使用固定侧栏和一个可滚动的内容区。业务状态不依赖主题、窗口尺寸或页面布局。
+mod font;
 mod ocr;
 use crate::{
     artwork,
@@ -79,6 +80,8 @@ pub struct Center {
     page: Page,
     model: Result<Settings, String>,
     manager: ocr::Manager,
+    font: font::FontPicker,
+    system_en_font: Option<String>,
     focus: FocusHandle,
     launch: Launch,
     status: String,
@@ -119,6 +122,8 @@ impl Center {
             focus,
             model: load(),
             manager: ocr::Manager::default(),
+            font: font::FontPicker::default(),
+            system_en_font: babry::font::default_en_family(),
             status: String::new(),
             error: false,
             tool: 0,
@@ -148,6 +153,7 @@ impl Center {
     pub fn switch(&mut self, page: Page, cx: &mut Context<Self>) {
         self.manager.confirm = None;
         self.manager.picker = None;
+        self.font.close();
         self.page = page;
         if page == Page::Ocr {
             self.watch_worker(cx);
@@ -186,6 +192,20 @@ impl Center {
             Ok(Appearance::Dark) => Theme::DARK,
             _ => Theme::system(w.appearance()),
         }
+    }
+    fn ui_font(&self) -> gpui::Font {
+        let en = self
+            .model
+            .as_ref()
+            .ok()
+            .and_then(|p| p.draft.font.en.clone())
+            .or_else(|| self.system_en_font.clone())
+            .unwrap_or_else(|| "sans-serif".into());
+        let mut f = gpui::font(en);
+        if let Some(zh) = self.model.as_ref().ok().and_then(|p| p.draft.font.zh.clone()) {
+            f.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![zh]));
+        }
+        f
     }
     fn launch(&mut self, args: Vec<OsString>, cx: &mut Context<Self>) {
         if self.can_leave(cx) {
@@ -342,7 +362,7 @@ impl Center {
                     .child(text(
                         match self.page {
                             Page::Home => "新建截图，或继续标注已有图片",
-                            Page::General => "管理界面外观、保存位置和截图选项",
+                            Page::General => "管理界面外观、字体、保存位置和截图选项",
                             Page::Brushes => "配置工具的默认值与可用范围",
                             Page::Ocr => "安装、切换和管理本地识别引擎",
                         },
@@ -579,6 +599,7 @@ impl Center {
             .when(std::env::var_os("BABRY_SAVE_DIR").is_some(), |d| {
                 d.child(text("保存位置正在使用 BABRY_SAVE_DIR 的值。", 11.5, t.warn))
             })
+            .child(self.font_section(p, t, cx))
             .child(section("智能选区 · Wayland / niri", border, t))
             .child(section(
                 "OCR 文字识别",
@@ -940,6 +961,7 @@ impl Center {
                     }
                     s.manager.confirm = None;
                     s.manager.picker = None;
+                    s.font.close();
                     if let Ok(p) = &mut s.model
                         && p.dirty()
                     {
@@ -1028,14 +1050,23 @@ impl Render for Center {
             .id("window")
             .tab_group()
             .track_focus(&self.focus)
-            .font_family("sans-serif")
+            .font(self.ui_font())
             .size_full()
             .bg(rgb(t.paper))
             .text_color(rgb(t.ink))
+            .capture_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
+                if s.handle_font_key(e, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(|_: &Next, w, _| w.focus_next())
             .on_action(|_: &Prev, w, _| w.focus_prev())
             .on_action(cx.listener(|s, _: &Preferences, _, cx| s.switch(Page::General, cx)))
             .on_action(cx.listener(|s, _: &Close, _, cx| {
+                if s.font.picker.is_some() {
+                    s.close_font_picker(cx);
+                    return;
+                }
                 if s.can_leave(cx) {
                     cx.quit();
                 }

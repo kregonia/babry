@@ -374,7 +374,7 @@ impl Core {
                 ui.dark = init.settings.appearance.is_dark();
                 ui
             },
-            fonts: Fonts::new(),
+            fonts: Fonts::from_config(init.settings.font.clone()),
             marks: Vec::new(),
             history_epoch: 0,
             trace_strokes: std::env::var_os("BABRY_TRACE_STROKES").is_some(),

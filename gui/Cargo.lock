@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "babry"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "ksni",
  "libc",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "babry-gui"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "babry",
  "gpui",
