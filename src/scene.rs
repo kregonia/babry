@@ -484,6 +484,7 @@ impl Scene {
         source: &ShmImage,
         logical: (u32, u32),
         dark: bool,
+        hud: &babry::hud::LoadedHud,
         qh: &QueueHandle<NativeEditor>,
     ) -> Result<Self, String> {
         let physical = (source.width(), source.height());
@@ -513,7 +514,7 @@ impl Scene {
         // 纯色平面共用 1×1 缓冲区，由视口拉伸；预乘 BGRA。
         let mut solid_pool =
             RawPool::new(64, shm).map_err(|error| format!("无法创建纯色缓冲区: {error}"))?;
-        let border_rgba = native_ui::selection_border(dark);
+        let border_rgba = hud.selection_border(dark);
         let border_bgra = [
             border_rgba[2],
             border_rgba[1],
@@ -549,7 +550,7 @@ impl Scene {
                 )
                 .map_err(|error| format!("无法创建手柄缓冲区: {error}"))?;
             canvas.fill(0);
-            native_ui::draw_handle(
+            hud.draw_handle(
                 canvas,
                 size,
                 tiny_skia::Transform::from_scale(
@@ -763,13 +764,15 @@ impl Scene {
         };
         let active = label.as_ref().is_some_and(|(_, snap)| *snap);
         let ease = self.snap_motion.update(selection, active, Instant::now());
-        let mut changed = self.place_selection(s, (3. * ease).round() as i32);
+        let mut changed = self.place_selection(s, (3. * ease).round() as i32, &ui.hud);
         let mut complete = true;
         let scale = self.scale;
+        let shadow_margin = ui.hud.shadow_margin();
+        let panel_backdrop = ui.hud.needs_backdrop().then_some(backdrop);
 
         if let Some((text, snapped)) = label {
             let b = native_ui::selection_label_box(s, &text, fonts, ui, self.logical);
-            let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
+            let rect = self.panel_rect(b, shadow_margin);
             let key = (text.clone(), snapped, ui.dark, rect, selection);
             if self.label_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
@@ -777,14 +780,14 @@ impl Scene {
                 if self
                     .label
                     .render(&mut self.panel_pool, rect, size, |bytes, size| {
-                        native_ui::draw_label(
+                        ui.hud.draw_label(
                             bytes,
                             size,
                             transform,
                             b,
                             &text,
                             fonts,
-                            Some(backdrop),
+                            panel_backdrop,
                             ui.dark,
                             snapped,
                         )
@@ -811,7 +814,7 @@ impl Scene {
 
         if ui.editing && !ui.picker.sampling {
             let b = ui.toolbar(self.logical, s);
-            let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
+            let rect = self.panel_rect(b, shadow_margin);
             let key = ToolbarKey::new(ui, self.logical, s, rect, selection);
             if self.toolbar_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
@@ -828,7 +831,7 @@ impl Scene {
                             s,
                             ui,
                             fonts,
-                            Some(backdrop),
+                            panel_backdrop,
                         )
                     })?
                 {
@@ -845,7 +848,7 @@ impl Scene {
 
         if let (true, Some(menu)) = (ui.editing, ui.menu) {
             let b = ui.menu_box(self.logical, s, menu);
-            let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
+            let rect = self.panel_rect(b, shadow_margin);
             let key = (
                 ToolbarKey::new(ui, self.logical, s, rect, selection),
                 menu,
@@ -866,7 +869,7 @@ impl Scene {
                             s,
                             ui,
                             fonts,
-                            Some(backdrop),
+                            panel_backdrop,
                         )
                     })?
                 {
@@ -882,8 +885,8 @@ impl Scene {
         }
 
         if let Some((b, label)) = ui.popup(self.logical, s, fonts) {
-            let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
-            let key = (label, ui.dark, rect, selection);
+            let rect = self.panel_rect(b, shadow_margin);
+            let key = (label.clone(), ui.dark, rect, selection);
             if self.tooltip_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
@@ -897,7 +900,7 @@ impl Scene {
                             b,
                             label,
                             fonts,
-                            Some(backdrop),
+                            panel_backdrop,
                             ui,
                         )
                     })?
@@ -924,8 +927,8 @@ impl Scene {
         };
 
         if let Some((message, kind)) = ui.active_banner() {
-            let b = native_ui::banner_box(self.logical, message, fonts, self.grid());
-            let rect = self.panel_rect(b, native_ui::SHADOW_MARGIN);
+            let b = ui.hud.banner_box(self.logical, message, fonts, self.grid());
+            let rect = self.panel_rect(b, shadow_margin);
             let key = (message.to_string(), kind, ui.dark, rect, selection);
             if self.error_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
@@ -933,7 +936,7 @@ impl Scene {
                 if self
                     .error
                     .render(&mut self.panel_pool, rect, size, |bytes, size| {
-                        native_ui::draw_notice(
+                        ui.hud.draw_notice(
                             bytes,
                             size,
                             transform,
@@ -941,7 +944,7 @@ impl Scene {
                             message,
                             kind,
                             fonts,
-                            Some(backdrop),
+                            panel_backdrop,
                             ui.dark,
                         )
                     })?
@@ -991,7 +994,7 @@ impl Scene {
         self.snap_motion.started.is_some()
     }
 
-    fn place_selection(&mut self, s: BoxF, pulse: i32) -> bool {
+    fn place_selection(&mut self, s: BoxF, pulse: i32, hud: &babry::hud::LoadedHud) -> bool {
         let (lw, lh) = (self.logical.0 as i32, self.logical.1 as i32);
         let l = (s.x.floor() as i32).clamp(0, lw);
         let t = (s.y.floor() as i32).clamp(0, lh);
@@ -1017,7 +1020,7 @@ impl Scene {
             changed |= plane.show_solid(&self.border_buffer, rect);
         }
         let (buffer, size) = &self.handle_sprites[0];
-        for (plane, b) in self.handles.iter_mut().zip(native_ui::handle_boxes(s)) {
+        for (plane, b) in self.handles.iter_mut().zip(hud.handle_boxes(s)) {
             // 四角方块手柄在 4 个角平面间共享且从不重写，直接附加 wl_buffer。
             changed |= plane.show_solid(
                 buffer.wl_buffer(),

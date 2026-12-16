@@ -372,6 +372,7 @@ impl Core {
                 ui.editing = init.direct_edit || init.canvas;
                 ui.ocr_enabled = ocr_enabled;
                 ui.dark = init.settings.appearance.is_dark();
+                ui.hud = crate::hud::LoadedHud::load(&init.settings.theme);
                 ui
             },
             fonts: Fonts::from_config(init.settings.font.clone()),

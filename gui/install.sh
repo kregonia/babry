@@ -9,14 +9,19 @@ else
 fi
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 base=$data/babry/bin
+themes_dest=$data/babry/themes
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 for name in babry babry-gui; do test -x "$bin/$name" || { echo "缺少 $bin/$name" >&2; exit 1; }; done
+test -f "$bin/themes/default/libbabry_hud.so" || { echo "缺少 $bin/themes/default/libbabry_hud.so" >&2; exit 1; }
 command -v systemd-run >/dev/null
 install -Dm644 "$here/systemd/babry.slice" "$units/babry.slice"
 install -Dm644 "$here/systemd/babry-background.slice" "$units/babry-background.slice"
 systemctl --user daemon-reload
-mkdir -p "$base" "$HOME/.local/bin"
+mkdir -p "$base" "$HOME/.local/bin" "$themes_dest/default"
 install -m755 "$bin/babry" "$bin/babry-gui" "$here/babry-launch" "$base/"
+install -m644 "$bin/themes/default/theme.toml" "$themes_dest/default/theme.toml"
+install -m755 "$bin/themes/default/libbabry_hud.so" "$themes_dest/default/libbabry_hud.so"
+ln -sfn ../../bin/babry-gui "$themes_dest/default/console"
 ln -sfn "$base/babry-launch" "$HOME/.local/bin/babry"
 install -Dm644 "$icon" "$data/icons/hicolor/scalable/apps/io.github.kregonia.Babry.svg"
 # 桌面环境的 PATH 可能不同于 shell；按 Desktop Entry 的规则转义绝对路径。

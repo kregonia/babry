@@ -1037,6 +1037,7 @@ impl LayerShellHandler for NativeEditor {
             &self.core.source,
             self.core.logical,
             self.core.ui.dark,
+            &self.core.ui.hud,
             qh,
         ) {
             Ok(scene) => {

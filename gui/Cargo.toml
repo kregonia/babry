@@ -1,6 +1,6 @@
 [package]
 name = "babry-gui"
-version = "0.6.4"
+version = "7.0.1"
 edition = "2024"
 publish = false
 
@@ -19,3 +19,6 @@ gpui = { path = "vendor/gpui" }
 [profile.release]
 opt-level = "s"
 strip = "symbols"
+
+[workspace]
+

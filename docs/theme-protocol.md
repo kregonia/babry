@@ -1,0 +1,90 @@
+# Babry 主题与 UI 外挂协议说明（v1）
+
+Babry 将核心截图/标注/IPC 引擎与图形界面解耦。只要符合协议规范，任何语言编写的截图原生 HUD 动态库（`.so`）和独立控制台可执行程序，都可以在不重新编译 `babry` 主程序的前提下替换默认 UI。
+
+## 1. 主题包目录结构与发现优先级
+
+主题按目录放在以下搜索路径中（优先级从高到低，首个匹配主题 ID 的目录生效）：
+
+1. `$BABRY_THEME_DIR`（冒号分隔的自定义目录列表）
+2. `$XDG_CONFIG_HOME/babry/themes/<theme-id>/`（默认 `~/.config/babry/themes/<theme-id>/`）
+3. `$XDG_DATA_HOME/babry/themes/<theme-id>/`（默认 `~/.local/share/babry/themes/<theme-id>/`）
+4. `<babry 所在目录>/themes/<theme-id>/`
+5. `<babry 上级目录>/themes/<theme-id>/` 与 `<babry 上级目录>/share/babry/themes/<theme-id>/`
+6. `/usr/local/share/babry/themes/<theme-id>/`、`/usr/share/babry/themes/<theme-id>/`、`/usr/lib/babry/themes/<theme-id>/`
+
+> 安全约束：`<theme-id>` 不能包含 `/`、`\`、`..`、NUL、空白或控制字符。
+
+一个主题目录可以只提供截图 HUD（`libbabry_hud.so`），也可以同时提供独立的控制工作台可执行文件：
+
+```text
+my-theme/
+├── theme.toml        # 可选元数据清单
+├── libbabry_hud.so   # 可选：截图原生 HUD C-ABI 动态库
+└── console           # 可选：独立控制台可执行文件（需可执行权限）
+```
+
+### `theme.toml` 格式（可选）
+
+```toml
+name = "极简锐利"
+description = "无阴影直角高对比工具栏"
+hud = "libbabry_hud.so"   # 默认 "libbabry_hud.so"
+console = "console"       # 默认依次探测 console / babry-console / babry-gui
+```
+
+- **仅提供 HUD `.so`**：若第三方主题未提供 `console`，Babry 会在启动 `--gui` / `--settings` 时自动回退到 `"default"` 主题的控制工作台。
+- **配置项**：在 `~/.config/babry/config.toml` 的 `[gui]` 下设置 `theme = "<theme-id>"`（默认为 `"default"`）。
+- **工作台下拉菜单规则**：当系统中可用主题数 `< 2`（即仅有默认的 1 个主题）时，控制台「常规设置 -> 外观与存储」中不显示主题切换下拉菜单；安装第 2 个及以上主题后自动显示。
+
+---
+
+## 2. 截图原生 HUD C-ABI 协议（`BabryHudV1`）
+
+C-ABI 定义位于 [hud-protocol/src/lib.rs](../hud-protocol/src/lib.rs)，参考实现见默认主题 [hud-default](../hud-default/src/lib.rs) / [hud-default-plugin](../hud-default-plugin/src/lib.rs)，以及无圆角无模糊的完整示例（含独立控制台）[samples/themes/sharp](../samples/themes/sharp/README.md)。
+
+### 入口符号
+
+动态库必须导出无名称修饰（`extern "C"`）符号：
+
+```c
+const BabryHudV1 *babry_hud_v1(void);
+```
+
+宿主校验：
+- 返回指针非空；
+- `abi_version == 1`（`BABRY_HUD_ABI_VERSION`）。
+
+### 核心职责与无预设风格原则
+
+Babry 核心**不规定圆角、颜色、间距、阴影或材质**。插件通过虚表完全自主决定 UI 的外观与布局：
+
+- **元能力查询**：
+  - `shadow_margin() -> f32`：向面板四周外扩的透明逻辑像素边距；无阴影主题可返回 `0.0`。
+  - `needs_backdrop() -> bool`：插件是否需要读取背景截图像素（如磨砂玻璃模糊）；不透明主题返回 `false`，宿主会跳过背景采样。
+  - `selection_border(dark) -> HudRgba`、`handle_boxes(selection, out_four)`：决定选区边框颜色及四角手柄的位置与尺寸。
+- **布局与命中**：
+  - `toolbar_bounds`、`menu_bounds`、`label_box`、`selection_label_box`、`banner_box`、`error_box`
+  - `hit_test`（返回 `HudActionC`，将工具、形状、特效、颜色、选色器控件、预设、撤销重做、OCR、长截图、贴图、保存、复制、取消等映射给宿主逻辑）
+  - `slider_value`、`adjust_color`、`tooltip_query`
+  - `context_menu_size`、`context_item_box`、`context_hit`（贴图右键菜单）
+- **像素光栅化**：
+  - `draw_panel`、`draw_handle`、`draw_label`、`draw_notice`、`draw_tooltip`、`draw_context_menu`、`draw_toolbar`、`draw_menu`
+  - 宿主传入预乘 RGBA8888 `HudCanvasC`（含输出缩放与平移变换）、只读 `HudStateC`、可选 `HudBackdropC` 以及遵循用户 `[font]` 中英文配置的矢量字体回调 `HudFontApiC`（`measure` + `outline` 路径命令回调）。
+
+---
+
+## 3. 外部控制工作台进程协议
+
+任何语言/GUI 框架编写的可执行程序都可以作为主题的 `console` 挂件：
+
+1. **启动参数与环境变量**：
+   - `babry --gui` 不带参数启动 `console`；`babry --settings` 传入 `--settings`。
+   - 宿主通过环境变量注入：
+     - `BABRY_EXE`：`babry` 主程序路径
+     - `BABRY_THEME_ID`：当前配置选中的主题 ID
+2. **数据与命令交互**：
+   - 读取/查询可用主题列表：`"$BABRY_EXE" --list-themes`（输出 JSON 数组，包含 `id`、`name`、`description`、`hud_lib`、`console_bin`、`builtin`）。
+   - 执行截图/贴图/编辑：`"$BABRY_EXE" --region`、`--screen`、`--pin-clipboard`、`--edit <path>` 等（建议附带 `BABRY_PANEL_HANDOFF=1` 并在释放面板锁后 `exec`）。
+   - 读写配置：编辑 `$XDG_CONFIG_HOME/babry/config.toml`（或 `~/.config/babry/config.toml`）中的 `[gui]`、`[font]`、`[niri]`、`[ocr]`、`[tools]`，切勿破坏未知键或已有配置结构。
+   - 前台互斥与切页协议：遵循 `src/presentation.rs` 定义的 `presentation.lock` 与 `gui.sock` 单字节指令（`'H'` 首页、`'S'` 设置页、`'Y'` 让位给截图，回复 `'+'` / `'-'`）。

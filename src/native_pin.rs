@@ -8,7 +8,7 @@ use crate::{
     core::RectPx,
     export,
     font::Fonts,
-    native_ui::{self, SHADOW_MARGIN},
+    hud::LoadedHud,
     shm_image::ShmImage,
 };
 use smithay_client_toolkit::reexports::client::{
@@ -306,6 +306,7 @@ pub fn run_prepared(
         border_strips,
         menu: None,
         fonts: Fonts::from_system_config(),
+        hud: LoadedHud::from_system_config(),
         dark,
     };
     while !pin.exit {
@@ -364,6 +365,7 @@ struct Pin {
     border_strips: [BorderStrip; 4],
     menu: Option<ContextMenu>,
     fonts: Fonts,
+    hud: LoadedHud,
     dark: bool,
 }
 
@@ -505,13 +507,14 @@ impl Pin {
     /// 在贴图坐标 `at` 处打开右键菜单，超出屏幕时向内收。
     fn open_menu(&mut self, at: (f64, f64), qh: &QueueHandle<Self>) {
         self.menu = None;
-        let (w, h) = native_ui::context_menu_size(MENU_ITEMS.len());
+        let margin = self.hud.shadow_margin();
+        let (w, h) = self.hud.context_menu_size(MENU_ITEMS.len());
         let size = (
-            (w + SHADOW_MARGIN * 2.0) as u32,
-            (h + SHADOW_MARGIN * 2.0) as u32,
+            (w + margin * 2.0) as u32,
+            (h + margin * 2.0) as u32,
         );
-        let x = (f64::from(self.x) + at.0 - f64::from(SHADOW_MARGIN)).round() as i32;
-        let y = (f64::from(self.y) + at.1 - f64::from(SHADOW_MARGIN)).round() as i32;
+        let x = (f64::from(self.x) + at.0 - f64::from(margin)).round() as i32;
+        let y = (f64::from(self.y) + at.1 - f64::from(margin)).round() as i32;
         let x = x.clamp(0, self.screen.0.saturating_sub(size.0) as i32);
         let y = y.clamp(0, self.screen.1.saturating_sub(size.1) as i32);
         let surface = self.compositor.create_surface(qh);
@@ -565,14 +568,15 @@ impl Pin {
             return;
         };
         canvas.fill(0);
-        let drawn = native_ui::draw_context_menu(
+        let margin = self.hud.shadow_margin();
+        let drawn = self.hud.draw_context_menu(
             canvas,
             physical,
             tiny_skia::Transform::from_scale(
                 physical.0 as f32 / menu.size.0 as f32,
                 physical.1 as f32 / menu.size.1 as f32,
             ),
-            (SHADOW_MARGIN, SHADOW_MARGIN),
+            (margin, margin),
             &MENU_ITEMS,
             menu.hover,
             Some(MENU_ITEMS.len() - 1),
@@ -1102,11 +1106,12 @@ impl PointerHandler for Pin {
             if let Some(menu) = self.menu.as_mut()
                 && event.surface == *menu.layer.wl_surface()
             {
-                let hit = native_ui::context_hit(
+                let margin = self.hud.shadow_margin();
+                let hit = self.hud.context_hit(
                     MENU_ITEMS.len(),
                     (
-                        event.position.0 - f64::from(SHADOW_MARGIN),
-                        event.position.1 - f64::from(SHADOW_MARGIN),
+                        event.position.0 - f64::from(margin),
+                        event.position.1 - f64::from(margin),
                     ),
                 );
                 if std::env::var_os("BABRY_TRACE").is_some() {

@@ -415,8 +415,10 @@ dependencies = [
 
 [[package]]
 name = "babry"
-version = "0.6.4"
+version = "7.0.1"
 dependencies = [
+ "babry-hud-default",
+ "babry-hud-protocol",
  "ksni",
  "libc",
  "libloading",
@@ -435,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "babry-gui"
-version = "0.6.4"
+version = "7.0.1"
 dependencies = [
  "babry",
  "gpui",
@@ -443,6 +445,19 @@ dependencies = [
  "tempfile",
  "toml_edit 0.22.27",
 ]
+
+[[package]]
+name = "babry-hud-default"
+version = "7.0.1"
+dependencies = [
+ "babry-hud-protocol",
+ "svgtypes 0.16.1",
+ "tiny-skia",
+]
+
+[[package]]
+name = "babry-hud-protocol"
+version = "7.0.1"
 
 [[package]]
 name = "base64"

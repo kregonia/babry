@@ -9,15 +9,46 @@ mkdir -p "$out"; out=$(cd "$out" && pwd)
 bin=${CARGO_TARGET_DIR:-$PWD/target}/release
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 base=$stage/$name
-mkdir -p "$base/bin" "$base/licenses/gpui"
+mkdir -p "$base/bin/themes/default" "$base/licenses/gpui"
+
+check_elf_glibc() {
+    target=$1
+    file "$target" | grep -q 'ELF 64-bit.*x86-64'
+    symbols=$(objdump -T "$target")
+    highest=$(printf '%s\n' "$symbols" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1 || true)
+    if [ -n "$highest" ]; then
+        [ "$(printf '%s\n' GLIBC_2.39 "$highest" | sort -V | tail -1)" = GLIBC_2.39 ] || {
+            echo "$target 需要 $highest，停止发布" >&2
+            exit 1
+        }
+    fi
+}
+
 for tool in babry babry-gui; do
-    file "$bin/$tool" | grep -q 'ELF 64-bit.*x86-64'
-    symbols=$(objdump -T "$bin/$tool")
-    highest=$(printf '%s\n' "$symbols" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1)
-    [ -n "$highest" ] && [ "$(printf '%s\n' GLIBC_2.39 "$highest" | sort -V | tail -1)" = GLIBC_2.39 ] || { echo "$tool 需要 $highest，停止发布" >&2; exit 1; }
+    check_elf_glibc "$bin/$tool"
     install -m755 "$bin/$tool" "$base/bin/"
 done
+
+hud_so="$bin/themes/default/libbabry_hud.so"
+if [ ! -f "$hud_so" ]; then
+    hud_so="$bin/libbabry_hud.so"
+fi
+check_elf_glibc "$hud_so"
+install -m755 "$hud_so" "$base/bin/themes/default/libbabry_hud.so"
+if [ -f "$bin/themes/default/theme.toml" ]; then
+    install -m644 "$bin/themes/default/theme.toml" "$base/bin/themes/default/theme.toml"
+else
+    cat > "$base/bin/themes/default/theme.toml" <<'EOF'
+name = "默认主题"
+description = "Babry 原生磨砂玻璃风格界面"
+hud = "libbabry_hud.so"
+console = "console"
+EOF
+fi
+ln -sfn ../../babry-gui "$base/bin/themes/default/console"
+
 test "$("$base/bin/babry" --version)" = "babry $version"
+"$base/bin/babry" --list-themes >/dev/null
 install -m755 gui/install.sh gui/babry-launch "$base/"
 cp -r gui/systemd "$base/"; cp gui/io.github.kregonia.Babry.desktop LICENSE docs/images/babry-mark.svg "$base/"
 cp gui/vendor/gpui/LICENSE-APACHE "$base/licenses/gpui/"

@@ -194,6 +194,9 @@ impl ShmImage {
     pub fn fd(&self) -> BorrowedFd<'_> {
         self.file.as_fd()
     }
+    pub fn bytes(&self) -> &[u8] {
+        &self.map
+    }
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.map
     }

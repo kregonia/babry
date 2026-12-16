@@ -10,6 +10,7 @@ use crate::{
 use babry::{
     config::{self, NiriBorderWidth, OcrAfterCopy, ToolSizeConfig},
     daemon,
+    theme::{self, ThemeInfo},
 };
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyBinding, MouseButton, PathPromptOptions, Pixels,
@@ -79,6 +80,8 @@ impl Field {
 pub struct Center {
     page: Page,
     model: Result<Settings, String>,
+    themes: Vec<ThemeInfo>,
+    theme_dropdown_open: bool,
     manager: ocr::Manager,
     font: font::FontPicker,
     system_en_font: Option<String>,
@@ -112,6 +115,9 @@ fn daemon_state() -> (String, bool) {
         Err(e) => (e, false),
     }
 }
+fn should_show_theme_switcher(themes: &[ThemeInfo]) -> bool {
+    themes.len() >= 2
+}
 impl Center {
     pub fn new(page: Page, launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
@@ -121,6 +127,8 @@ impl Center {
             launch,
             focus,
             model: load(),
+            themes: theme::list_themes(),
+            theme_dropdown_open: false,
             manager: ocr::Manager::default(),
             font: font::FontPicker::default(),
             system_en_font: babry::font::default_en_family(),
@@ -153,8 +161,12 @@ impl Center {
     pub fn switch(&mut self, page: Page, cx: &mut Context<Self>) {
         self.manager.confirm = None;
         self.manager.picker = None;
+        self.theme_dropdown_open = false;
         self.font.close();
         self.page = page;
+        if page == Page::General {
+            self.themes = theme::list_themes();
+        }
         if page == Page::Ocr {
             self.watch_worker(cx);
         }
@@ -174,6 +186,11 @@ impl Center {
             return;
         }
         let old = self.model.as_ref().ok().and_then(Settings::active_worker);
+        let old_theme = self
+            .model
+            .as_ref()
+            .ok()
+            .map(|p| p.draft.theme.clone());
         let result = match &mut self.model {
             Ok(p) => p.save(),
             Err(e) => Err(e.clone()),
@@ -181,10 +198,29 @@ impl Center {
         self.error = result.is_err();
         self.status = result.map_or_else(|e| e, |()| "已保存".into());
         if !self.error {
+            self.theme_dropdown_open = false;
             self.sync_worker(old, false, cx);
+            if let Some(theme_id) = old_theme
+                && self.console_needs_handoff(&theme_id)
+            {
+                self.launch.replace(Some(vec!["--settings".into()]));
+                cx.quit();
+                return;
+            }
         }
         w.focus(&self.focus);
         cx.notify();
+    }
+    fn console_needs_handoff(&self, theme_id: &str) -> bool {
+        let Ok(target) = theme::resolve_console_exe(theme_id) else {
+            return false;
+        };
+        let Ok(current) = std::env::current_exe() else {
+            return false;
+        };
+        let target_canon = std::fs::canonicalize(&target).unwrap_or(target);
+        let current_canon = std::fs::canonicalize(&current).unwrap_or(current);
+        target_canon != current_canon
     }
     fn theme(&self, w: &Window) -> Theme {
         match self.model.as_ref().map(|p| p.draft.appearance) {
@@ -458,6 +494,91 @@ impl Center {
                 t,
             ))
     }
+    fn theme_row(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        let current_id = p.draft.theme.as_str();
+        let current_label = self
+            .themes
+            .iter()
+            .find(|item| item.id == current_id)
+            .map(|item| item.name.clone())
+            .unwrap_or_else(|| format!("{current_id}（未安装）"));
+        let open = self.theme_dropdown_open;
+        let trigger = hot("theme-dropdown-trigger", t)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(28.))
+            .px(px(11.))
+            .rounded(px(8.))
+            .bg(rgb(t.surface))
+            .border_1()
+            .border_color(rgb(if open { t.accent } else { t.line }))
+            .hover(move |s| s.bg(rgb(t.hover)))
+            .child(text(current_label, 12., t.ink))
+            .child(Icon::Chevron.draw(12., t.muted))
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.font.close();
+                s.theme_dropdown_open = !s.theme_dropdown_open;
+                cx.notify();
+            }));
+        let header = list_row()
+            .child(tile_tinted(Icon::Settings, t.tint, t.on_tint))
+            .child(desc("界面主题", "切换截图工具栏与控制工作台外挂主题", t))
+            .child(trigger);
+        col().child(header).when(open, |d| {
+            let menu = col()
+                .mx(px(12.))
+                .mb(px(10.))
+                .p(px(6.))
+                .gap(px(2.))
+                .rounded(px(10.))
+                .bg(rgb(t.surface))
+                .border_1()
+                .border_color(rgb(t.line))
+                .children(self.themes.iter().enumerate().map(|(idx, item)| {
+                    let selected = item.id == current_id;
+                    let theme_id = item.id.clone();
+                    let label = item.name.clone();
+                    let subtitle = item.description.clone().unwrap_or_else(|| item.id.clone());
+                    hot(format!("theme-option-{idx}"), t)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(7.))
+                        .when(selected, |s| s.bg(rgb(t.tint)))
+                        .when(!selected, |s| s.hover(move |s| s.bg(rgb(t.hover))))
+                        .child(
+                            col()
+                                .min_w_0()
+                                .flex_1()
+                                .child(text(
+                                    label,
+                                    12.5,
+                                    if selected { t.on_tint } else { t.ink },
+                                ))
+                                .child(text(
+                                    subtitle,
+                                    10.5,
+                                    if selected { t.on_tint } else { t.muted },
+                                )),
+                        )
+                        .when(selected, |r| {
+                            r.child(text("当前", 11., t.on_tint).flex_none())
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Ok(model) = &mut s.model {
+                                model.draft.theme = theme_id.clone();
+                            }
+                            s.theme_dropdown_open = false;
+                            s.changed(cx);
+                        }))
+                }));
+            d.child(menu)
+        })
+    }
     fn general(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let options = [
             ("theme-system", "跟随系统", Appearance::System),
@@ -589,13 +710,16 @@ impl Center {
                             )),
                     ),
             );
+        let appearance_group = group(t)
+            .child(appearance)
+            .when(should_show_theme_switcher(&self.themes), |g| {
+                g.child(divider(t)).child(self.theme_row(p, t, cx))
+            })
+            .child(divider(t))
+            .child(folder);
         col()
             .gap(px(13.))
-            .child(section(
-                "外观与存储",
-                group(t).child(appearance).child(divider(t)).child(folder),
-                t,
-            ))
+            .child(section("外观与存储", appearance_group, t))
             .when(std::env::var_os("BABRY_SAVE_DIR").is_some(), |d| {
                 d.child(text("保存位置正在使用 BABRY_SAVE_DIR 的值。", 11.5, t.warn))
             })
@@ -961,7 +1085,9 @@ impl Center {
                     }
                     s.manager.confirm = None;
                     s.manager.picker = None;
+                    s.theme_dropdown_open = false;
                     s.font.close();
+                    s.themes = theme::list_themes();
                     if let Ok(p) = &mut s.model
                         && p.dirty()
                     {
@@ -1063,6 +1189,11 @@ impl Render for Center {
             .on_action(|_: &Prev, w, _| w.focus_prev())
             .on_action(cx.listener(|s, _: &Preferences, _, cx| s.switch(Page::General, cx)))
             .on_action(cx.listener(|s, _: &Close, _, cx| {
+                if s.theme_dropdown_open {
+                    s.theme_dropdown_open = false;
+                    cx.notify();
+                    return;
+                }
                 if s.font.picker.is_some() {
                     s.close_font_picker(cx);
                     return;
@@ -1084,5 +1215,32 @@ impl Render for Center {
             .capture_any_mouse_up(cx.listener(|s, _, _, _| s.sliding = false))
             .child(self.sidebar(l, t, cx))
             .child(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_show_theme_switcher;
+    use babry::theme::ThemeInfo;
+
+    fn dummy_theme(id: &str) -> ThemeInfo {
+        ThemeInfo {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+            hud_lib: None,
+            console_bin: None,
+            builtin: id == "default",
+        }
+    }
+
+    #[test]
+    fn theme_switcher_hidden_when_fewer_than_two_themes() {
+        assert!(!should_show_theme_switcher(&[]));
+        assert!(!should_show_theme_switcher(&[dummy_theme("default")]));
+        assert!(should_show_theme_switcher(&[
+            dummy_theme("default"),
+            dummy_theme("flat"),
+        ]));
     }
 }

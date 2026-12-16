@@ -1,0 +1,12 @@
+[package]
+name = "babry-hud-default-plugin"
+version = "7.0.1"
+edition = "2024"
+
+[lib]
+name = "babry_hud"
+crate-type = ["cdylib"]
+
+[dependencies]
+babry-hud-default = { path = "../hud-default" }
+babry-hud-protocol = { path = "../hud-protocol" }

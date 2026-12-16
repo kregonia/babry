@@ -53,23 +53,39 @@ extern "C" fn atan2f(y: f32, x: f32) -> f32 {
     f64::from(y).atan2(f64::from(x)) as f32
 }
 
-/// GUI 是同目录的可选程序；exec 避免闲置一个 CLI 父进程。
+/// GUI 是可替换的外挂工作台程序；按 `[gui].theme` 解析后 exec，避免闲置 CLI 父进程。
 fn open_gui(settings: bool) -> Result<(), String> {
-    let path = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("babry-gui");
+    let theme_id = config::resolve_theme_id().unwrap_or_else(|e| {
+        eprintln!("babry: 读取主题配置失败 ({e})，回退到默认主题");
+        babry::theme::DEFAULT_THEME_ID.into()
+    });
+    let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let path = babry::theme::resolve_console_exe(&theme_id)?;
     let mut command = Command::new(&path);
     if settings {
         command.arg("--settings");
     }
+    command
+        .env("BABRY_EXE", &current_exe)
+        .env("BABRY_THEME_ID", &theme_id);
     if babry::clipboard::x11_session() {
         command.env_remove("WAYLAND_DISPLAY");
     }
     Err(format!(
-        "无法打开工作台 {}: {}（请一并构建并安装 babry-gui）",
+        "无法打开工作台 {}: {}（请一并构建并安装控制台外挂或 babry-gui）",
         path.display(),
         command.exec()
     ))
+}
+
+fn list_themes_json() -> Result<(), String> {
+    let items: Vec<_> = babry::theme::list_themes()
+        .iter()
+        .map(babry::theme::ThemeInfo::to_json_value)
+        .collect();
+    let out = serde_json::to_string_pretty(&items).map_err(|e| e.to_string())?;
+    println!("{out}");
+    Ok(())
 }
 
 fn main() {
@@ -123,6 +139,7 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
         cli::Command::Settings => open_gui(true),
         cli::Command::Nudge(nudge) => babry::nudge::send(nudge),
         cli::Command::ListOutputs => list_outputs(),
+        cli::Command::ListThemes => list_themes_json(),
         cli::Command::Daemon => run_daemon(),
         cli::Command::DaemonStatus => daemon_status(),
         cli::Command::StopDaemon => stop_daemon(),

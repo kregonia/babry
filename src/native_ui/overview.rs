@@ -149,6 +149,7 @@ impl Layout {
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
+    hud: &crate::hud::LoadedHud,
     frame: &mut [u8],
     size: (u32, u32),
     transform: Transform,
@@ -159,16 +160,16 @@ pub fn draw(
     dark: bool,
     fonts: &mut Fonts,
 ) -> Result<(), String> {
-    let mut p = painter(frame, size, transform)?;
-    let pal = UiPalette::for_mode(dark);
     let b = layout.panel;
     let s = layout.image;
+    hud.draw_panel(frame, size, transform, b, 13., dark, None)?;
+    let mut p = painter(frame, size, transform)?;
+    let pal = UiPalette::for_mode(dark);
     let mint = if dark {
         [107, 233, 193, 255]
     } else {
         [0, 125, 96, 255]
     };
-    p.panel(b, 13., None, &pal);
     let live = visible.is_none();
     if live {
         p.rect(

@@ -10,7 +10,7 @@ use babry::{
     core::RectPx,
     editor_core::{Core, CoreInit, Cursor, LongshotRequest, PointerDrag},
     marks,
-    native_ui::{self, SHADOW_MARGIN},
+    native_ui,
     shm_image::ShmImage,
     smart_select,
     soft_render::{self, SoftCache},
@@ -669,7 +669,7 @@ impl Editor {
             .core
             .ui
             .toolbar(self.core.logical, self.core.ui_selection());
-        let pad = SHADOW_MARGIN + 16.;
+        let pad = self.core.ui.hud.shadow_margin() + 16.;
         let x = (bar.x - pad).floor() as i32;
         let y = (bar.y - pad).floor() as i32;
         let toolbar = RectPx::new(
@@ -767,7 +767,8 @@ impl Editor {
         let (w, h) = (self.output.width as i32, self.output.height as i32);
         let s = self.core.ui_selection();
         let toolbar = self.core.ui.toolbar(self.core.logical, s);
-        let label = native_ui::label_box(
+        let margin = self.core.ui.hud.shadow_margin();
+        let label = self.core.ui.hud.label_box(
             s,
             &self.core.capture_status,
             &mut self.core.fonts,
@@ -779,10 +780,10 @@ impl Editor {
             .map(|l| (l.panel.x, l.panel.y, l.panel.width, l.panel.height));
         let rects: Vec<RectPx> = [
             (
-                toolbar.x - SHADOW_MARGIN,
-                toolbar.y - SHADOW_MARGIN,
-                toolbar.width + SHADOW_MARGIN * 2.0,
-                toolbar.height + SHADOW_MARGIN * 2.0,
+                toolbar.x - margin,
+                toolbar.y - margin,
+                toolbar.width + margin * 2.0,
+                toolbar.height + margin * 2.0,
             ),
             (label.x, label.y, label.width, label.height),
         ]

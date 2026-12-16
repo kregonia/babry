@@ -15,6 +15,7 @@ save_dir = "~/Pictures/Babry"
 # 工作台与截图工具栏外观：跟随系统、浅色或深色。在图形设置中也可以修改。
 [gui]
 appearance = "system"    # system / light / dark；同步应用于工作台与原生截图工具栏及菜单
+# theme = "default"      # 主题包 ID（默认 "default"）；对应 themes/<id>/ 下的 HUD 外挂与控制台程序
 
 # 界面、文字标注与贴图使用的中英文字体（字体家族名，留空或省略表示跟随系统）：
 # 在图形设置「常规设置 -> 字体」中可以直接浏览 Linux 系统已安装的全局字体并实时预览。

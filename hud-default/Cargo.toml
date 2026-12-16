@@ -1,0 +1,9 @@
+[package]
+name = "babry-hud-default"
+version = "7.0.1"
+edition = "2024"
+
+[dependencies]
+babry-hud-protocol = { path = "../hud-protocol" }
+svgtypes = "0.16"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }

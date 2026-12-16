@@ -111,6 +111,52 @@ fn parse_appearance_config(table: &toml::Table) -> Result<Appearance, String> {
     Appearance::parse(key)
 }
 
+pub fn validate_theme_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("default".into());
+    }
+    if trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("gui.theme 只能使用字母、数字、点、短横线或下划线组成的主题标识符".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// 每次打开工作台、截图或贴图时读取 `[gui].theme`；未配置时回退 `"default"`。
+pub fn resolve_theme_id() -> Result<String, String> {
+    read_theme_id(default_config_path().as_deref())
+}
+
+fn read_theme_id(path: Option<&Path>) -> Result<String, String> {
+    let Some(table) = read_config_table(path)? else {
+        return Ok("default".into());
+    };
+    parse_theme_config(&table)
+}
+
+fn parse_theme_config(table: &toml::Table) -> Result<String, String> {
+    let Some(gui_value) = table.get("gui") else {
+        return Ok("default".into());
+    };
+    let gui_table = gui_value.as_table().ok_or("[gui] 必须是配置表")?;
+    let Some(theme_val) = gui_table.get("theme") else {
+        return Ok("default".into());
+    };
+    let raw = theme_val
+        .as_str()
+        .ok_or_else(|| "gui.theme 必须是字符串".to_string())?;
+    validate_theme_id(raw)
+}
+
 fn detect_system_dark() -> bool {
     if let Ok(val) = env::var("BABRY_THEME") {
         let low = val.trim().to_ascii_lowercase();
@@ -592,13 +638,26 @@ fn read_config_table(path: Option<&Path>) -> Result<Option<toml::Table>, String>
 }
 
 /// 一次编辑会话共享同一个配置快照。下次启动时重新读取，不跨请求缓存。
-#[derive(Default)]
 pub struct EditorSettings {
     pub tools: ToolsConfig,
     pub ocr: OcrConfig,
     pub appearance: Appearance,
+    pub theme: String,
     pub font: FontConfig,
     pub compression: png::Compression,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            tools: ToolsConfig::default(),
+            ocr: OcrConfig::default(),
+            appearance: Appearance::default(),
+            theme: "default".into(),
+            font: FontConfig::default(),
+            compression: png::Compression::default(),
+        }
+    }
 }
 
 impl EditorSettings {
@@ -623,6 +682,7 @@ impl EditorSettings {
             tools: parse_tools_config(path, &table)?,
             ocr: parse_ocr_config(path, &table, home)?,
             appearance: parse_appearance_config(&table)?,
+            theme: parse_theme_config(&table)?,
             font: parse_font_config(&table)?,
             compression: parse_compression(&table)?,
         };
@@ -1567,6 +1627,33 @@ default = 6
             assert!(
                 read_font_config(Some(&config_path)).is_err(),
                 "accepted invalid font config: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn theme_config_validates_id_and_defaults_to_default() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.toml");
+
+        assert_eq!(read_theme_id(Some(&config_path)).unwrap(), "default");
+        fs::write(&config_path, "[gui]\ntheme = ''\n").unwrap();
+        assert_eq!(read_theme_id(Some(&config_path)).unwrap(), "default");
+
+        fs::write(&config_path, "[gui]\ntheme = 'snipaste-flat'\n").unwrap();
+        assert_eq!(read_theme_id(Some(&config_path)).unwrap(), "snipaste-flat");
+
+        for invalid in [
+            "[gui]\ntheme = 123",
+            "[gui]\ntheme = '../evil'",
+            "[gui]\ntheme = 'a/b'",
+            "[gui]\ntheme = 'a\\b'",
+            "[gui]\ntheme = 'has space'",
+        ] {
+            fs::write(&config_path, invalid).unwrap();
+            assert!(
+                read_theme_id(Some(&config_path)).is_err(),
+                "accepted invalid theme config: {invalid}"
             );
         }
     }

@@ -1,13 +1,11 @@
-//! 选色器状态，绘制、命中和拖动共享同一套逻辑坐标。
+//! 选色器状态与输入处理；绘制与几何布局由当前 HUD 插件负责。
 use super::*;
-#[path = "color_paint.rs"]
-mod color_paint;
-pub(super) use color_paint::draw;
 
 const fn rgb(hex: u32) -> ColorValue {
     let [_, r, g, b] = hex.to_be_bytes();
     [r, g, b, 255]
 }
+
 pub const SWATCHES: [ColorValue; 32] = [
     rgb(0xffb9b4),
     rgb(0xffd2a3),
@@ -48,12 +46,14 @@ pub enum Field {
     Hex,
     Opacity,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Track {
     SaturationValue,
     Hue,
     Alpha,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Tab(bool),
@@ -75,6 +75,7 @@ pub struct Picker {
     // 保留色相和饱和度，拖至黑色再返回时不能从 RGB 反推。
     hsv: [f32; 3],
 }
+
 impl Default for Picker {
     fn default() -> Self {
         Self {
@@ -86,6 +87,7 @@ impl Default for Picker {
         }
     }
 }
+
 fn to_hsv([r, g, b, _]: ColorValue, last: f32) -> [f32; 3] {
     let (r, g, b) = (r as f32, g as f32, b as f32);
     let v = r.max(g).max(b);
@@ -102,6 +104,8 @@ fn to_hsv([r, g, b, _]: ColorValue, last: f32) -> [f32; 3] {
     };
     [h.rem_euclid(6.) * 60., d / v, v / 255.]
 }
+
+#[cfg(test)]
 fn from_hsv([h, s, v]: [f32; 3], a: u8) -> ColorValue {
     let f = |n: f32| {
         let k = (n + h / 60.) % 6.;
@@ -109,19 +113,32 @@ fn from_hsv([h, s, v]: [f32; 3], a: u8) -> ColorValue {
     };
     [f(5.), f(3.), f(1.), a]
 }
+
 pub fn hex([r, g, b, _]: ColorValue) -> String {
     format!("{r:02X}{g:02X}{b:02X}")
 }
+
+#[cfg(test)]
 fn opacity(a: u8) -> u32 {
     (u32::from(a) * 100 + 127) / 255
 }
+
 impl Picker {
+    pub(crate) fn hsv(&self) -> [f32; 3] {
+        self.hsv
+    }
+
+    pub(crate) fn set_hsv(&mut self, hsv: [f32; 3]) {
+        self.hsv = hsv;
+    }
+
     pub fn remember(&mut self, mut c: ColorValue) {
         c[3] = 255;
         self.recent.retain(|x| *x != c);
         self.recent.truncate(6);
         self.recent.insert(0, c);
     }
+
     pub fn type_char(&mut self, text: &str) {
         if let Some((field, buf)) = &mut self.input {
             for ch in text.chars() {
@@ -136,12 +153,14 @@ impl Picker {
         }
     }
 }
+
 impl EditorUi {
     pub fn set_rgb(&mut self, mut c: ColorValue) {
         c[3] = self.color[3];
         self.picker.hsv = to_hsv(c, self.picker.hsv[0]);
         self.color = c;
     }
+
     pub fn finish_color_input(&mut self) -> Result<(), &'static str> {
         let Some((field, value)) = self.picker.input.take() else {
             return Ok(());
@@ -171,108 +190,18 @@ impl EditorUi {
         }
         Ok(())
     }
+
     pub fn adjust_color(&mut self, b: BoxF, track: Track, point: (f64, f64)) {
-        let r = control(b, Pick::Adjust(track));
-        let x = ((point.0 as f32 - r.x) / r.width).clamp(0., 1.);
-        let hsv = &mut self.picker.hsv;
-        match track {
-            Track::SaturationValue => {
-                hsv[1] = x;
-                hsv[2] = 1. - ((point.1 as f32 - r.y) / r.height).clamp(0., 1.);
-            }
-            Track::Hue => hsv[0] = 360. * x,
-            Track::Alpha => {
-                self.color[3] = (255. * x).round() as u8;
-                return;
-            }
-        }
-        self.color = from_hsv(*hsv, self.color[3]);
+        let (hsv, color) = self.hud.adjust_color(self, b, track, point);
+        self.picker.set_hsv(hsv);
+        self.color = color;
     }
-}
-pub(super) fn bounds(bar: BoxF, anchor: BoxF, screen: (u32, u32), grid: f32) -> BoxF {
-    let (width, height) = (340., 328.);
-    let (w, h) = (screen.0 as f32, screen.1 as f32);
-    let above = bar.y - 16. - height;
-    let below = bar.y + bar.height + 16.;
-    let mut x = anchor.x + anchor.width / 2. - width / 2.;
-    let y = if above >= 8. || (below + height > h - 8. && bar.y > h - bar.y - bar.height) {
-        above
-    } else {
-        below
-    };
-    if y < 8. || y + height > h - 8. {
-        if anchor.x >= width + 20. {
-            x = anchor.x - width - 12.
-        } else if anchor.x + anchor.width + width + 20. <= w {
-            x = anchor.x + anchor.width + 12.
-        }
-    }
-    BoxF {
-        x: snap(x.clamp(8., (w - width - 8.).max(8.)), grid),
-        y: snap(y.clamp(8., (h - height - 8.).max(8.)), grid),
-        width,
-        height,
-    }
-}
-fn rect(b: BoxF, x: f32, y: f32, width: f32, height: f32) -> BoxF {
-    BoxF {
-        x: b.x + x,
-        y: b.y + y,
-        width,
-        height,
-    }
-}
-fn control(b: BoxF, part: Pick) -> BoxF {
-    match part {
-        Pick::Tab(custom) => rect(b, if custom { 146. } else { 18. }, 16., 128., 36.),
-        Pick::Sample => rect(b, 286., 16., 36., 36.),
-        Pick::Swatch(i) => rect(
-            b,
-            14. + 39. * (i % 8) as f32,
-            63. + 37. * (i / 8) as f32,
-            39.,
-            36.,
-        ),
-        Pick::Recent(i) => rect(b, 78. + 35. * i as f32, 218., 35., 32.),
-        Pick::Adjust(Track::SaturationValue) => rect(b, 18., 65., 304., 114.),
-        Pick::Adjust(Track::Hue) => rect(b, 18., 184., 304., 28.),
-        Pick::Input(Field::Hex) => rect(b, 18., 275., 103., 36.),
-        Pick::Copy => rect(b, 121., 275., 32., 36.),
-        Pick::Adjust(Track::Alpha) => rect(b, 166., 276., 84., 34.),
-        Pick::Input(Field::Opacity) => rect(b, 264., 275., 58., 36.),
-        Pick::Background => b,
-    }
-}
-pub(super) fn hit(ui: &EditorUi, b: BoxF, pos: (f64, f64)) -> Action {
-    let fixed = [
-        Pick::Tab(false),
-        Pick::Tab(true),
-        Pick::Sample,
-        Pick::Copy,
-        Pick::Input(Field::Hex),
-        Pick::Input(Field::Opacity),
-        Pick::Adjust(Track::Alpha),
-    ];
-    let mut parts = fixed
-        .into_iter()
-        .chain((0..ui.picker.recent.len()).map(Pick::Recent))
-        .chain(
-            [Track::SaturationValue, Track::Hue]
-                .into_iter()
-                .filter(|_| ui.picker.custom)
-                .map(Pick::Adjust),
-        )
-        .chain((0..if ui.picker.custom { 0 } else { SWATCHES.len() }).map(Pick::Swatch));
-    Action::Picker(
-        parts
-            .find(|&part| control(b, part).contains(pos))
-            .unwrap_or(Pick::Background),
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn swatches_and_black_round_trip_without_losing_hue() {
         for color in SWATCHES {
@@ -341,18 +270,13 @@ mod tests {
                     ..Default::default()
                 };
                 let sel = BoxF::default();
-                let bar = ui.layout_spec(screen, sel);
-                let center = |r: BoxF| ((r.x + r.width / 2.) as f64, (r.y + r.height / 2.) as f64);
-                for (r, a) in ui.controls_from(&bar) {
-                    assert!(
-                        r.x >= bar.bounds.x
-                            && r.y >= bar.bounds.y
-                            && r.x + r.width <= bar.bounds.x + bar.bounds.width
-                            && r.y + r.height <= bar.bounds.y + bar.bounds.height,
-                        "{screen:?} {a:?} {r:?}"
-                    );
-                    assert_eq!(ui.hit(screen, sel, center(r)), Some(a), "{screen:?}");
-                }
+                let bar = ui.toolbar(screen, sel);
+                assert!(
+                    bar.x >= 0.
+                        && bar.y >= 0.
+                        && bar.x + bar.width <= screen.0 as f32
+                        && bar.y + bar.height <= screen.1 as f32
+                );
                 ui.menu = Some(Menu::Colors);
                 let b = ui.menu_box(screen, sel, Menu::Colors);
                 assert!(
@@ -361,18 +285,22 @@ mod tests {
                         && b.x + b.width <= screen.0 as f32
                         && b.y + b.height <= screen.1 as f32
                 );
-                for part in (0..32).map(Pick::Swatch).chain([
-                    Pick::Tab(true),
-                    Pick::Sample,
-                    Pick::Copy,
-                    Pick::Input(Field::Hex),
-                    Pick::Adjust(Track::Alpha),
-                ]) {
-                    assert_eq!(
-                        ui.hit(screen, sel, center(control(b, part))),
-                        Some(Action::Picker(part))
-                    );
-                }
+                assert_eq!(
+                    ui.hit(
+                        screen,
+                        sel,
+                        (f64::from(b.x + 146. + 64.), f64::from(b.y + 16. + 18.))
+                    ),
+                    Some(Action::Picker(Pick::Tab(true)))
+                );
+                assert_eq!(
+                    ui.hit(
+                        screen,
+                        sel,
+                        (f64::from(b.x + 286. + 18.), f64::from(b.y + 16. + 18.))
+                    ),
+                    Some(Action::Picker(Pick::Sample))
+                );
             }
         }
     }

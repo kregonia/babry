@@ -1,7 +1,8 @@
 //! 文字识别浮层。选择范围是原字符串的 UTF-8 字节位置，与显示折行无关。
-use super::{BoxF, Fonts, Painter, UiPalette};
+use super::{Backdrop, BoxF, EditorUi, Fonts, UiPalette, painter};
 use crate::ocr_text::Reading;
 use std::{collections::HashMap, ops::Range, time::Instant};
+use tiny_skia::Transform;
 
 const SIZE: f32 = 16.;
 const LINE: f32 = 26.;
@@ -287,7 +288,20 @@ impl Panel {
         )
     }
 
-    pub(super) fn draw(&self, p: &mut Painter<'_>, fonts: &mut Fonts, dark: bool, pointer: Point) {
+    pub(super) fn draw(
+        &self,
+        bytes: &mut [u8],
+        size: (u32, u32),
+        transform: Transform,
+        ui: &EditorUi,
+        fonts: &mut Fonts,
+        backdrop: Option<Backdrop<'_>>,
+    ) -> Result<(), String> {
+        let dark = ui.dark;
+        let pointer = ui.pointer;
+        ui.hud
+            .draw_panel(bytes, size, transform, self.bounds, 15., dark, backdrop)?;
+        let mut p = painter(bytes, size, transform)?;
         let pal = UiPalette::for_mode(dark);
         let b = self.bounds;
         let right = b.x + b.width;
@@ -304,17 +318,6 @@ impl Panel {
         } else {
             [183, 237, 215, 255]
         };
-        p.shadow(b, 15.);
-        p.rect(
-            b,
-            15.,
-            if dark {
-                [27, 32, 42, 255]
-            } else {
-                [252, 253, 255, 255]
-            },
-        );
-        p.border(b, 15., pal.panel_outer_border, 1.);
         p.icon(
             "ocr",
             BoxF {
@@ -458,6 +461,7 @@ impl Panel {
                 _ => {}
             }
         }
+        Ok(())
     }
 }
 

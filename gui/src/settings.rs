@@ -48,6 +48,21 @@ fn read_appearance(doc: &DocumentMut) -> Result<Appearance, String> {
     }
 }
 
+/// 读取 `[gui].theme` 配置；缺失时默认为 `"default"`。
+fn read_theme(doc: &DocumentMut) -> Result<String, String> {
+    let Some(gui) = doc.get("gui") else {
+        return Ok("default".into());
+    };
+    let table = gui.as_table_like().ok_or("[gui] 必须是配置表")?;
+    match table.get("theme") {
+        None => Ok("default".into()),
+        Some(item) => item
+            .as_str()
+            .ok_or_else(|| "gui.theme 必须是字符串".to_string())
+            .and_then(config::validate_theme_id),
+    }
+}
+
 /// 读取 `[font]` 配置；缺失时均为跟随系统。
 fn read_font(doc: &DocumentMut) -> Result<FontConfig, String> {
     let Some(font) = doc.get("font") else {
@@ -80,6 +95,7 @@ fn read_font(doc: &DocumentMut) -> Result<FontConfig, String> {
 #[derive(Clone, PartialEq)]
 pub struct Values {
     pub appearance: Appearance,
+    pub theme: String,
     pub font: FontConfig,
     pub dir: Option<String>,
     pub niri: NiriConfig,
@@ -128,6 +144,7 @@ impl Settings {
         let (niri, tools, ocr) = config::validate_file(&path)?;
         let original = Values {
             appearance: read_appearance(&doc)?,
+            theme: read_theme(&doc)?,
             font: read_font(&doc)?,
             dir: doc
                 .get("save_dir")
@@ -199,6 +216,9 @@ impl Settings {
                 "appearance",
                 Value::from(b.appearance.key()),
             )?;
+        }
+        if b.theme != a.theme {
+            set(&mut doc, &["gui"], "theme", Value::from(b.theme.as_str()))?;
         }
         for (key, before, after) in [
             ("en", &a.font.en, &b.font.en),
@@ -682,6 +702,25 @@ status_command = "systemctl --user is-active --quiet example-ocr"
         assert!(p.save().is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "# external\n");
         fs::write(&path, "???").unwrap();
+        assert!(Settings::load(path).is_err());
+    }
+
+    #[test]
+    fn theme_is_validated_and_patched_only_when_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut s = Settings::load(path.clone()).unwrap();
+        assert_eq!(s.draft.theme, "default");
+
+        s.draft.theme = "flat-hud".into();
+        s.save().unwrap();
+        let reloaded = Settings::load(path.clone()).unwrap();
+        assert_eq!(reloaded.draft.theme, "flat-hud");
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("theme = \"flat-hud\""), "{text}");
+
+        fs::write(&path, "[gui]\ntheme = '../escape'\n").unwrap();
         assert!(Settings::load(path).is_err());
     }
 }

@@ -94,15 +94,7 @@ fn run() -> Result<(), String> {
         return Err("找不到 Wayland 或 X11 显示会话".into());
     }
     let _ = babry::desktop::ensure_installed();
-    let native = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("babry");
-    if !native.is_file() {
-        return Err(format!(
-            "请将 babry 和 babry-gui 放在同一目录：{}",
-            native.display()
-        ));
-    }
+    let native = resolve_babry_exe()?;
     let Some((_lease, listener)) = presentation::open_panel(settings)? else {
         return Ok(());
     };
@@ -212,4 +204,31 @@ fn run() -> Result<(), String> {
         return Err(format!("无法启动原生 Babry: {e}"));
     }
     Ok(())
+}
+
+fn resolve_babry_exe() -> Result<std::path::PathBuf, String> {
+    if let Some(path) = std::env::var_os("BABRY_EXE")
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        && path.is_file()
+    {
+        return Ok(path);
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let sibling = exe.with_file_name("babry");
+    if sibling.is_file() {
+        return Ok(sibling);
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("babry");
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(format!(
+        "请将 babry 和 babry-gui 放在同一目录，或通过 BABRY_EXE 指定主程序：{}",
+        sibling.display()
+    ))
 }

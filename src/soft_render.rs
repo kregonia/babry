@@ -188,10 +188,11 @@ fn canvas_regions(core: &mut Core, screen: RectPx) -> Vec<RectPx> {
     let scale = core.scale();
     let selected = core.ui_selection();
     let ui = &core.ui;
+    let margin = ui.hud.shadow_margin();
     let mut regions = vec![core.window];
     let mut add = |b: BoxF| {
         // 含阴影、磨砂玻璃的背景采样范围。
-        let pad = (native_ui::SHADOW_MARGIN * scale + 32.).ceil() as i32;
+        let pad = (margin * scale + 32.).ceil() as i32;
         let x = (b.x * scale).floor() as i32 - pad;
         let y = (b.y * scale).floor() as i32 - pad;
         let right = ((b.x + b.width) * scale).ceil() as i32 + pad;
@@ -213,7 +214,7 @@ fn canvas_regions(core: &mut Core, screen: RectPx) -> Vec<RectPx> {
         add(box_);
     }
     if let Some((text, _)) = ui.active_banner() {
-        add(native_ui::banner_box(
+        add(ui.hud.banner_box(
             core.logical,
             text,
             &mut core.fonts,
@@ -396,7 +397,7 @@ pub fn render_buffer(
                 }
             }
         }
-        let border_color = native_ui::selection_border(core.ui.dark);
+        let border_color = core.ui.hud.selection_border(core.ui.dark);
         let glow_color = [border_color[0], border_color[1], border_color[2], 52];
         let glow = (5.0 * scale).round().max(2.0);
         let glow_half = glow / 2.0;
@@ -420,8 +421,10 @@ pub fn render_buffer(
         }
         // 长图画布的窗口不能拉伸，不显示手柄。
         if !core.canvas {
-            for handle in native_ui::handle_boxes(s) {
-                native_ui::draw_handle(frame, size, transform, handle, core.ui.dark)?;
+            for handle in core.ui.hud.handle_boxes(s) {
+                core.ui
+                    .hud
+                    .draw_handle(frame, size, transform, handle, core.ui.dark)?;
             }
         }
     }
@@ -443,6 +446,7 @@ pub fn render_buffer(
     let logical = core.logical;
     if let (Some(layout), Some(page)) = (core.overview(), &core.preview) {
         native_ui::overview::draw(
+            &core.ui.hud,
             frame,
             size,
             transform,
@@ -457,12 +461,11 @@ pub fn render_buffer(
     let label = core.selection_label();
     let ui = &core.ui;
     let fonts = &mut core.fonts;
-    let bg = Some(Backdrop::LiveFrame);
+    let bg = ui.hud.needs_backdrop().then_some(Backdrop::LiveFrame);
     if let Some((text, snapped)) = label {
         let b = native_ui::selection_label_box(s, &text, fonts, ui, logical);
-        native_ui::draw_label(
-            frame, size, transform, b, &text, fonts, bg, ui.dark, snapped,
-        )?;
+        ui.hud
+            .draw_label(frame, size, transform, b, &text, fonts, bg, ui.dark, snapped)?;
     }
     if ui.editing && !ui.picker.sampling {
         native_ui::draw_toolbar(frame, size, transform, logical, s, ui, fonts, bg)?;
@@ -474,8 +477,9 @@ pub fn render_buffer(
         }
     }
     if let Some((message, kind)) = ui.active_banner() {
-        let b: BoxF = native_ui::banner_box(logical, message, fonts, ui.grid);
-        native_ui::draw_notice(frame, size, transform, b, message, kind, fonts, bg, ui.dark)?;
+        let b: BoxF = ui.hud.banner_box(logical, message, fonts, ui.grid);
+        ui.hud
+            .draw_notice(frame, size, transform, b, message, kind, fonts, bg, ui.dark)?;
     }
     if let Some(i) = slot {
         cache.slots[i] = Some(current.clone());
@@ -493,7 +497,7 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
     let scale = core.scale();
     let transform = Transform::from_scale(scale, scale);
     let s = core.ui_selection();
-    let border_color = native_ui::selection_border(core.ui.dark);
+    let border_color = core.ui.hud.selection_border(core.ui.dark);
     {
         let mut target = PixmapMut::from_bytes(frame, size.0, size.1).ok_or("帧尺寸无效")?;
         // 边框整体放在选区外侧，并留出 1 个逻辑像素间隙，分数缩放下也不会被截到。
@@ -514,8 +518,10 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
     let logical = core.logical;
     let dark = core.ui.dark;
     let grid = core.ui.grid;
+    let margin = core.ui.hud.shadow_margin();
     if let (Some(layout), Some(page)) = (core.overview(), &core.preview) {
         native_ui::overview::draw(
+            &core.ui.hud,
             frame,
             size,
             transform,
@@ -526,11 +532,11 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
             dark,
             &mut core.fonts,
         )?;
-        clear_overlap(frame, size, core.selection, layout.panel, scale);
+        clear_overlap(frame, size, core.selection, layout.panel, scale, margin);
     }
     let fonts = &mut core.fonts;
-    let label = native_ui::label_box(s, &core.capture_status, fonts, grid);
-    native_ui::draw_label(
+    let label = core.ui.hud.label_box(s, &core.capture_status, fonts, grid);
+    core.ui.hud.draw_label(
         frame,
         size,
         transform,
@@ -543,7 +549,7 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
     )?;
     // 文字宽度变化也会改变阴影。即使只有几行进入截图，固定标题栏
     // 的逐行比较也会失效。标签没有可用位置时优先保证取帧区域透明。
-    clear_overlap(frame, size, core.selection, label, scale);
+    clear_overlap(frame, size, core.selection, label, scale, margin);
     native_ui::draw_toolbar(frame, size, transform, logical, s, &core.ui, fonts, None)?;
     let toolbar = core.ui.toolbar(logical, s);
     // 用户可将停止按钮拖进区域，此时必须保留按钮本体。
@@ -552,14 +558,21 @@ fn render_capture(frame: &mut [u8], size: (u32, u32), core: &mut Core) -> Result
         || toolbar.x + toolbar.width <= s.x
         || toolbar.x >= s.x + s.width
     {
-        clear_overlap(frame, size, core.selection, toolbar, scale);
+        clear_overlap(frame, size, core.selection, toolbar, scale, margin);
     }
     Ok(())
 }
 
 /// 只处理控件周围可能越界的像素，避免额外清空整个选区。
-fn clear_overlap(frame: &mut [u8], size: (u32, u32), selection: RectPx, panel: BoxF, scale: f32) {
-    let pad = native_ui::SHADOW_MARGIN + 8.;
+fn clear_overlap(
+    frame: &mut [u8],
+    size: (u32, u32),
+    selection: RectPx,
+    panel: BoxF,
+    scale: f32,
+    margin: f32,
+) {
+    let pad = margin + 8.;
     let panel = RectPx::new(
         ((panel.x - pad) * scale).floor() as i32,
         ((panel.y - pad) * scale).floor() as i32,

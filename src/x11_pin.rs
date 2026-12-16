@@ -5,11 +5,11 @@ use babry::{
     compositor::{self, OutputInfo},
     core::RectPx,
     font::Fonts,
+    hud::LoadedHud,
     native_pin::{
         MENU_ITEMS, PinShortcut, notify, save_as, save_to_default_dir, shortcut_for, spawn_edit,
         write_shm_temp_png,
     },
-    native_ui,
     shm_image::ShmImage,
     x11,
 };
@@ -178,6 +178,7 @@ pub fn run_prepared(
     conn.map_window(window).map_err(|e| e.to_string())?;
     let mut surface = Surface::new(&conn, window, size)?;
     let mut fonts = Fonts::from_system_config();
+    let hud = LoadedHud::from_system_config();
     let dark = babry::config::resolve_appearance()
         .map(|a| a.is_dark())
         .unwrap_or(true);
@@ -349,7 +350,7 @@ pub fn run_prepared(
                     }
                 }
                 Event::ButtonPress(b) if in_menu(b.event, &menu) => {
-                    let index = native_ui::context_hit(
+                    let index = hud.context_hit(
                         MENU_ITEMS.len(),
                         (f64::from(b.event_x), f64::from(b.event_y)),
                     );
@@ -385,13 +386,13 @@ pub fn run_prepared(
                 }
                 Event::MotionNotify(m) if in_menu(m.event, &menu) => {
                     if let Some(open) = menu.as_mut() {
-                        let hover = native_ui::context_hit(
+                        let hover = hud.context_hit(
                             MENU_ITEMS.len(),
                             (f64::from(m.event_x), f64::from(m.event_y)),
                         );
                         if hover != open.hover {
                             open.hover = hover;
-                            draw_menu(&conn, open, &mut fonts, dark)?;
+                            draw_menu(&conn, open, &hud, &mut fonts, dark)?;
                         }
                     }
                 }
@@ -418,7 +419,7 @@ pub fn run_prepared(
                     3 => {
                         // 右键打开菜单，避免一次误触就关闭贴图。
                         close_menu(&mut menu);
-                        let (w, h) = native_ui::context_menu_size(MENU_ITEMS.len());
+                        let (w, h) = hud.context_menu_size(MENU_ITEMS.len());
                         let rect = RectPx::new(
                             i32::from(b.root_x).min(output.x + output.width as i32 - w as i32),
                             i32::from(b.root_y).min(output.y + output.height as i32 - h as i32),
@@ -432,7 +433,7 @@ pub fn run_prepared(
                             surface: Surface::new(&conn, menu_window, (rect.width, rect.height))?,
                             hover: None,
                         };
-                        draw_menu(&conn, &mut open, &mut fonts, dark)?;
+                        draw_menu(&conn, &mut open, &hud, &mut fonts, dark)?;
                         menu = Some(open);
                     }
                     4 | 5 => {
@@ -565,6 +566,7 @@ fn draw_pin_border(target: &mut tiny_skia::PixmapMut<'_>, width: u32, height: u3
 fn draw_menu(
     conn: &x11rb::rust_connection::RustConnection,
     menu: &mut Menu,
+    hud: &LoadedHud,
     fonts: &mut Fonts,
     dark: bool,
 ) -> Result<(), String> {
@@ -579,7 +581,7 @@ fn draw_menu(
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.copy_from_slice(&bg);
     }
-    native_ui::draw_context_menu(
+    hud.draw_context_menu(
         bytes,
         size,
         Transform::identity(),
