@@ -184,7 +184,7 @@ babry --standalone --output DP-1 --save-dir ./screenshots
 BABRY_SAVE_DIR=~/Pictures/Babry babry
 ```
 
-优先级为 **`--save-dir` → `BABRY_SAVE_DIR` → 配置文件 `save_dir` → `XDG_PICTURES_DIR` → `~/Pictures`**。配置值支持 `~/`、`$HOME/`、`${HOME}/`；配置中的相对路径以配置文件所在目录为基准，命令行和环境变量中的相对路径以本次调用的工作目录为基准。目录只在实际导出时创建；创建或写入失败会报告错误并保留编辑窗口。
+优先级为 **`--save-dir` → `BABRY_SAVE_DIR` → 配置文件 `save_dir` → `XDG_PICTURES_DIR` → `~/Pictures`**。配置值支持 `~/`、`$HOME/`、`${HOME}/`；配置中的相对路径以配置文件所在目录为基准，命令行和环境变量中的相对路径以本次调用的工作目录为基准。目录只在实际导出时创建；创建或写入失败会报告错误并保留编辑窗口。保存目录支持日期占位符 `%Y`（年）、`%y`（两位年）、`%m`（月）、`%d`（日）、`%H`（时）、`%M`（分）、`%S`（秒）与 `%%`（字面 `%`），在每次截图请求时按本地时间展开；未知占位符保持原样。例如 `save_dir = "~/Pictures/Screenshots/%Y-%m-%d"` 可按天分类保存，`--save-dir` 与 `BABRY_SAVE_DIR` 同样支持。
 
 后台模式每次截图由调用端重新读取配置并传递保存目录，修改配置无需重启后台，临时 `--save-dir` 不会改变后续截图的默认目录。截图命令本身不写配置；在图形设置中明确保存才会创建或更新文件。
 
