@@ -689,13 +689,13 @@ impl Center {
                             div()
                                 .h(px(5.))
                                 .w_full()
-                                .rounded_full()
+                                .rounded(rad_pill())
                                 .bg(rgb(t.control))
                                 .child(
                                     div()
                                         .h_full()
                                         .w(gpui::relative(fraction.clamp(0., 1.)))
-                                        .rounded_full()
+                                        .rounded(rad_pill())
                                         .bg(rgb(t.accent)),
                                 ),
                         ),
@@ -897,7 +897,7 @@ impl Center {
                 hot(format!("device-{}", device.key()), t)
                     .flex()
                     .items_center()
-                    .rounded_full()
+                    .rounded(rad_pill())
                     .gap(px(5.))
                     .px(px(7.))
                     .h(px(28.))
@@ -905,14 +905,14 @@ impl Center {
                     .child(
                         div()
                             .size(px(11.))
-                            .rounded_full()
+                            .rounded(rad_pill())
                             .border_1()
                             .border_color(rgb(if on { t.accent } else { t.muted }))
                             .flex()
                             .items_center()
                             .justify_center()
                             .when(on, |d| {
-                                d.child(div().rounded_full().size(px(7.)).bg(rgb(t.accent)))
+                                d.child(div().rounded(rad_pill()).size(px(7.)).bg(rgb(t.accent)))
                             }),
                     )
                     .child(

@@ -119,7 +119,7 @@ pub fn tool_sample(key: &'static str, value: u32, t: Theme) -> Div {
         .justify_center()
         .overflow_hidden()
         .h(px(38.))
-        .rounded(px(10.))
+        .rounded(crate::design::rad(10.))
         .border_1()
         .border_color(rgb(t.line))
         .bg(rgb(t.hue(0xedf5ff, 0x192332)))

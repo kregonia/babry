@@ -299,8 +299,10 @@ impl Panel {
     ) -> Result<(), String> {
         let dark = ui.dark;
         let pointer = ui.pointer;
+        let sharp = ui.hud.is_sharp();
+        let rad = |r: f32| if sharp { 0. } else { r };
         ui.hud
-            .draw_panel(bytes, size, transform, self.bounds, 15., dark, backdrop)?;
+            .draw_panel(bytes, size, transform, self.bounds, rad(15.), dark, backdrop)?;
         let mut p = painter(bytes, size, transform)?;
         let pal = UiPalette::for_mode(dark);
         let b = self.bounds;
@@ -308,16 +310,40 @@ impl Panel {
         let bottom = b.y + b.height;
         let left = b.x + PAD;
         let selected = self.selection();
-        let accent = if dark {
+        let theme_accent = ui.hud.selection_border(dark);
+        let accent = if sharp {
+            theme_accent
+        } else if dark {
             [131, 226, 192, 255]
         } else {
             [24, 119, 93, 255]
         };
-        let highlight = if dark {
+        let highlight = if sharp {
+            [theme_accent[0], theme_accent[1], theme_accent[2], if dark { 76 } else { 52 }]
+        } else if dark {
             [43, 100, 89, 255]
         } else {
             [183, 237, 215, 255]
         };
+        let copy_bg = |hover: bool| {
+            if sharp {
+                if hover {
+                    [
+                        theme_accent[0].saturating_sub(18),
+                        theme_accent[1].saturating_sub(18),
+                        theme_accent[2].saturating_sub(18),
+                        255,
+                    ]
+                } else {
+                    theme_accent
+                }
+            } else if hover {
+                pal.snapped_top
+            } else {
+                pal.snapped_bottom
+            }
+        };
+        let copy_ink = if sharp { [255, 255, 255, 255] } else { pal.snapped_text };
         p.icon(
             "ocr",
             BoxF {
@@ -349,7 +375,7 @@ impl Panel {
                         width: width(&text[start..end]),
                         height: LINE,
                     },
-                    3.,
+                    rad(3.),
                     highlight,
                 );
             }
@@ -368,7 +394,7 @@ impl Panel {
                     width: 4.,
                     height,
                 },
-                2.,
+                rad(2.),
                 pal.slider_track,
             );
         }
@@ -390,15 +416,7 @@ impl Panel {
             let hover = r.contains(pointer);
             match action {
                 Hit::Copy => {
-                    p.rect(
-                        r,
-                        9.,
-                        if hover {
-                            pal.snapped_top
-                        } else {
-                            pal.snapped_bottom
-                        },
-                    );
+                    p.rect(r, rad(9.), copy_bg(hover));
                     p.icon(
                         "copy",
                         BoxF {
@@ -406,7 +424,7 @@ impl Panel {
                             x: r.x + 12.,
                             ..r.inset(8.)
                         },
-                        pal.snapped_text,
+                        copy_ink,
                     );
                     p.text(
                         fonts,
@@ -418,18 +436,18 @@ impl Panel {
                         r.x + 35.,
                         r.y + 6.5,
                         14.,
-                        pal.snapped_text,
+                        copy_ink,
                     );
                 }
                 Hit::Close => {
                     if hover {
-                        p.rect(r, 8., pal.hover_bg);
+                        p.rect(r, rad(8.), pal.hover_bg);
                     }
                     p.icon("cancle", r.inset(7.), pal.muted);
                 }
                 Hit::Toggle if self.reading.original.is_some() => {
                     if hover {
-                        p.rect(r, 8., pal.hover_bg);
+                        p.rect(r, rad(8.), pal.hover_bg);
                     }
                     p.text(fonts, "合并断行", r.x + 6., r.y + 6., 13., pal.muted);
                     let x = r.x + 68.;
@@ -440,7 +458,7 @@ impl Panel {
                             width: 30.,
                             height: 16.,
                         },
-                        8.,
+                        rad(8.),
                         if self.raw { pal.slider_track } else { accent },
                     );
                     p.rect(
@@ -450,8 +468,8 @@ impl Panel {
                             width: 12.,
                             height: 12.,
                         },
-                        6.,
-                        if dark && !self.raw {
+                        rad(6.),
+                        if !sharp && dark && !self.raw {
                             pal.active_ink
                         } else {
                             [255; 4]

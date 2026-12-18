@@ -6,6 +6,10 @@
 # 相对路径以本配置文件所在目录为基准。
 save_dir = "~/Pictures/Babry"
 
+# 保存到磁盘的图片格式。复制、贴图内部临时文件与 OCR 始终使用 PNG。
+# save_format = "png"  # png（默认）/ jxl / jpg
+# 注：保存为 jxl 需要 cjxl (libjxl) 或 ImageMagick；保存为 jpg 需要 cjpeg (libjpeg-turbo) 或 ImageMagick。
+
 # 显式保存 PNG 的无损压缩等级。复制、贴图与 OCR 始终使用 fast。
 # png_compression = "balanced"  # fast（较快）/ balanced（默认）/ high（较小）
 

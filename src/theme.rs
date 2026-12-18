@@ -81,6 +81,26 @@ fn sibling_gui_exe() -> Result<PathBuf, String> {
     Ok(exe.with_file_name("babry-gui"))
 }
 
+fn push_exe_theme_dirs(dirs: &mut Vec<PathBuf>, exe: &Path) {
+    let Some(bin_dir) = exe.parent() else {
+        return;
+    };
+    let mut push = |p: PathBuf| {
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    };
+    push(bin_dir.join("themes"));
+    if let Some(prefix_dir) = bin_dir.parent() {
+        // 第三方或独立主题控制台通常位于 <prefix>/themes/<id>/console，直接纳入兄弟主题目录。
+        if prefix_dir.file_name().is_some_and(|n| n == "themes") {
+            push(prefix_dir.to_path_buf());
+        }
+        push(prefix_dir.join("themes"));
+        push(prefix_dir.join("share/babry/themes"));
+    }
+}
+
 pub fn search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(raw) = env::var("BABRY_THEME_DIR") {
@@ -110,14 +130,14 @@ pub fn search_dirs() -> Vec<PathBuf> {
     {
         dirs.push(xdg_data.join("babry/themes"));
     }
-    if let Ok(exe) = env::current_exe()
-        && let Some(bin_dir) = exe.parent()
+    if let Some(babry_exe) = env::var_os("BABRY_EXE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
     {
-        dirs.push(bin_dir.join("themes"));
-        if let Some(prefix_dir) = bin_dir.parent() {
-            dirs.push(prefix_dir.join("themes"));
-            dirs.push(prefix_dir.join("share/babry/themes"));
-        }
+        push_exe_theme_dirs(&mut dirs, &babry_exe);
+    }
+    if let Ok(exe) = env::current_exe() {
+        push_exe_theme_dirs(&mut dirs, &exe);
     }
     dirs.push(PathBuf::from("/usr/local/share/babry/themes"));
     dirs.push(PathBuf::from("/usr/share/babry/themes"));
@@ -335,5 +355,16 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "default");
         assert!(list[0].builtin);
+    }
+
+    #[test]
+    fn theme_console_exe_discovers_sibling_themes() {
+        let mut dirs = Vec::new();
+        push_exe_theme_dirs(&mut dirs, Path::new("/opt/babry/themes/snipaste/console"));
+        assert!(dirs.contains(&PathBuf::from("/opt/babry/themes")));
+
+        let mut host_dirs = Vec::new();
+        push_exe_theme_dirs(&mut host_dirs, Path::new("/opt/babry/babry"));
+        assert!(host_dirs.contains(&PathBuf::from("/opt/babry/themes")));
     }
 }

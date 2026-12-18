@@ -29,7 +29,18 @@ pub struct Theme {
     pub on_green_tint: u32,
     pub warn: u32,
 }
+pub const SHARP: bool = cfg!(feature = "snipaste");
+
+/// 统一圆角令牌：默认主题保持柔润圆角，Snipaste 主题全程 0px 锐利直角。
+pub fn rad(radius: f32) -> gpui::Pixels {
+    if SHARP { px(0.) } else { px(radius) }
+}
+pub fn rad_pill() -> gpui::Pixels {
+    if SHARP { px(0.) } else { px(9999.) }
+}
+
 impl Theme {
+    #[cfg(not(feature = "snipaste"))]
     pub const LIGHT: Self = Self {
         dark: false,
         rail: 0xedf4fc,
@@ -53,6 +64,7 @@ impl Theme {
         on_green_tint: 0x124730,
         warn: 0xb5486e,
     };
+    #[cfg(not(feature = "snipaste"))]
     pub const DARK: Self = Self {
         dark: true,
         rail: 0x181f2a,
@@ -75,6 +87,54 @@ impl Theme {
         green_tint: 0x193f31,
         on_green_tint: 0xc2f7dc,
         warn: 0xf59bb8,
+    };
+    #[cfg(feature = "snipaste")]
+    pub const LIGHT: Self = Self {
+        dark: false,
+        rail: 0xf2f4f7,
+        paper: 0xf8f9fa,
+        surface: 0xffffff,
+        ink: 0x242830,
+        muted: 0x646e7d,
+        line: 0xc8cdd4,
+        control: 0xebeff3,
+        hover: 0xe2ebf6,
+        accent: 0x2080f0,
+        accent_hover: 0x1870d8,
+        tint: 0xe1eefd,
+        on_tint: 0x145cb3,
+        on_accent: 0xffffff,
+        pink: 0xc94f6d,
+        pink_tint: 0xfbe8ed,
+        on_pink_tint: 0x7c233a,
+        green: 0x249e56,
+        green_tint: 0xe1f4e8,
+        on_green_tint: 0x145c32,
+        warn: 0xd63434,
+    };
+    #[cfg(feature = "snipaste")]
+    pub const DARK: Self = Self {
+        dark: true,
+        rail: 0x1e2024,
+        paper: 0x222428,
+        surface: 0x2a2d33,
+        ink: 0xeceff4,
+        muted: 0x9aa0ab,
+        line: 0x424750,
+        control: 0x333740,
+        hover: 0x3a404b,
+        accent: 0x3b9eff,
+        accent_hover: 0x57aeff,
+        tint: 0x1d354d,
+        on_tint: 0x9ad0ff,
+        on_accent: 0x0b1d30,
+        pink: 0xf07a94,
+        pink_tint: 0x44232c,
+        on_pink_tint: 0xffd1dc,
+        green: 0x3ec477,
+        green_tint: 0x1c3a29,
+        on_green_tint: 0xa6efc4,
+        warn: 0xf05252,
     };
     pub fn system(a: WindowAppearance) -> Self {
         if matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark) {
@@ -131,7 +191,7 @@ pub fn group(t: Theme) -> Div {
     col()
         .flex_none()
         .w_full()
-        .rounded(px(14.))
+        .rounded(rad(14.))
         .border_1()
         .border_color(rgb(t.line))
         .bg(rgb(t.surface))
@@ -166,7 +226,7 @@ pub fn tile_tinted(icon: Icon, bg: u32, fg: u32) -> Div {
         .flex_none()
         .justify_center()
         .size(px(30.))
-        .rounded(px(9.))
+        .rounded(rad(9.))
         .bg(rgb(bg))
         .child(icon.draw(15., fg))
 }
@@ -204,10 +264,11 @@ pub fn button(
         .items_center()
         .justify_center()
         .flex_none()
-        .rounded_full()
+        .rounded(rad_pill())
         .h(px(28.))
         .px(px(13.))
         .bg(rgb(if primary { t.accent } else { t.control }))
+        .when(SHARP && !primary, |s| s.border_color(rgb(t.line)))
         .hover(move |s| s.bg(rgb(if primary { t.accent_hover } else { t.hover })))
         .child(text(title, 12., if primary { t.on_accent } else { t.ink }).whitespace_nowrap())
         .on_click(f)
@@ -224,7 +285,7 @@ pub fn icon_button(
         .justify_center()
         .items_center()
         .size(px(26.))
-        .rounded_full()
+        .rounded(rad_pill())
         .hover(move |s| s.bg(rgb(t.hover)))
         .child(icon.draw(14., t.muted))
         .on_click(f)
@@ -234,7 +295,8 @@ pub fn cluster(t: Theme) -> Div {
         .flex_none()
         .bg(rgb(t.control))
         .p(px(2.))
-        .rounded_full()
+        .rounded(rad_pill())
+        .when(SHARP, |s| s.border_1().border_color(rgb(t.line)))
         .gap(px(2.))
 }
 pub fn segment(
@@ -250,10 +312,22 @@ pub fn segment(
         .justify_center()
         .h(px(22.))
         .px(px(9.))
-        .rounded_full()
-        .when(on, |s| s.bg(rgb(t.surface)).shadow_sm())
+        .rounded(rad_pill())
+        .when(on && !SHARP, |s| s.bg(rgb(t.surface)).shadow_sm())
+        .when(on && SHARP, |s| s.bg(rgb(t.accent)))
         .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
-        .child(text(name, 12., if on { t.ink } else { t.muted }).whitespace_nowrap())
+        .child(
+            text(
+                name,
+                12.,
+                if on {
+                    if SHARP { t.on_accent } else { t.ink }
+                } else {
+                    t.muted
+                },
+            )
+            .whitespace_nowrap(),
+        )
         .on_click(f)
 }
 pub fn toggle(
@@ -269,20 +343,20 @@ pub fn toggle(
         .justify_center()
         .w(px(40.))
         .h(px(28.))
-        .rounded_full()
+        .rounded(rad_pill())
         .child(
             row()
                 .w(px(36.))
                 .h(px(20.))
                 .px(px(2.))
-                .rounded_full()
+                .rounded(rad_pill())
                 .bg(rgb(if on {
                     t.accent
                 } else {
                     t.hue(0x9aa8ba, 0x526176)
                 }))
                 .when(on, |s| s.justify_end())
-                .child(div().size(px(15.)).rounded_full().bg(rgb(if on {
+                .child(div().size(px(15.)).rounded(rad_pill()).bg(rgb(if on {
                     t.on_accent
                 } else {
                     0xffffff

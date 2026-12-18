@@ -119,7 +119,14 @@ fn run() -> Result<(), String> {
                 WindowOptions {
                     app_id: Some("io.github.kregonia.Babry".into()),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Babry".into()),
+                        title: Some(
+                            if cfg!(feature = "snipaste") {
+                                "Babry · Snipaste 经典"
+                            } else {
+                                "Babry"
+                            }
+                            .into(),
+                        ),
                         ..Default::default()
                     }),
                     window_bounds: Some(WindowBounds::centered(initial_size(cx), cx)),
@@ -215,10 +222,24 @@ fn resolve_babry_exe() -> Result<std::path::PathBuf, String> {
         return Ok(path);
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let sibling = exe.with_file_name("babry");
-    if sibling.is_file() {
-        return Ok(sibling);
+    for candidate in [
+        exe.with_file_name("babry"),
+        exe.parent()
+            .and_then(std::path::Path::parent)
+            .and_then(std::path::Path::parent)
+            .map(|p| p.join("babry"))
+            .unwrap_or_default(),
+        exe.parent()
+            .and_then(std::path::Path::parent)
+            .and_then(std::path::Path::parent)
+            .map(|p| p.join("bin/babry"))
+            .unwrap_or_default(),
+    ] {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
     }
+    let sibling = exe.with_file_name("babry");
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join("babry");

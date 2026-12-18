@@ -5,7 +5,7 @@ use crate::{
     artwork,
     design::*,
     icons::Icon,
-    settings::{self, Appearance, NAMES, Settings},
+    settings::{self, Appearance, ImageFormat, NAMES, Settings},
 };
 use babry::{
     config::{self, NiriBorderWidth, OcrAfterCopy, ToolSizeConfig},
@@ -306,8 +306,11 @@ impl Center {
                 .gap(px(8.))
                 .h(px(32.))
                 .px(px(10.))
-                .rounded_full()
-                .when(on, |s| s.bg(rgb(t.tint)))
+                .rounded(rad_pill())
+                .when(on && !SHARP, |s| s.bg(rgb(t.tint)))
+                .when(on && SHARP, |s| {
+                    s.bg(rgb(t.tint)).border_l_2().border_color(rgb(t.accent))
+                })
                 .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
                 .child(page.icon().draw(16., if on { t.on_tint } else { t.muted }))
                 .child(if on {
@@ -361,7 +364,7 @@ impl Center {
                         div()
                             .flex_none()
                             .size(px(7.))
-                            .rounded_full()
+                            .rounded(rad_pill())
                             .bg(rgb(if self.daemon.1 { t.green } else { t.muted })),
                     )
                     .child(
@@ -418,7 +421,7 @@ impl Center {
                         }
                     }),
                 )
-                .rounded_full()
+                .rounded(rad_pill())
                 .bg(rgb(t.control)),
             )
     }
@@ -510,7 +513,7 @@ impl Center {
             .gap(px(6.))
             .h(px(28.))
             .px(px(11.))
-            .rounded(px(8.))
+            .rounded(rad(8.))
             .bg(rgb(t.surface))
             .border_1()
             .border_color(rgb(if open { t.accent } else { t.line }))
@@ -532,7 +535,7 @@ impl Center {
                 .mb(px(10.))
                 .p(px(6.))
                 .gap(px(2.))
-                .rounded(px(10.))
+                .rounded(rad(10.))
                 .bg(rgb(t.surface))
                 .border_1()
                 .border_color(rgb(t.line))
@@ -547,7 +550,7 @@ impl Center {
                         .gap(px(8.))
                         .px(px(10.))
                         .py(px(6.))
-                        .rounded(px(7.))
+                        .rounded(rad(7.))
                         .when(selected, |s| s.bg(rgb(t.tint)))
                         .when(!selected, |s| s.hover(move |s| s.bg(rgb(t.hover))))
                         .child(
@@ -710,13 +713,39 @@ impl Center {
                             )),
                     ),
             );
+        let format_options = [
+            ("fmt-png", "PNG", ImageFormat::Png),
+            ("fmt-jxl", "JXL", ImageFormat::Jxl),
+            ("fmt-jpg", "JPG", ImageFormat::Jpg),
+        ];
+        let save_format = list_row()
+            .child(tile(Icon::Picture, t))
+            .child(desc("保存格式", "默认保存为 PNG；复制与贴图仍使用 PNG", t))
+            .child(
+                cluster(t).children(format_options.into_iter().map(|(id, name, fmt)| {
+                    segment(
+                        id,
+                        name,
+                        p.draft.save_format == fmt,
+                        t,
+                        cx.listener(move |s, _, _, cx| {
+                            if let Ok(p) = &mut s.model {
+                                p.draft.save_format = fmt;
+                            }
+                            s.changed(cx);
+                        }),
+                    )
+                })),
+            );
         let appearance_group = group(t)
             .child(appearance)
             .when(should_show_theme_switcher(&self.themes), |g| {
                 g.child(divider(t)).child(self.theme_row(p, t, cx))
             })
             .child(divider(t))
-            .child(folder);
+            .child(folder)
+            .child(divider(t))
+            .child(save_format);
         col()
             .gap(px(13.))
             .child(section("外观与存储", appearance_group, t))
@@ -848,12 +877,13 @@ impl Center {
                 let start = b.left() + px(8.);
                 let rect = |x, y, w, h| Bounds::new(point(x, y), size(px(w), px(h)));
                 w.paint_quad(
-                    fill(rect(start, y - px(1.5), width, 3.), rgb(t.control)).corner_radii(px(2.)),
+                    fill(rect(start, y - px(1.5), width, 3.), rgb(t.control))
+                        .corner_radii(rad(2.)),
                 );
                 if f > 0. {
                     w.paint_quad(
                         fill(rect(start, y - px(1.5), width * f, 3.), rgb(t.accent))
-                            .corner_radii(px(2.)),
+                            .corner_radii(rad(2.)),
                     );
                 }
                 w.paint_quad(
@@ -861,7 +891,7 @@ impl Center {
                         rect(start + px(width * f - 5.5), y - px(5.5), 11., 11.),
                         rgb(t.surface),
                     )
-                    .corner_radii(px(6.))
+                    .corner_radii(rad(6.))
                     .border_widths(px(2.))
                     .border_color(rgb(t.accent)),
                 );
@@ -871,7 +901,7 @@ impl Center {
         hot("default-slider", t)
             .h(px(22.))
             .w_full()
-            .rounded(px(5.))
+            .rounded(rad(5.))
             .child(track)
             .on_mouse_down(
                 MouseButton::Left,
@@ -905,7 +935,7 @@ impl Center {
                 .justify_center()
                 .w(px(24.))
                 .h(px(22.))
-                .rounded(px(4.))
+                .rounded(rad(4.))
                 .hover(move |s| s.bg(rgb(t.hover)))
                 .child(icon.draw(12., t.ink))
                 .on_click(cx.listener(move |s, _, _, cx| s.adjust(field, d, cx)))
@@ -962,7 +992,7 @@ impl Center {
                                     .items_center()
                                     .flex_none()
                                     .px(px(8.))
-                                    .rounded_full()
+                                    .rounded(rad_pill())
                                     .bg(rgb(if i == self.tool {
                                         chip_accent
                                     } else {
@@ -1117,7 +1147,7 @@ impl Center {
                             .flex_none()
                             .h(px(28.))
                             .px(px(13.))
-                            .rounded_full()
+                            .rounded(rad_pill())
                             .bg(rgb(t.control))
                             .child(text("保存更改", 12., t.muted)),
                     )

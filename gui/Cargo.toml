@@ -1,8 +1,12 @@
 [package]
 name = "babry-gui"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 publish = false
+
+[features]
+default = []
+snipaste = []
 
 # 单独锁定和构建，不让 GPUI 进入原生截图/后台二进制。
 [dependencies]

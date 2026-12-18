@@ -1,5 +1,5 @@
 //! 只写 UI 实际改动的键。用编辑型 TOML 保留注释、未知配置及图形工具的继承规则。
-pub use babry::config::{Appearance, FontConfig, OcrMirrors};
+pub use babry::config::{Appearance, FontConfig, ImageFormat, OcrMirrors};
 use babry::config::{self, NiriConfig, OcrAfterCopy, ToolSizeConfig, ToolsConfig};
 use std::{
     fs,
@@ -92,11 +92,23 @@ fn read_font(doc: &DocumentMut) -> Result<FontConfig, String> {
     })
 }
 
+/// 读取顶层 `save_format` 配置；缺失时默认为 `png`。
+fn read_save_format(doc: &DocumentMut) -> Result<ImageFormat, String> {
+    match doc.get("save_format") {
+        None => Ok(ImageFormat::default()),
+        Some(item) => item
+            .as_str()
+            .ok_or_else(|| "save_format 必须为 png、jxl 或 jpg".to_string())
+            .and_then(ImageFormat::parse),
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Values {
     pub appearance: Appearance,
     pub theme: String,
     pub font: FontConfig,
+    pub save_format: ImageFormat,
     pub dir: Option<String>,
     pub niri: NiriConfig,
     pub tools: ToolsConfig,
@@ -146,6 +158,7 @@ impl Settings {
             appearance: read_appearance(&doc)?,
             theme: read_theme(&doc)?,
             font: read_font(&doc)?,
+            save_format: read_save_format(&doc)?,
             dir: doc
                 .get("save_dir")
                 .and_then(Item::as_str)
@@ -237,6 +250,9 @@ impl Settings {
                     }
                 }
             }
+        }
+        if b.save_format != a.save_format {
+            set(&mut doc, &[], "save_format", Value::from(b.save_format.key()))?;
         }
         if b.dir != a.dir {
             match &b.dir {
@@ -721,6 +737,31 @@ status_command = "systemctl --user is-active --quiet example-ocr"
         assert!(text.contains("theme = \"flat-hud\""), "{text}");
 
         fs::write(&path, "[gui]\ntheme = '../escape'\n").unwrap();
+        assert!(Settings::load(path).is_err());
+    }
+
+    #[test]
+    fn save_format_defaults_to_png_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut s = Settings::load(path.clone()).unwrap();
+        assert_eq!(s.draft.save_format, ImageFormat::Png);
+
+        s.draft.save_format = ImageFormat::Jxl;
+        s.save().unwrap();
+        let mut reloaded = Settings::load(path.clone()).unwrap();
+        assert_eq!(reloaded.draft.save_format, ImageFormat::Jxl);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("save_format = \"jxl\""), "{text}");
+
+        reloaded.draft.save_format = ImageFormat::Jpg;
+        reloaded.save().unwrap();
+        assert_eq!(
+            Settings::load(path.clone()).unwrap().draft.save_format,
+            ImageFormat::Jpg
+        );
+
+        fs::write(&path, "save_format = 'webp'\n").unwrap();
         assert!(Settings::load(path).is_err());
     }
 }

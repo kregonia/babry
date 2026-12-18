@@ -255,7 +255,7 @@ impl Center {
             .h(px(26.))
             .px(px(10.))
             .gap(px(6.))
-            .rounded_full()
+            .rounded(rad_pill())
             .bg(rgb(t.surface))
             .border_1()
             .border_color(rgb(t.line))
@@ -325,7 +325,7 @@ impl Center {
                     .items_center()
                     .h(px(28.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(rad(8.))
                     .when(is_sys, |s| s.bg(rgb(t.tint)))
                     .when(!is_sys, |s| s.hover(move |s| s.bg(rgb(t.hover))))
                     .child(
@@ -353,7 +353,7 @@ impl Center {
                         .gap(px(8.))
                         .h(px(28.))
                         .px(px(10.))
-                        .rounded(px(8.))
+                        .rounded(rad(8.))
                         .when(selected, |s| s.bg(rgb(t.tint)))
                         .when(!selected, |s| s.hover(move |s| s.bg(rgb(t.hover))))
                         .child(

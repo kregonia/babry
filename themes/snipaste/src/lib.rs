@@ -1,0 +1,2102 @@
+//! Snipaste 经典风格官方备选 HUD 主题（`BabryHudV1`）。
+//!
+//! 设计特点：
+//! - 全程 0px 锐利直角（工具栏、参数子栏、下拉菜单、选色器、角点手柄、标签、右键菜单、横幅）
+//! - 经典蓝灰配色：浅色纯白/冷灰 `#F8F9FA` + 天蓝 `#2080F0`；深色板岩灰 `#25272B` + 亮蓝 `#3B9EFF`
+//! - 极轻 2px 立体投影（`shadow_margin = 3.0`）+ 1px 清晰钢灰边框，无背景模糊开销（`needs_backdrop = false`）
+//! - 经典 Snipaste 白底蓝框方形选区手柄 + 深色高对比度尺寸标 + 贴靠式参数栏
+use babry_hud_protocol::{
+    BABRY_HUD_ABI_VERSION, BabryHudV1, HUD_ACTION_BLANK, HUD_ACTION_CANCEL, HUD_ACTION_COLOR,
+    HUD_ACTION_COPY, HUD_ACTION_DISMISS, HUD_ACTION_EFFECT, HUD_ACTION_GRIP, HUD_ACTION_LONGSHOT,
+    HUD_ACTION_NUMBER, HUD_ACTION_OCR, HUD_ACTION_OPEN, HUD_ACTION_PICKER,
+    HUD_ACTION_PIN, HUD_ACTION_PRESET, HUD_ACTION_REDO, HUD_ACTION_SAVE, HUD_ACTION_SHAPE,
+    HUD_ACTION_STRENGTH, HUD_ACTION_STRENGTH_NUMBER, HUD_ACTION_TOOL, HUD_ACTION_UNDO,
+    HUD_ACTION_WIDTH, HUD_FIELD_HEX, HUD_FIELD_OPACITY, HUD_MENU_COLORS, HUD_MENU_EFFECTS,
+    HUD_MENU_NONE, HUD_MENU_SHAPES, HUD_NOTICE_ERROR, HUD_NOTICE_SUCCESS, HUD_PICK_ADJUST,
+    HUD_PICK_BACKGROUND, HUD_PICK_COPY, HUD_PICK_INPUT, HUD_PICK_RECENT, HUD_PICK_SAMPLE,
+    HUD_PICK_SWATCH, HUD_PICK_TAB, HUD_TRACK_ALPHA, HUD_TRACK_HUE, HUD_TRACK_SV, HUD_VERB_CLOSE,
+    HUD_VERB_CUBIC_TO, HUD_VERB_LINE_TO, HUD_VERB_MOVE_TO, HUD_VERB_QUAD_TO, HudActionC,
+    HudBackdropC, HudCanvasC, HudFontApiC, HudHsv, HudPathVerbC, HudPointD, HudPointF, HudRectF,
+    HudRgba, HudSizeF, HudSizeU, HudStateC, HudStrC, HudToolRangeC,
+};
+use core::ffi::c_void;
+use std::sync::OnceLock;
+use svgtypes::{SimplePathSegment, SimplifyingPathParser};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
+    PixmapMut, Point, Rect, SpreadMode, Stroke, Transform,
+};
+
+mod icons;
+
+type ColorValue = [u8; 4];
+const WHITE: ColorValue = [255, 255, 255, 255];
+
+const QUICK_COLORS: [ColorValue; 5] = [
+    [255, 59, 48, 255],
+    [255, 204, 0, 255],
+    [32, 128, 240, 255],
+    [46, 178, 88, 255],
+    WHITE,
+];
+
+const fn rgb(hex: u32) -> ColorValue {
+    let [_, r, g, b] = hex.to_be_bytes();
+    [r, g, b, 255]
+}
+
+const SWATCHES: [ColorValue; 32] = [
+    rgb(0xffb9b4),
+    rgb(0xffd2a3),
+    rgb(0xffec96),
+    rgb(0xa7ebc1),
+    rgb(0x95e4ee),
+    rgb(0xa3d5ff),
+    rgb(0xc5baff),
+    rgb(0xf6b0dc),
+    rgb(0xff3b30),
+    rgb(0xff9500),
+    rgb(0xffd60a),
+    rgb(0x34c759),
+    rgb(0x00bfce),
+    rgb(0x2080f0),
+    rgb(0x8055f2),
+    rgb(0xf63c92),
+    rgb(0xb51f35),
+    rgb(0xc45c13),
+    rgb(0x997200),
+    rgb(0x13804b),
+    rgb(0x087f8c),
+    rgb(0x185abc),
+    rgb(0x5932b4),
+    rgb(0xb62072),
+    rgb(0xffffff),
+    rgb(0xe5e7eb),
+    rgb(0xc5cad3),
+    rgb(0x969ca8),
+    rgb(0x636b77),
+    rgb(0x424854),
+    rgb(0x222732),
+    rgb(0x000000),
+];
+
+struct Palette {
+    bg: ColorValue,
+    sub_bg: ColorValue,
+    input_bg: ColorValue,
+    border: ColorValue,
+    divider: ColorValue,
+    accent: ColorValue,
+    accent_hover: ColorValue,
+    accent_tint: ColorValue,
+    ink: ColorValue,
+    muted: ColorValue,
+    hover: ColorValue,
+    danger: ColorValue,
+    danger_bg: ColorValue,
+    success: ColorValue,
+    badge_bg: ColorValue,
+    badge_ink: ColorValue,
+    shadow: ColorValue,
+}
+
+impl Palette {
+    fn for_mode(dark: bool) -> Self {
+        if dark {
+            Self {
+                bg: [37, 39, 43, 255],
+                sub_bg: [30, 32, 36, 255],
+                input_bg: [24, 26, 30, 255],
+                border: [66, 71, 80, 255],
+                divider: [58, 62, 70, 255],
+                accent: [59, 158, 255, 255],
+                accent_hover: [40, 128, 218, 255],
+                accent_tint: [59, 158, 255, 48],
+                ink: [236, 239, 244, 255],
+                muted: [154, 160, 171, 255],
+                hover: [52, 56, 64, 255],
+                danger: [240, 82, 82, 255],
+                danger_bg: [224, 64, 64, 235],
+                success: [52, 199, 110, 255],
+                badge_bg: [22, 24, 28, 236],
+                badge_ink: [245, 247, 250, 255],
+                shadow: [0, 0, 0, 88],
+            }
+        } else {
+            Self {
+                bg: [248, 249, 250, 255],
+                sub_bg: [241, 243, 246, 255],
+                input_bg: WHITE,
+                border: [196, 202, 210, 255],
+                divider: [216, 220, 226, 255],
+                accent: [32, 128, 240, 255],
+                accent_hover: [24, 112, 216, 255],
+                accent_tint: [32, 128, 240, 34],
+                ink: [40, 44, 52, 255],
+                muted: [107, 114, 128, 255],
+                hover: [228, 236, 247, 255],
+                danger: [214, 52, 52, 255],
+                danger_bg: [214, 52, 52, 240],
+                success: [36, 158, 86, 255],
+                badge_bg: [31, 34, 39, 232],
+                badge_ink: [248, 250, 252, 255],
+                shadow: [15, 23, 42, 42],
+            }
+        }
+    }
+}
+
+fn snap(value: f32, grid: f32) -> f32 {
+    if grid > 1.0 {
+        (value / grid).round() * grid
+    } else {
+        value.round()
+    }
+}
+
+fn from_hsv([h, s, v]: [f32; 3], a: u8) -> ColorValue {
+    let f = |n: f32| {
+        let k = (n + h / 60.) % 6.;
+        (255. * v * (1. - s * k.min(4. - k).clamp(0., 1.))).round() as u8
+    };
+    [f(5.), f(3.), f(1.), a]
+}
+
+fn hex([r, g, b, _]: ColorValue) -> String {
+    format!("{r:02X}{g:02X}{b:02X}")
+}
+
+fn opacity(a: u8) -> u32 {
+    (u32::from(a) * 100 + 127) / 255
+}
+
+fn action_simple(kind: u8) -> HudActionC {
+    HudActionC {
+        kind,
+        subkind: 0,
+        _pad: [0; 2],
+        u32_arg: 0,
+        color_arg: HudRgba::default(),
+    }
+}
+
+fn action_u32(kind: u8, u32_arg: u32) -> HudActionC {
+    HudActionC {
+        kind,
+        subkind: 0,
+        _pad: [0; 2],
+        u32_arg,
+        color_arg: HudRgba::default(),
+    }
+}
+
+fn action_open(menu: u8) -> HudActionC {
+    HudActionC {
+        kind: HUD_ACTION_OPEN,
+        subkind: menu,
+        _pad: [0; 2],
+        u32_arg: 0,
+        color_arg: HudRgba::default(),
+    }
+}
+
+fn action_color(c: ColorValue) -> HudActionC {
+    HudActionC {
+        kind: HUD_ACTION_COLOR,
+        subkind: 0,
+        _pad: [0; 2],
+        u32_arg: 0,
+        color_arg: HudRgba::from_array(c),
+    }
+}
+
+fn active_slot(tool: u8, effect: u8) -> Option<usize> {
+    match (tool, effect) {
+        (2, _) => Some(0),
+        (13, _) => Some(1),
+        (14, _) => Some(2),
+        (4, _) => Some(3),
+        (5, _) => Some(4),
+        (1, _) => Some(5),
+        (10, _) => Some(6),
+        (11, _) => Some(7),
+        (8, 1) | (9, _) => Some(9),
+        (8, _) => Some(8),
+        (12, _) => Some(10),
+        (7, _) => Some(11),
+        _ => None,
+    }
+}
+
+fn value_range(state: &HudStateC) -> HudToolRangeC {
+    active_slot(state.tool, state.effect).map_or(state.tool_ranges[0], |i| state.tool_ranges[i])
+}
+
+fn current_value(state: &HudStateC) -> u32 {
+    active_slot(state.tool, state.effect)
+        .map_or(state.tool_ranges[0].default_val, |i| state.tool_values[i])
+}
+
+fn presets(tool: u8) -> [u32; 4] {
+    if matches!(tool, 10 | 11) {
+        [12, 18, 24, 36]
+    } else {
+        [2, 4, 8, 16]
+    }
+}
+
+fn rect_rel(b: HudRectF, x: f32, y: f32, width: f32, height: f32) -> HudRectF {
+    HudRectF {
+        x: b.x + x,
+        y: b.y + y,
+        width,
+        height,
+    }
+}
+
+fn centered(b: HudRectF, size: f32) -> HudRectF {
+    rect_rel(b, (b.width - size) / 2.0, (b.height - size) / 2.0, size, size)
+}
+
+#[derive(Clone)]
+struct Slot {
+    rect: HudRectF,
+    action: HudActionC,
+    icon: &'static str,
+    chevron: Option<(HudRectF, u8)>,
+}
+
+struct Layout {
+    bounds: HudRectF,
+    grip: HudRectF,
+    buttons: Vec<Slot>,
+    dividers: Vec<f32>,
+    shapes_anchor: f32,
+    effects_anchor: f32,
+    top_colors: bool,
+    wrapped: bool,
+}
+
+impl Layout {
+    fn main_row_h(&self) -> f32 {
+        36.0 + if self.wrapped { 36.0 } else { 0.0 }
+    }
+
+    fn params_y(&self) -> f32 {
+        self.bounds.y + self.main_row_h()
+    }
+
+    fn color_box(&self, idx: usize) -> HudRectF {
+        let (x, y, step) = if self.top_colors {
+            (self.dividers[0] + 5.0, self.bounds.y + 4.0, 26.0)
+        } else {
+            (self.bounds.x + 252.0, self.params_y() + 4.0, 25.0)
+        };
+        HudRectF {
+            x: x + idx as f32 * step,
+            y,
+            width: step,
+            height: 28.0,
+        }
+    }
+
+    fn preset_box(&self, i: usize) -> HudRectF {
+        HudRectF {
+            x: self.bounds.x + 10.0 + 25.0 * i as f32,
+            y: self.params_y() + 5.0,
+            width: 23.0,
+            height: 24.0,
+        }
+    }
+}
+
+fn compute_layout(state: &HudStateC, screen: (u32, u32), sel: HudRectF) -> Layout {
+    let mut items: Vec<Option<(HudActionC, &'static str, Option<u8>)>> = vec![
+        Some((
+            action_u32(HUD_ACTION_TOOL, 2),
+            "shape-rectangle",
+            Some(HUD_MENU_SHAPES),
+        )),
+        Some((action_u32(HUD_ACTION_TOOL, 1), "pen", None)),
+        Some((action_u32(HUD_ACTION_TOOL, 10), "mark", None)),
+        Some((action_u32(HUD_ACTION_TOOL, 11), "number", None)),
+        Some((
+            action_u32(HUD_ACTION_TOOL, 8),
+            "effects",
+            Some(HUD_MENU_EFFECTS),
+        )),
+        Some((action_u32(HUD_ACTION_TOOL, 12), "eraser", None)),
+        Some((action_u32(HUD_ACTION_TOOL, 7), "highlight", None)),
+        None,
+        Some((action_simple(HUD_ACTION_UNDO), "undo", None)),
+        Some((action_simple(HUD_ACTION_REDO), "redo", None)),
+        None,
+    ];
+    if state.ocr_enabled {
+        items.push(Some((action_simple(HUD_ACTION_OCR), "ocr", None)));
+    }
+    items.extend([
+        Some((action_simple(HUD_ACTION_LONGSHOT), "longshot", None)),
+        Some((action_simple(HUD_ACTION_PIN), "pin", None)),
+        Some((action_simple(HUD_ACTION_SAVE), "save", None)),
+        Some((action_simple(HUD_ACTION_CANCEL), "cancle", None)),
+        Some((action_simple(HUD_ACTION_COPY), "copy", None)),
+    ]);
+
+    let pad_x = 5.0_f32;
+    let grip_w = 16.0_f32;
+    let btn = 28.0_f32;
+    let chev = 11.0_f32;
+    let gap = 2.0_f32;
+    let div_w = 9.0_f32;
+
+    let mut content_w = pad_x + grip_w + gap;
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            Some((_, _, m)) => {
+                content_w += btn + if m.is_some() { chev } else { 0.0 };
+                if i + 1 < items.len() && items[i + 1].is_some() {
+                    content_w += gap;
+                }
+            }
+            None => content_w += div_w,
+        }
+    }
+    content_w += pad_x;
+
+    let max_w = (screen.0 as f32 - 8.0).max(1.0);
+    let palette_w = 26.0 * (QUICK_COLORS.len() + 1) as f32 + div_w + 2.0;
+    let top_colors = content_w + palette_w <= max_w;
+    let width = (content_w + if top_colors { palette_w } else { 0.0 })
+        .max(440.0)
+        .min(max_w);
+    let wrapped = content_w > max_w;
+    let mut height = 36.0 + if wrapped { 36.0 } else { 0.0 };
+    if state.tool != 0 {
+        height += 34.0;
+        if state.tool == 8 && state.effect == 1 {
+            height += 32.0;
+        }
+    }
+
+    let (raw_x, raw_y) = if state.has_toolbar_position {
+        (state.toolbar_position.x, state.toolbar_position.y)
+    } else {
+        // Snipaste 风格：默认紧贴选区右下角外侧。
+        let below = sel.y + sel.height + 6.0;
+        let above = sel.y - height - 6.0;
+        let y = if below + height + 4.0 <= screen.1 as f32 {
+            below
+        } else if above >= 4.0 {
+            above
+        } else {
+            (sel.y + sel.height - height - 6.0).max(4.0)
+        };
+        (sel.x + sel.width - width, y)
+    };
+    let bounds = HudRectF {
+        x: snap(
+            raw_x.clamp(4.0, (screen.0 as f32 - width - 4.0).max(4.0)),
+            state.grid,
+        ),
+        y: snap(
+            raw_y.clamp(4.0, (screen.1 as f32 - height - 4.0).max(4.0)),
+            state.grid,
+        ),
+        width,
+        height,
+    };
+
+    let grip = HudRectF {
+        x: bounds.x + pad_x,
+        y: bounds.y + 4.0,
+        width: grip_w,
+        height: btn,
+    };
+    let mut cursor = grip.x + grip.width + gap;
+    let mut row_y = grip.y;
+    let mut buttons = Vec::with_capacity(items.len());
+    let mut dividers = Vec::new();
+    let mut shapes_anchor = cursor;
+    let mut effects_anchor = cursor;
+
+    for (idx, item) in items.iter().enumerate() {
+        match item {
+            Some((action, icon, menu)) => {
+                let rect = HudRectF {
+                    x: cursor,
+                    y: row_y,
+                    width: btn,
+                    height: btn,
+                };
+                let chevron = menu.map(|m| {
+                    let cbox = HudRectF {
+                        x: rect.x + rect.width,
+                        y: rect.y,
+                        width: chev,
+                        height: btn,
+                    };
+                    if m == HUD_MENU_SHAPES {
+                        shapes_anchor = rect.x;
+                    } else if m == HUD_MENU_EFFECTS {
+                        effects_anchor = rect.x;
+                    }
+                    (cbox, m)
+                });
+                cursor += btn + if chevron.is_some() { chev } else { 0.0 };
+                if idx + 1 < items.len() && items[idx + 1].is_some() {
+                    cursor += gap;
+                }
+                buttons.push(Slot {
+                    rect,
+                    action: *action,
+                    icon,
+                    chevron,
+                });
+            }
+            None if wrapped && row_y == grip.y => {
+                cursor = bounds.x + pad_x;
+                row_y += 36.0;
+            }
+            None => {
+                dividers.push(cursor + div_w * 0.5);
+                cursor += div_w;
+                if top_colors && dividers.len() == 1 {
+                    cursor += palette_w - div_w;
+                    dividers.push(cursor + div_w * 0.5);
+                    cursor += div_w;
+                }
+            }
+        }
+    }
+
+    Layout {
+        bounds,
+        grip,
+        buttons,
+        dividers,
+        shapes_anchor,
+        effects_anchor,
+        top_colors,
+        wrapped,
+    }
+}
+
+fn slider_rect(layout: &Layout, strength: bool) -> HudRectF {
+    let b = layout.bounds;
+    if strength {
+        HudRectF {
+            x: b.x + 56.0,
+            y: layout.params_y() + 37.0,
+            width: (b.width - 118.0).max(40.0),
+            height: 24.0,
+        }
+    } else {
+        let sx = if layout.top_colors {
+            b.x + 118.0
+        } else {
+            b.x + 42.0
+        };
+        HudRectF {
+            x: sx,
+            y: layout.params_y() + 5.0,
+            width: 120.0,
+            height: 24.0,
+        }
+    }
+}
+
+fn number_rect(layout: &Layout, strength: bool) -> HudRectF {
+    let s = slider_rect(layout, strength);
+    HudRectF {
+        x: s.x + s.width + 8.0,
+        y: s.y,
+        width: 42.0,
+        height: 24.0,
+    }
+}
+
+fn controls_from(state: &HudStateC, layout: &Layout) -> Vec<(HudRectF, HudActionC)> {
+    let mut out = vec![(layout.grip, action_simple(HUD_ACTION_GRIP))];
+    for slot in &layout.buttons {
+        out.push((slot.rect, slot.action));
+        if let Some((cb, m)) = slot.chevron {
+            out.push((cb, action_open(m)));
+        }
+    }
+    if state.tool != 0 || layout.top_colors {
+        for (i, c) in QUICK_COLORS.into_iter().enumerate() {
+            out.push((layout.color_box(i), action_color(c)));
+        }
+        out.push((
+            layout.color_box(QUICK_COLORS.len()),
+            action_open(HUD_MENU_COLORS),
+        ));
+    }
+    if state.tool != 0 {
+        if layout.top_colors {
+            let range = value_range(state);
+            for (i, n) in presets(state.tool).into_iter().enumerate() {
+                if (range.min..=range.max).contains(&n) {
+                    out.push((layout.preset_box(i), action_u32(HUD_ACTION_PRESET, n)));
+                }
+            }
+        }
+        out.push((slider_rect(layout, false), action_simple(HUD_ACTION_WIDTH)));
+        out.push((number_rect(layout, false), action_simple(HUD_ACTION_NUMBER)));
+        if state.tool == 8 && state.effect == 1 {
+            out.push((slider_rect(layout, true), action_simple(HUD_ACTION_STRENGTH)));
+            out.push((
+                number_rect(layout, true),
+                action_simple(HUD_ACTION_STRENGTH_NUMBER),
+            ));
+        }
+    }
+    out
+}
+
+fn menu_item_box(b: HudRectF, i: usize) -> HudRectF {
+    HudRectF {
+        x: b.x + 1.0,
+        y: b.y + 3.0 + i as f32 * 28.0,
+        width: b.width - 2.0,
+        height: 28.0,
+    }
+}
+
+fn picker_control(b: HudRectF, sub: u8, arg: u32) -> HudRectF {
+    match (sub, arg) {
+        (HUD_PICK_TAB, custom) => {
+            rect_rel(b, if custom != 0 { 132.0 } else { 10.0 }, 10.0, 122.0, 26.0)
+        }
+        (HUD_PICK_SAMPLE, _) => rect_rel(b, 262.0, 10.0, 26.0, 26.0),
+        (HUD_PICK_SWATCH, i) => rect_rel(
+            b,
+            10.0 + 35.0 * (i % 8) as f32,
+            46.0 + 31.0 * (i / 8) as f32,
+            32.0,
+            27.0,
+        ),
+        (HUD_PICK_RECENT, i) => rect_rel(b, 66.0 + 32.0 * i as f32, 178.0, 28.0, 22.0),
+        (HUD_PICK_ADJUST, 0) => rect_rel(b, 10.0, 46.0, 278.0, 98.0),
+        (HUD_PICK_ADJUST, 1) => rect_rel(b, 10.0, 151.0, 278.0, 18.0),
+        (HUD_PICK_INPUT, 1) => rect_rel(b, 10.0, 212.0, 92.0, 26.0),
+        (HUD_PICK_COPY, _) => rect_rel(b, 102.0, 212.0, 26.0, 26.0),
+        (HUD_PICK_ADJUST, 2) => rect_rel(b, 138.0, 212.0, 90.0, 26.0),
+        (HUD_PICK_INPUT, 2) => rect_rel(b, 236.0, 212.0, 52.0, 26.0),
+        _ => b,
+    }
+}
+
+fn menu_box_impl(state: &HudStateC, screen: (u32, u32), sel: HudRectF, menu: u8) -> HudRectF {
+    let layout = compute_layout(state, screen, sel);
+    let bar = layout.bounds;
+    let (ax, w, h) = match menu {
+        HUD_MENU_SHAPES => (layout.shapes_anchor, 138.0, 146.0),
+        HUD_MENU_EFFECTS => (layout.effects_anchor, 138.0, 62.0),
+        HUD_MENU_COLORS => {
+            let anchor = layout.color_box(QUICK_COLORS.len());
+            (anchor.x + anchor.width * 0.5 - 149.0, 298.0, 248.0)
+        }
+        _ => return HudRectF::default(),
+    };
+    let above = bar.y - h - 2.0;
+    let y = if above >= 4.0 {
+        above
+    } else {
+        (bar.y + bar.height + 2.0).min((screen.1 as f32 - h - 4.0).max(4.0))
+    };
+    HudRectF {
+        x: snap(ax.clamp(4.0, (screen.0 as f32 - w - 4.0).max(4.0)), state.grid),
+        y: snap(y, state.grid),
+        width: w,
+        height: h,
+    }
+}
+
+fn hit_impl(
+    state: &HudStateC,
+    screen: (u32, u32),
+    sel: HudRectF,
+    p: (f64, f64),
+) -> Option<HudActionC> {
+    if !state.editing || state.picker_sampling {
+        return None;
+    }
+    if state.menu != HUD_MENU_NONE {
+        let m = menu_box_impl(state, screen, sel, state.menu);
+        if !m.contains(p) {
+            if state.menu != HUD_MENU_COLORS
+                || !compute_layout(state, screen, sel).bounds.contains(p)
+            {
+                return Some(action_simple(HUD_ACTION_DISMISS));
+            }
+        } else if state.menu == HUD_MENU_COLORS {
+            let fixed = [
+                (HUD_PICK_TAB, 0u32),
+                (HUD_PICK_TAB, 1),
+                (HUD_PICK_SAMPLE, 0),
+                (HUD_PICK_COPY, 0),
+                (HUD_PICK_INPUT, u32::from(HUD_FIELD_HEX)),
+                (HUD_PICK_INPUT, u32::from(HUD_FIELD_OPACITY)),
+                (HUD_PICK_ADJUST, u32::from(HUD_TRACK_ALPHA)),
+            ];
+            let mut parts = fixed
+                .into_iter()
+                .chain((0..state.picker_recent_len as u32).map(|i| (HUD_PICK_RECENT, i)))
+                .chain(
+                    [u32::from(HUD_TRACK_SV), u32::from(HUD_TRACK_HUE)]
+                        .into_iter()
+                        .filter(|_| state.picker_custom)
+                        .map(|t| (HUD_PICK_ADJUST, t)),
+                )
+                .chain(
+                    (0..if state.picker_custom {
+                        0
+                    } else {
+                        SWATCHES.len() as u32
+                    })
+                    .map(|i| (HUD_PICK_SWATCH, i)),
+                );
+            let (sub, arg) = parts
+                .find(|&(s, a)| picker_control(m, s, a).contains(p))
+                .unwrap_or((HUD_PICK_BACKGROUND, 0));
+            return Some(HudActionC {
+                kind: HUD_ACTION_PICKER,
+                subkind: sub,
+                _pad: [0; 2],
+                u32_arg: arg,
+                color_arg: HudRgba::default(),
+            });
+        } else {
+            let items: &[HudActionC] = if state.menu == HUD_MENU_SHAPES {
+                &[
+                    action_u32(HUD_ACTION_SHAPE, 2),
+                    action_u32(HUD_ACTION_SHAPE, 14),
+                    action_u32(HUD_ACTION_SHAPE, 13),
+                    action_u32(HUD_ACTION_SHAPE, 4),
+                    action_u32(HUD_ACTION_SHAPE, 5),
+                ]
+            } else {
+                &[
+                    action_u32(HUD_ACTION_EFFECT, 0),
+                    action_u32(HUD_ACTION_EFFECT, 1),
+                ]
+            };
+            for (i, act) in items.iter().enumerate() {
+                if menu_item_box(m, i).contains(p) {
+                    return Some(*act);
+                }
+            }
+            return Some(action_simple(HUD_ACTION_BLANK));
+        }
+    }
+    let layout = compute_layout(state, screen, sel);
+    if !layout.bounds.contains(p) {
+        return None;
+    }
+    for (r, act) in controls_from(state, &layout) {
+        if r.contains(p) {
+            return Some(act);
+        }
+    }
+    Some(action_simple(HUD_ACTION_BLANK))
+}
+
+// ---------------------------------------------------------------------------
+// 0px 锐利矢量绘制器
+// ---------------------------------------------------------------------------
+
+enum IconShape {
+    Path(&'static str, f32),
+    Circle(f32, f32, f32, f32),
+    Rect(f32, f32, f32, f32, f32),
+}
+
+struct Icon {
+    name: &'static str,
+    paths: Vec<(Path, f32)>,
+}
+
+impl Icon {
+    fn new(name: &'static str, shapes: &[IconShape]) -> Self {
+        let paths = shapes
+            .iter()
+            .filter_map(|shape| match *shape {
+                IconShape::Path(data, w) => parse_path(data).map(|p| (p, w)),
+                IconShape::Circle(x, y, r, w) => {
+                    let mut b = PathBuilder::new();
+                    b.push_circle(x, y, r);
+                    b.finish().map(|p| (p, w))
+                }
+                IconShape::Rect(x, y, rw, rh, w) => {
+                    let mut b = PathBuilder::new();
+                    if let Some(r) = Rect::from_xywh(x, y, rw, rh) {
+                        b.push_rect(r);
+                    }
+                    b.finish().map(|p| (p, w))
+                }
+            })
+            .collect();
+        Self { name, paths }
+    }
+}
+
+fn parse_path(data: &str) -> Option<Path> {
+    let mut b = PathBuilder::new();
+    for item in SimplifyingPathParser::from(data) {
+        match item.ok()? {
+            SimplePathSegment::MoveTo { x, y } => b.move_to(x as f32, y as f32),
+            SimplePathSegment::LineTo { x, y } => b.line_to(x as f32, y as f32),
+            SimplePathSegment::CurveTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => b.cubic_to(
+                x1 as f32, y1 as f32, x2 as f32, y2 as f32, x as f32, y as f32,
+            ),
+            SimplePathSegment::Quadratic { x1, y1, x, y } => {
+                b.quad_to(x1 as f32, y1 as f32, x as f32, y as f32)
+            }
+            SimplePathSegment::ClosePath => b.close(),
+        }
+    }
+    b.finish()
+}
+
+fn paint(c: ColorValue) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8(c[0], c[1], c[2], c[3]);
+    p
+}
+
+fn measure_w(fonts: Option<&HudFontApiC>, s: &str, size: f32, wrap: f32) -> f32 {
+    fonts.map_or(0.0, |api| {
+        (api.measure)(api.ctx, HudStrC::from_str(s), size, wrap).width
+    })
+}
+
+struct Painter<'a> {
+    pm: PixmapMut<'a>,
+    transform: Transform,
+}
+
+struct GlyphCtx<'a, 'b> {
+    painter: &'a mut Painter<'b>,
+    paint: Paint<'static>,
+}
+
+extern "C" fn glyph_sink(user_data: *mut c_void, verbs: *const HudPathVerbC, len: usize) {
+    if user_data.is_null() || verbs.is_null() || len == 0 {
+        return;
+    }
+    let ctx = unsafe { &mut *(user_data as *mut GlyphCtx<'_, '_>) };
+    let list = unsafe { core::slice::from_raw_parts(verbs, len) };
+    let mut b = PathBuilder::new();
+    for v in list {
+        let p = v.points;
+        match v.verb {
+            HUD_VERB_MOVE_TO => b.move_to(p[0], p[1]),
+            HUD_VERB_LINE_TO => b.line_to(p[0], p[1]),
+            HUD_VERB_QUAD_TO => b.quad_to(p[0], p[1], p[2], p[3]),
+            HUD_VERB_CUBIC_TO => b.cubic_to(p[0], p[1], p[2], p[3], p[4], p[5]),
+            HUD_VERB_CLOSE => b.close(),
+            _ => {}
+        }
+    }
+    if let Some(path) = b.finish() {
+        ctx.painter
+            .pm
+            .fill_path(&path, &ctx.paint, FillRule::Winding, ctx.painter.transform, None);
+    }
+}
+
+impl Painter<'_> {
+    fn rect(&mut self, b: HudRectF, c: ColorValue) {
+        if c[3] == 0 || b.width <= 0.0 || b.height <= 0.0 {
+            return;
+        }
+        if let Some(r) = Rect::from_xywh(b.x, b.y, b.width, b.height) {
+            self.pm.fill_rect(r, &paint(c), self.transform, None);
+        }
+    }
+
+    fn border(&mut self, b: HudRectF, c: ColorValue, w: f32) {
+        if w <= 0.0 || c[3] == 0 || b.width <= w || b.height <= w {
+            return;
+        }
+        let h = w * 0.5;
+        let Some(r) = Rect::from_xywh(b.x + h, b.y + h, b.width - w, b.height - w) else {
+            return;
+        };
+        let mut pb = PathBuilder::new();
+        pb.push_rect(r);
+        let Some(path) = pb.finish() else { return };
+        let stroke = Stroke {
+            width: w,
+            line_cap: LineCap::Square,
+            line_join: LineJoin::Miter,
+            ..Default::default()
+        };
+        self.pm
+            .stroke_path(&path, &paint(c), &stroke, self.transform, None);
+    }
+
+    fn panel(&mut self, b: HudRectF, pal: &Palette) {
+        // 极轻 2px 锐利直角阴影（无圆角），保持层次清晰。
+        self.rect(
+            HudRectF {
+                x: b.x + 1.0,
+                y: b.y + 2.0,
+                width: b.width,
+                height: b.height,
+            },
+            pal.shadow,
+        );
+        self.rect(b, pal.bg);
+        self.border(b, pal.border, 1.0);
+    }
+
+    fn checker(&mut self, b: HudRectF, cell: f32) {
+        let mut y = b.y;
+        let mut row = 0usize;
+        while y < b.y + b.height {
+            let h = cell.min(b.y + b.height - y);
+            let mut x = b.x;
+            let mut col = row % 2;
+            while x < b.x + b.width {
+                let w = cell.min(b.x + b.width - x);
+                let tone = if col.is_multiple_of(2) {
+                    [232, 234, 238, 255]
+                } else {
+                    [196, 200, 208, 255]
+                };
+                self.rect(HudRectF { x, y, width: w, height: h }, tone);
+                x += cell;
+                col += 1;
+            }
+            y += cell;
+            row += 1;
+        }
+    }
+
+    fn ramp(&mut self, b: HudRectF, vertical: bool, stops: &[ColorValue]) {
+        if stops.len() < 2 || b.width <= 0.0 || b.height <= 0.0 {
+            return;
+        }
+        let end = if vertical {
+            Point::from_xy(b.x, b.y + b.height)
+        } else {
+            Point::from_xy(b.x + b.width, b.y)
+        };
+        let gs: Vec<_> = stops
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                GradientStop::new(
+                    i as f32 / (stops.len() - 1) as f32,
+                    Color::from_rgba8(c[0], c[1], c[2], c[3]),
+                )
+            })
+            .collect();
+        let Some(shader) =
+            LinearGradient::new(Point::from_xy(b.x, b.y), end, gs, SpreadMode::Pad, Transform::identity())
+        else {
+            return;
+        };
+        let p = Paint {
+            shader,
+            anti_alias: true,
+            ..Default::default()
+        };
+        if let Some(r) = Rect::from_xywh(b.x, b.y, b.width, b.height) {
+            self.pm.fill_rect(r, &p, self.transform, None);
+        }
+    }
+
+    fn text(&mut self, fonts: Option<&HudFontApiC>, s: &str, x: f32, y: f32, size: f32, c: ColorValue) {
+        let Some(api) = fonts else { return };
+        if s.is_empty() || c[3] == 0 {
+            return;
+        }
+        let mut ctx = GlyphCtx {
+            painter: self,
+            paint: paint(c),
+        };
+        (api.outline)(
+            api.ctx,
+            HudStrC::from_str(s),
+            x,
+            y,
+            size,
+            f32::INFINITY,
+            glyph_sink,
+            (&mut ctx as *mut GlyphCtx<'_, '_>).cast(),
+        );
+    }
+
+    fn icon(&mut self, name: &str, b: HudRectF, c: ColorValue) {
+        static CACHE: OnceLock<Vec<Icon>> = OnceLock::new();
+        let list = CACHE.get_or_init(icons::definitions);
+        let Some(icon) = list.iter().find(|i| i.name == name) else {
+            return;
+        };
+        let scale = b.width.min(b.height) / 24.0;
+        let t = self
+            .transform
+            .pre_translate(b.x, b.y)
+            .pre_scale(scale, scale);
+        let p = paint(c);
+        for (path, width) in &icon.paths {
+            let stroke = Stroke {
+                width: *width,
+                line_cap: LineCap::Square,
+                line_join: LineJoin::Miter,
+                ..Default::default()
+            };
+            self.pm.stroke_path(path, &p, &stroke, t, None);
+        }
+    }
+}
+
+unsafe fn painter_from<'a>(canvas: *mut HudCanvasC) -> Option<Painter<'a>> {
+    let c = unsafe { canvas.as_mut() }?;
+    if c.data.is_null() || c.width == 0 || c.height == 0 {
+        return None;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts_mut(c.data, c.len) };
+    let pm = PixmapMut::from_bytes(bytes, c.width, c.height)?;
+    let transform = Transform::from_row(c.sx, c.kx, c.ky, c.sy, c.tx, c.ty);
+    Some(Painter { pm, transform })
+}
+
+// ---------------------------------------------------------------------------
+// BabryHudV1 虚表实现
+// ---------------------------------------------------------------------------
+
+extern "C" fn s_shadow_margin() -> f32 {
+    3.0
+}
+
+extern "C" fn s_needs_backdrop() -> bool {
+    false
+}
+
+extern "C" fn s_selection_border(dark: bool) -> HudRgba {
+    HudRgba::from_array(Palette::for_mode(dark).accent)
+}
+
+extern "C" fn s_handle_boxes(s: HudRectF, out: *mut HudRectF) {
+    if out.is_null() {
+        return;
+    }
+    let (r, b) = (s.x + s.width, s.y + s.height);
+    let boxes = [(s.x, s.y), (r, s.y), (r, b), (s.x, b)].map(|(x, y)| HudRectF {
+        x: x - 4.0,
+        y: y - 4.0,
+        width: 8.0,
+        height: 8.0,
+    });
+    for (i, rect) in boxes.into_iter().enumerate() {
+        unsafe { *out.add(i) = rect };
+    }
+}
+
+extern "C" fn s_toolbar_bounds(st: *const HudStateC, scr: HudSizeU, sel: HudRectF) -> HudRectF {
+    let Some(st) = (unsafe { st.as_ref() }) else {
+        return HudRectF::default();
+    };
+    compute_layout(st, (scr.width, scr.height), sel).bounds
+}
+
+extern "C" fn s_menu_bounds(
+    st: *const HudStateC,
+    scr: HudSizeU,
+    sel: HudRectF,
+    menu: u8,
+) -> HudRectF {
+    let Some(st) = (unsafe { st.as_ref() }) else {
+        return HudRectF::default();
+    };
+    menu_box_impl(st, (scr.width, scr.height), sel, menu)
+}
+
+extern "C" fn s_hit_test(
+    st: *const HudStateC,
+    scr: HudSizeU,
+    sel: HudRectF,
+    pt: HudPointD,
+    out: *mut HudActionC,
+) -> bool {
+    let Some(st) = (unsafe { st.as_ref() }) else {
+        return false;
+    };
+    match hit_impl(st, (scr.width, scr.height), sel, (pt.x, pt.y)) {
+        Some(act) => {
+            if !out.is_null() {
+                unsafe { *out = act };
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+extern "C" fn s_slider_value(
+    st: *const HudStateC,
+    scr: HudSizeU,
+    sel: HudRectF,
+    pt: HudPointD,
+    strength: bool,
+) -> u32 {
+    let Some(st) = (unsafe { st.as_ref() }) else {
+        return 1;
+    };
+    let layout = compute_layout(st, (scr.width, scr.height), sel);
+    let r = slider_rect(&layout, strength);
+    let range = if strength {
+        st.blur_strength_range
+    } else {
+        value_range(st)
+    };
+    let frac = ((pt.x as f32 - r.x) / r.width.max(1.0)).clamp(0.0, 1.0);
+    if range.max <= range.min {
+        range.min
+    } else {
+        (range.min as f32 + frac * (range.max - range.min) as f32)
+            .round()
+            .clamp(range.min as f32, range.max as f32) as u32
+    }
+}
+
+extern "C" fn s_adjust_color(
+    st: *const HudStateC,
+    b: HudRectF,
+    track: u8,
+    pt: HudPointD,
+    out_hsv: *mut HudHsv,
+    out_color: *mut HudRgba,
+) {
+    let Some(st) = (unsafe { st.as_ref() }) else {
+        return;
+    };
+    let r = picker_control(b, HUD_PICK_ADJUST, u32::from(track));
+    let x = ((pt.x as f32 - r.x) / r.width.max(1.0)).clamp(0.0, 1.0);
+    let mut hsv = st.picker_hsv.to_array();
+    let mut c = st.color.to_array();
+    match track {
+        HUD_TRACK_SV => {
+            hsv[1] = x;
+            hsv[2] = 1.0 - ((pt.y as f32 - r.y) / r.height.max(1.0)).clamp(0.0, 1.0);
+            c = from_hsv(hsv, c[3]);
+        }
+        HUD_TRACK_HUE => {
+            hsv[0] = 360.0 * x;
+            c = from_hsv(hsv, c[3]);
+        }
+        HUD_TRACK_ALPHA => c[3] = (255.0 * x).round() as u8,
+        _ => {}
+    }
+    if !out_hsv.is_null() {
+        unsafe { *out_hsv = HudHsv::from_array(hsv) };
+    }
+    if !out_color.is_null() {
+        unsafe { *out_color = HudRgba::from_array(c) };
+    }
+}
+
+extern "C" fn s_tooltip_query(
+    st: *const HudStateC,
+    scr: HudSizeU,
+    sel: HudRectF,
+    fonts: *const HudFontApiC,
+    out_bounds: *mut HudRectF,
+    out_buf: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> bool {
+    let Some(st) = (unsafe { st.as_ref() }) else {
+        return false;
+    };
+    if !st.editing || st.menu != HUD_MENU_NONE || st.picker_sampling || st.number_input_active != 0
+    {
+        return false;
+    }
+    let Some(hovered) = hit_impl(st, (scr.width, scr.height), sel, (st.pointer.x, st.pointer.y))
+    else {
+        return false;
+    };
+    let text = match (hovered.kind, hovered.subkind, hovered.u32_arg) {
+        (HUD_ACTION_TOOL, _, 2) => "形状",
+        (HUD_ACTION_OPEN, HUD_MENU_SHAPES, _) => "切换形状",
+        (HUD_ACTION_TOOL, _, 1) => "画笔",
+        (HUD_ACTION_TOOL, _, 10) => "文字",
+        (HUD_ACTION_TOOL, _, 11) => "序号",
+        (HUD_ACTION_TOOL, _, 8) => "马赛克 / 模糊",
+        (HUD_ACTION_OPEN, HUD_MENU_EFFECTS, _) => "切换效果",
+        (HUD_ACTION_TOOL, _, 12) => "橡皮擦",
+        (HUD_ACTION_TOOL, _, 7) => "荧光笔",
+        (HUD_ACTION_UNDO, _, _) => "撤销 (Ctrl+Z)",
+        (HUD_ACTION_REDO, _, _) => "重做 (Ctrl+Shift+Z)",
+        (HUD_ACTION_OCR, _, _) => "OCR 识别",
+        (HUD_ACTION_LONGSHOT, _, _) => "长截图",
+        (HUD_ACTION_PIN, _, _) => "贴图",
+        (HUD_ACTION_SAVE, _, _) => "保存 (Ctrl+S)",
+        (HUD_ACTION_COPY, _, _) => "复制 (Ctrl+C)",
+        (HUD_ACTION_CANCEL, _, _) => "退出 (Esc)",
+        (HUD_ACTION_GRIP, _, _) => "拖动工具栏",
+        (HUD_ACTION_OPEN, HUD_MENU_COLORS, _) => "调色板",
+        _ => return false,
+    };
+    let layout = compute_layout(st, (scr.width, scr.height), sel);
+    let Some((anchor, _)) = controls_from(st, &layout)
+        .into_iter()
+        .find(|(_, a)| *a == hovered)
+    else {
+        return false;
+    };
+    let tw = measure_w(unsafe { fonts.as_ref() }, text, 11.5, f32::INFINITY);
+    let w = (tw + 14.0).ceil();
+    let h = 22.0;
+    let x = snap(
+        (anchor.x + anchor.width * 0.5 - w * 0.5).clamp(4.0, (scr.width as f32 - w - 4.0).max(4.0)),
+        st.grid,
+    );
+    let above = layout.bounds.y - h - 4.0;
+    let y = if above >= 4.0 {
+        above
+    } else {
+        (layout.bounds.y + layout.bounds.height + 4.0).min((scr.height as f32 - h - 4.0).max(4.0))
+    };
+    if !out_bounds.is_null() {
+        unsafe {
+            *out_bounds = HudRectF {
+                x,
+                y: snap(y, st.grid),
+                width: w,
+                height: h,
+            }
+        };
+    }
+    let bytes = text.as_bytes();
+    let n = bytes.len().min(out_cap);
+    if !out_buf.is_null() && n > 0 {
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, n) };
+    }
+    if !out_len.is_null() {
+        unsafe { *out_len = n };
+    }
+    true
+}
+
+extern "C" fn s_label_box(
+    s: HudRectF,
+    text: HudStrC,
+    fonts: *const HudFontApiC,
+    grid: f32,
+) -> HudRectF {
+    let w = (measure_w(unsafe { fonts.as_ref() }, unsafe { text.as_str() }, 11.5, 420.0) + 18.0)
+        .max(82.0)
+        .ceil();
+    let y = if s.y >= 28.0 { s.y - 24.0 } else { s.y + 4.0 };
+    HudRectF {
+        x: snap(s.x.max(4.0), grid),
+        y: snap(y.max(4.0), grid),
+        width: w,
+        height: 22.0,
+    }
+}
+
+extern "C" fn s_selection_label_box(
+    st: *const HudStateC,
+    s: HudRectF,
+    text: HudStrC,
+    fonts: *const HudFontApiC,
+    scr: HudSizeU,
+) -> HudRectF {
+    let mut b = s_label_box(s, text, fonts, unsafe { st.as_ref() }.map_or(1.0, |s| s.grid));
+    b.x = b.x.clamp(4.0, (scr.width as f32 - b.width - 4.0).max(4.0));
+    b.y = b.y.clamp(4.0, (scr.height as f32 - b.height - 4.0).max(4.0));
+    b
+}
+
+extern "C" fn s_banner_box(
+    scr: HudSizeU,
+    text: HudStrC,
+    fonts: *const HudFontApiC,
+    grid: f32,
+) -> HudRectF {
+    let tw = measure_w(unsafe { fonts.as_ref() }, unsafe { text.as_str() }, 12.0, 500.0);
+    let w = (tw + 36.0)
+        .clamp(180.0, 520.0)
+        .min((scr.width as f32 - 8.0).max(120.0));
+    HudRectF {
+        x: snap(((scr.width as f32 - w) * 0.5).max(4.0), grid),
+        y: snap(14.0, grid),
+        width: w,
+        height: 30.0,
+    }
+}
+
+extern "C" fn s_error_box(scr: HudSizeU, grid: f32) -> HudRectF {
+    let w = 480.0_f32.min((scr.width as f32 - 8.0).max(120.0));
+    HudRectF {
+        x: snap(((scr.width as f32 - w) * 0.5).max(4.0), grid),
+        y: snap(14.0, grid),
+        width: w,
+        height: 30.0,
+    }
+}
+
+extern "C" fn s_context_menu_size(items: usize) -> HudSizeF {
+    HudSizeF {
+        width: 148.0,
+        height: 6.0 + items as f32 * 28.0,
+    }
+}
+
+extern "C" fn s_context_item_box(index: usize) -> HudRectF {
+    HudRectF {
+        x: 1.0,
+        y: 3.0 + index as f32 * 28.0,
+        width: 146.0,
+        height: 28.0,
+    }
+}
+
+extern "C" fn s_context_hit(items: usize, pt: HudPointD) -> usize {
+    (0..items)
+        .find(|&i| s_context_item_box(i).contains((pt.x, pt.y)))
+        .unwrap_or(usize::MAX)
+}
+
+extern "C" fn s_draw_panel(
+    canvas: *mut HudCanvasC,
+    bounds: HudRectF,
+    _radius: f32,
+    dark: bool,
+    _bg: *const HudBackdropC,
+) -> bool {
+    let Some(mut p) = (unsafe { painter_from(canvas) }) else {
+        return false;
+    };
+    p.panel(bounds, &Palette::for_mode(dark));
+    true
+}
+
+extern "C" fn s_draw_handle(canvas: *mut HudCanvasC, b: HudRectF, dark: bool) -> bool {
+    let Some(mut p) = (unsafe { painter_from(canvas) }) else {
+        return false;
+    };
+    let pal = Palette::for_mode(dark);
+    // 经典 Snipaste：白底蓝框 0px 方形角点控制柄。
+    p.rect(b, WHITE);
+    p.border(b, pal.accent, 1.5);
+    true
+}
+
+extern "C" fn s_draw_label(
+    canvas: *mut HudCanvasC,
+    b: HudRectF,
+    text: HudStrC,
+    fonts: *const HudFontApiC,
+    _bg: *const HudBackdropC,
+    dark: bool,
+    snapped: bool,
+) -> bool {
+    let Some(mut p) = (unsafe { painter_from(canvas) }) else {
+        return false;
+    };
+    let pal = Palette::for_mode(dark);
+    let label = unsafe { text.as_str() };
+    p.rect(b, pal.badge_bg);
+    p.border(b, if snapped { pal.accent } else { [70, 76, 86, 220] }, 1.0);
+    if snapped {
+        p.rect(
+            HudRectF {
+                x: b.x,
+                y: b.y,
+                width: 2.5,
+                height: b.height,
+            },
+            pal.accent,
+        );
+    }
+    p.text(
+        unsafe { fonts.as_ref() },
+        label,
+        b.x + 8.0,
+        b.y + 5.5,
+        11.5,
+        pal.badge_ink,
+    );
+    true
+}
+
+extern "C" fn s_draw_notice(
+    canvas: *mut HudCanvasC,
+    b: HudRectF,
+    msg: HudStrC,
+    kind: u8,
+    fonts: *const HudFontApiC,
+    _bg: *const HudBackdropC,
+    dark: bool,
+) -> bool {
+    let Some(mut p) = (unsafe { painter_from(canvas) }) else {
+        return false;
+    };
+    let pal = Palette::for_mode(dark);
+    let accent = match kind {
+        HUD_NOTICE_ERROR => pal.danger,
+        HUD_NOTICE_SUCCESS => pal.success,
+        _ => pal.accent,
+    };
+    p.panel(b, &pal);
+    p.rect(
+        HudRectF {
+            x: b.x,
+            y: b.y,
+            width: 3.0,
+            height: b.height,
+        },
+        accent,
+    );
+    let text = unsafe { msg.as_str() };
+    let fonts_ref = unsafe { fonts.as_ref() };
+    let tw = measure_w(fonts_ref, text, 12.0, b.width - 24.0);
+    p.text(
+        fonts_ref,
+        text,
+        b.x + ((b.width - tw) * 0.5).max(12.0),
+        b.y + 9.0,
+        12.0,
+        pal.ink,
+    );
+    true
+}
+
+extern "C" fn s_draw_tooltip(
+    canvas: *mut HudCanvasC,
+    b: HudRectF,
+    label: HudStrC,
+    fonts: *const HudFontApiC,
+    _bg: *const HudBackdropC,
+    dark: bool,
+) -> bool {
+    let Some(mut p) = (unsafe { painter_from(canvas) }) else {
+        return false;
+    };
+    let pal = Palette::for_mode(dark);
+    p.rect(b, pal.badge_bg);
+    p.border(b, [72, 78, 88, 220], 1.0);
+    p.text(
+        unsafe { fonts.as_ref() },
+        unsafe { label.as_str() },
+        b.x + 7.0,
+        b.y + 5.5,
+        11.5,
+        pal.badge_ink,
+    );
+    true
+}
+
+extern "C" fn s_draw_context_menu(
+    canvas: *mut HudCanvasC,
+    origin: HudPointF,
+    items_ptr: *const HudStrC,
+    items_len: usize,
+    hover: usize,
+    danger: usize,
+    fonts: *const HudFontApiC,
+    dark: bool,
+) -> bool {
+    let Some(mut p) = (unsafe { painter_from(canvas) }) else {
+        return false;
+    };
+    let pal = Palette::for_mode(dark);
+    let size = s_context_menu_size(items_len);
+    p.panel(
+        HudRectF {
+            x: origin.x,
+            y: origin.y,
+            width: size.width,
+            height: size.height,
+        },
+        &pal,
+    );
+    let fonts_ref = unsafe { fonts.as_ref() };
+    for i in 0..items_len {
+        let local = s_context_item_box(i);
+        let r = HudRectF {
+            x: origin.x + local.x,
+            y: origin.y + local.y,
+            width: local.width,
+            height: local.height,
+        };
+        let is_hover = i == hover;
+        let is_danger = i == danger;
+        if is_hover {
+            p.rect(r, if is_danger { pal.danger_bg } else { pal.accent });
+        }
+        if !items_ptr.is_null() {
+            let label = unsafe { (*items_ptr.add(i)).as_str() };
+            let fg = if is_hover {
+                WHITE
+            } else if is_danger {
+                pal.danger
+            } else {
+                pal.ink
+            };
+            p.text(fonts_ref, label, r.x + 12.0, r.y + 7.5, 12.0, fg);
+        }
+    }
+    true
+}
+
+fn draw_square_swatch(
+    p: &mut Painter<'_>,
+    r: HudRectF,
+    c: ColorValue,
+    current: ColorValue,
+    pal: &Palette,
+) {
+    let sq = centered(r, 16.0);
+    p.rect(sq, c);
+    p.border(sq, pal.border, 1.0);
+    if current[..3] == c[..3] {
+        p.border(sq.inset(-2.0), pal.accent, 1.5);
+    }
+}
+
+fn draw_slider(p: &mut Painter<'_>, b: HudRectF, val: f32, min: f32, max: f32, pal: &Palette) {
+    let frac = if max <= min {
+        0.5
+    } else {
+        ((val - min) / (max - min)).clamp(0.0, 1.0)
+    };
+    let mid_y = b.y + b.height * 0.5;
+    p.rect(
+        HudRectF {
+            x: b.x,
+            y: mid_y - 1.5,
+            width: b.width,
+            height: 3.0,
+        },
+        pal.divider,
+    );
+    p.rect(
+        HudRectF {
+            x: b.x,
+            y: mid_y - 1.5,
+            width: b.width * frac,
+            height: 3.0,
+        },
+        pal.accent,
+    );
+    let kx = (b.x + b.width * frac - 4.0).clamp(b.x - 1.0, b.x + b.width - 7.0);
+    let knob = HudRectF {
+        x: kx,
+        y: mid_y - 7.0,
+        width: 8.0,
+        height: 14.0,
+    };
+    p.rect(knob, pal.input_bg);
+    p.border(knob, pal.accent, 1.5);
+}
+
+extern "C" fn s_draw_toolbar(
+    canvas: *mut HudCanvasC,
+    logical: HudSizeU,
+    sel: HudRectF,
+    st: *const HudStateC,
+    fonts: *const HudFontApiC,
+    _bg: *const HudBackdropC,
+) -> bool {
+    let Some(st) = (unsafe { st.as_ref() }) else {
+        return false;
+    };
+    let Some(mut p) = (unsafe { painter_from(canvas) }) else {
+        return false;
+    };
+    let fonts_ref = unsafe { fonts.as_ref() };
+    let pal = Palette::for_mode(st.dark);
+    let screen = (logical.width, logical.height);
+    let layout = compute_layout(st, screen, sel);
+    let b = layout.bounds;
+    p.panel(b, &pal);
+
+    // 贴靠式参数子栏使用微深底色区分，与 Snipaste 一致。
+    if st.tool != 0 {
+        let py = layout.params_y();
+        p.rect(
+            HudRectF {
+                x: b.x + 1.0,
+                y: py,
+                width: b.width - 2.0,
+                height: (b.y + b.height - py - 1.0).max(0.0),
+            },
+            pal.sub_bg,
+        );
+        p.rect(
+            HudRectF {
+                x: b.x + 1.0,
+                y: py,
+                width: b.width - 2.0,
+                height: 1.0,
+            },
+            pal.divider,
+        );
+    }
+
+    let hovered = hit_impl(st, screen, sel, (st.pointer.x, st.pointer.y));
+    if hovered == Some(action_simple(HUD_ACTION_GRIP)) {
+        p.rect(layout.grip, pal.hover);
+    }
+    p.icon("grip", centered(layout.grip, 14.0), pal.muted);
+
+    for slot in &layout.buttons {
+        let selected = match (slot.action.kind, slot.action.u32_arg) {
+            (HUD_ACTION_TOOL, 2) => matches!(st.tool, 2 | 4 | 5 | 13 | 14),
+            (HUD_ACTION_TOOL, t) => u32::from(st.tool) == t,
+            (HUD_ACTION_LONGSHOT, _) => st.longshot || st.trim_state == 2,
+            (HUD_ACTION_OCR, _) => st.ocr_busy,
+            _ => false,
+        };
+        let full = match slot.chevron {
+            Some((cb, _)) => HudRectF {
+                x: slot.rect.x,
+                y: slot.rect.y,
+                width: slot.rect.width + cb.width,
+                height: slot.rect.height,
+            },
+            None => slot.rect,
+        };
+        let is_hover = hovered == Some(slot.action)
+            || slot.chevron.is_some_and(|(_, m)| hovered == Some(action_open(m)));
+        let is_copy = slot.action.kind == HUD_ACTION_COPY;
+        let is_cancel = slot.action.kind == HUD_ACTION_CANCEL;
+
+        if selected {
+            let bg = if slot.action.kind == HUD_ACTION_LONGSHOT && st.longshot {
+                pal.danger_bg
+            } else {
+                pal.accent_tint
+            };
+            p.rect(full, bg);
+            p.border(
+                full,
+                if slot.action.kind == HUD_ACTION_LONGSHOT && st.longshot {
+                    pal.danger
+                } else {
+                    pal.accent
+                },
+                1.0,
+            );
+        } else if is_hover {
+            if is_copy {
+                p.rect(full, pal.accent_hover);
+            } else if is_cancel {
+                p.rect(full, pal.danger_bg);
+            } else {
+                p.rect(full, pal.hover);
+            }
+        }
+
+        let icon_name = match (slot.action.kind, slot.action.u32_arg) {
+            (HUD_ACTION_TOOL, 2) => match st.shape {
+                14 => "shape-circle",
+                13 => "shape-square",
+                4 => "shape-line",
+                5 => "shape-arrow",
+                _ => slot.icon,
+            },
+            (HUD_ACTION_TOOL, 8) if st.effect == 1 => "blur",
+            (HUD_ACTION_LONGSHOT, _) if st.longshot => "longshot-stop",
+            (HUD_ACTION_LONGSHOT, _) if st.trim_state != 0 => "crop",
+            (HUD_ACTION_COPY, _) => "check",
+            _ => slot.icon,
+        };
+        let fg = if (is_copy || is_cancel) && is_hover {
+            WHITE
+        } else if is_copy {
+            pal.success
+        } else if is_cancel {
+            pal.danger
+        } else if selected {
+            if slot.action.kind == HUD_ACTION_LONGSHOT && st.longshot {
+                WHITE
+            } else {
+                pal.accent
+            }
+        } else {
+            pal.ink
+        };
+        p.icon(icon_name, centered(slot.rect, 18.0), fg);
+        if let Some((cb, _)) = slot.chevron {
+            p.icon(
+                "chevron",
+                centered(cb, 10.0),
+                if selected { pal.accent } else { pal.muted },
+            );
+        }
+    }
+
+    for x in &layout.dividers {
+        p.rect(
+            HudRectF {
+                x: *x,
+                y: b.y + 8.0,
+                width: 1.0,
+                height: 20.0,
+            },
+            pal.divider,
+        );
+    }
+
+    let current_color = st.color.to_array();
+    if st.tool != 0 || layout.top_colors {
+        for (i, c) in QUICK_COLORS.into_iter().enumerate() {
+            draw_square_swatch(&mut p, layout.color_box(i), c, current_color, &pal);
+        }
+        let more = layout.color_box(QUICK_COLORS.len());
+        if st.menu == HUD_MENU_COLORS || more.contains((st.pointer.x, st.pointer.y)) {
+            p.rect(more, pal.hover);
+        }
+        let sq = centered(more, 16.0);
+        p.ramp(
+            sq,
+            false,
+            &[
+                rgb(0xff3b30),
+                rgb(0xffd60a),
+                rgb(0x34c759),
+                rgb(0x2080f0),
+                rgb(0xaf52de),
+            ],
+        );
+        p.border(sq, pal.border, 1.0);
+    }
+
+    if st.tool != 0 {
+        let py = layout.params_y();
+        let range = value_range(st);
+        let val = current_value(st);
+        if layout.top_colors {
+            for (i, n) in presets(st.tool).into_iter().enumerate() {
+                let r = layout.preset_box(i);
+                let active = val == n;
+                if active {
+                    p.rect(r, pal.accent_tint);
+                    p.border(r, pal.accent, 1.0);
+                }
+                let s = 3.5 + i as f32 * 2.5;
+                p.rect(centered(r, s), if active { pal.accent } else { pal.ink });
+            }
+        } else {
+            p.text(
+                fonts_ref,
+                if matches!(st.tool, 10 | 11) {
+                    "字号"
+                } else {
+                    "粗细"
+                },
+                b.x + 10.0,
+                py + 10.0,
+                11.5,
+                pal.muted,
+            );
+        }
+        draw_slider(
+            &mut p,
+            slider_rect(&layout, false),
+            val as f32,
+            range.min as f32,
+            range.max as f32,
+            &pal,
+        );
+        let num_box = number_rect(&layout, false);
+        p.rect(num_box, pal.input_bg);
+        p.border(
+            num_box,
+            if st.number_input_active == 1 {
+                pal.accent
+            } else {
+                pal.border
+            },
+            1.0,
+        );
+        let num_str = if st.number_input_active == 1 {
+            unsafe { st.number_input_text.as_str() }.to_owned()
+        } else {
+            val.to_string()
+        };
+        let nw = measure_w(fonts_ref, &num_str, 11.5, num_box.width);
+        p.text(
+            fonts_ref,
+            &num_str,
+            num_box.x + (num_box.width - nw) * 0.5,
+            num_box.y + 5.5,
+            11.5,
+            pal.ink,
+        );
+
+        if st.tool == 8 && st.effect == 1 {
+            let sr = slider_rect(&layout, true);
+            p.text(fonts_ref, "强度", b.x + 10.0, sr.y + 5.5, 11.5, pal.muted);
+            draw_slider(
+                &mut p,
+                sr,
+                st.strength as f32,
+                st.blur_strength_range.min as f32,
+                st.blur_strength_range.max as f32,
+                &pal,
+            );
+            let sn = number_rect(&layout, true);
+            p.rect(sn, pal.input_bg);
+            p.border(
+                sn,
+                if st.number_input_active == 2 {
+                    pal.accent
+                } else {
+                    pal.border
+                },
+                1.0,
+            );
+            let s_str = if st.number_input_active == 2 {
+                unsafe { st.number_input_text.as_str() }.to_owned()
+            } else {
+                st.strength.to_string()
+            };
+            let sw = measure_w(fonts_ref, &s_str, 11.5, sn.width);
+            p.text(
+                fonts_ref,
+                &s_str,
+                sn.x + (sn.width - sw) * 0.5,
+                sn.y + 5.5,
+                11.5,
+                pal.ink,
+            );
+        }
+    }
+    true
+}
+
+extern "C" fn s_draw_menu(
+    canvas: *mut HudCanvasC,
+    logical: HudSizeU,
+    sel: HudRectF,
+    st: *const HudStateC,
+    fonts: *const HudFontApiC,
+    _bg: *const HudBackdropC,
+) -> bool {
+    let Some(st) = (unsafe { st.as_ref() }) else {
+        return false;
+    };
+    if st.menu == HUD_MENU_NONE {
+        return true;
+    }
+    let Some(mut p) = (unsafe { painter_from(canvas) }) else {
+        return false;
+    };
+    let fonts_ref = unsafe { fonts.as_ref() };
+    let pal = Palette::for_mode(st.dark);
+    let m = menu_box_impl(st, (logical.width, logical.height), sel, st.menu);
+    p.panel(m, &pal);
+    let pointer = (st.pointer.x, st.pointer.y);
+
+    if st.menu == HUD_MENU_COLORS {
+        for custom in [false, true] {
+            let r = picker_control(m, HUD_PICK_TAB, u32::from(custom));
+            let active = st.picker_custom == custom;
+            p.rect(r, if active { pal.accent } else { pal.sub_bg });
+            p.border(r, if active { pal.accent } else { pal.border }, 1.0);
+            let label = if custom { "自定义" } else { "色板" };
+            let lw = measure_w(fonts_ref, label, 12.0, r.width);
+            p.text(
+                fonts_ref,
+                label,
+                r.x + (r.width - lw) * 0.5,
+                r.y + 6.5,
+                12.0,
+                if active { WHITE } else { pal.ink },
+            );
+        }
+        let eye = picker_control(m, HUD_PICK_SAMPLE, 0);
+        p.rect(eye, if eye.contains(pointer) { pal.hover } else { pal.sub_bg });
+        p.border(eye, pal.border, 1.0);
+        p.icon("pipette", centered(eye, 16.0), pal.ink);
+        let current = st.color.to_array();
+        if st.picker_custom {
+            let hsv = st.picker_hsv.to_array();
+            let sv = picker_control(m, HUD_PICK_ADJUST, u32::from(HUD_TRACK_SV));
+            p.ramp(sv, false, &[WHITE, from_hsv([hsv[0], 1.0, 1.0], 255)]);
+            p.ramp(sv, true, &[[0; 4], rgb(0)]);
+            p.border(sv, pal.border, 1.0);
+            // SV 方形准星。
+            let cx = sv.x + hsv[1].clamp(0.0, 1.0) * sv.width;
+            let cy = sv.y + (1.0 - hsv[2].clamp(0.0, 1.0)) * sv.height;
+            let cur = HudRectF { x: cx - 4.0, y: cy - 4.0, width: 8.0, height: 8.0 };
+            p.border(cur, WHITE, 1.5);
+            p.border(cur.inset(-1.0), rgb(0), 1.0);
+
+            let hue = picker_control(m, HUD_PICK_ADJUST, u32::from(HUD_TRACK_HUE));
+            let hues = [0., 60., 120., 180., 240., 300., 360.].map(|h| from_hsv([h, 1.0, 1.0], 255));
+            p.ramp(hue, false, &hues);
+            p.border(hue, pal.border, 1.0);
+            let hx = hue.x + (hsv[0] / 360.0).clamp(0.0, 1.0) * hue.width;
+            let hbar = HudRectF { x: hx - 2.0, y: hue.y - 1.0, width: 4.0, height: hue.height + 2.0 };
+            p.rect(hbar, WHITE);
+            p.border(hbar, rgb(0), 1.0);
+        } else {
+            for (i, &c) in SWATCHES.iter().enumerate() {
+                let r = picker_control(m, HUD_PICK_SWATCH, i as u32);
+                p.rect(r, c);
+                let sel_c = current[..3] == c[..3];
+                p.border(
+                    r,
+                    if sel_c { pal.accent } else { pal.border },
+                    if sel_c { 2.0 } else { 1.0 },
+                );
+            }
+        }
+        p.text(fonts_ref, "最近", m.x + 10.0, m.y + 183.0, 11.5, pal.muted);
+        let recent = if st.picker_recent_len == 0 || st.picker_recent_ptr.is_null() {
+            &[][..]
+        } else {
+            unsafe { core::slice::from_raw_parts(st.picker_recent_ptr, st.picker_recent_len) }
+        };
+        for i in 0..7 {
+            let r = picker_control(m, HUD_PICK_RECENT, i as u32);
+            if let Some(&c) = recent.get(i) {
+                p.checker(r, 5.5);
+                p.rect(r, c.to_array());
+            } else {
+                p.rect(r, pal.sub_bg);
+            }
+            p.border(r, pal.border, 1.0);
+        }
+        let hex_r = picker_control(m, HUD_PICK_INPUT, u32::from(HUD_FIELD_HEX));
+        p.rect(hex_r, pal.input_bg);
+        p.border(
+            hex_r,
+            if st.picker_input_field == HUD_FIELD_HEX {
+                pal.accent
+            } else {
+                pal.border
+            },
+            1.0,
+        );
+        let hex_val = format!(
+            "#{}",
+            if st.picker_input_field == HUD_FIELD_HEX {
+                unsafe { st.picker_input_text.as_str() }.to_owned()
+            } else {
+                hex(current)
+            }
+        );
+        p.text(fonts_ref, &hex_val, hex_r.x + 8.0, hex_r.y + 6.5, 12.0, pal.ink);
+        let copy_r = picker_control(m, HUD_PICK_COPY, 0);
+        p.rect(copy_r, if copy_r.contains(pointer) { pal.hover } else { pal.sub_bg });
+        p.border(copy_r, pal.border, 1.0);
+        p.icon("copy", centered(copy_r, 15.0), pal.ink);
+
+        let alpha_r = picker_control(m, HUD_PICK_ADJUST, u32::from(HUD_TRACK_ALPHA));
+        p.checker(alpha_r, 6.5);
+        p.ramp(
+            alpha_r,
+            false,
+            &[
+                [current[0], current[1], current[2], 0],
+                [current[0], current[1], current[2], 255],
+            ],
+        );
+        p.border(alpha_r, pal.border, 1.0);
+        let ax = alpha_r.x + (f32::from(current[3]) / 255.0) * alpha_r.width;
+        let abar = HudRectF {
+            x: ax - 2.0,
+            y: alpha_r.y - 1.0,
+            width: 4.0,
+            height: alpha_r.height + 2.0,
+        };
+        p.rect(abar, WHITE);
+        p.border(abar, rgb(0), 1.0);
+
+        let op_r = picker_control(m, HUD_PICK_INPUT, u32::from(HUD_FIELD_OPACITY));
+        p.rect(op_r, pal.input_bg);
+        p.border(
+            op_r,
+            if st.picker_input_field == HUD_FIELD_OPACITY {
+                pal.accent
+            } else {
+                pal.border
+            },
+            1.0,
+        );
+        let op_str = format!(
+            "{}%",
+            if st.picker_input_field == HUD_FIELD_OPACITY {
+                unsafe { st.picker_input_text.as_str() }.to_owned()
+            } else {
+                opacity(current[3]).to_string()
+            }
+        );
+        p.text(fonts_ref, &op_str, op_r.x + 7.0, op_r.y + 6.5, 12.0, pal.ink);
+    } else {
+        let items: &[(&str, &str, bool)] = if st.menu == HUD_MENU_SHAPES {
+            &[
+                ("矩形", "shape-rectangle", st.shape == 2),
+                ("圆形", "shape-circle", st.shape == 14),
+                ("方形", "shape-square", st.shape == 13),
+                ("直线", "shape-line", st.shape == 4),
+                ("箭头", "shape-arrow", st.shape == 5),
+            ]
+        } else {
+            &[
+                ("马赛克", "effects", st.effect == 0),
+                ("高斯模糊", "blur", st.effect == 1),
+            ]
+        };
+        for (i, (label, icon, selected)) in items.iter().enumerate() {
+            let r = menu_item_box(m, i);
+            let is_hover = r.contains(pointer);
+            if is_hover {
+                p.rect(r, pal.accent);
+            } else if *selected {
+                p.rect(r, pal.accent_tint);
+                p.rect(
+                    HudRectF {
+                        x: r.x,
+                        y: r.y,
+                        width: 2.5,
+                        height: r.height,
+                    },
+                    pal.accent,
+                );
+            }
+            let fg = if is_hover {
+                WHITE
+            } else if *selected {
+                pal.accent
+            } else {
+                pal.ink
+            };
+            p.icon(
+                icon,
+                HudRectF {
+                    x: r.x + 8.0,
+                    y: r.y + 5.5,
+                    width: 17.0,
+                    height: 17.0,
+                },
+                fg,
+            );
+            p.text(fonts_ref, label, r.x + 32.0, r.y + 7.5, 12.0, fg);
+        }
+    }
+    true
+}
+
+static SNIPASTE_HUD_V1: BabryHudV1 = BabryHudV1 {
+    abi_version: BABRY_HUD_ABI_VERSION,
+    id: HudStrC::from_str("snipaste"),
+    name: HudStrC::from_str("Snipaste 经典"),
+    shadow_margin: s_shadow_margin,
+    needs_backdrop: s_needs_backdrop,
+    selection_border: s_selection_border,
+    handle_boxes: s_handle_boxes,
+    toolbar_bounds: s_toolbar_bounds,
+    menu_bounds: s_menu_bounds,
+    hit_test: s_hit_test,
+    slider_value: s_slider_value,
+    adjust_color: s_adjust_color,
+    tooltip_query: s_tooltip_query,
+    label_box: s_label_box,
+    selection_label_box: s_selection_label_box,
+    banner_box: s_banner_box,
+    error_box: s_error_box,
+    context_menu_size: s_context_menu_size,
+    context_item_box: s_context_item_box,
+    context_hit: s_context_hit,
+    draw_panel: s_draw_panel,
+    draw_handle: s_draw_handle,
+    draw_label: s_draw_label,
+    draw_notice: s_draw_notice,
+    draw_tooltip: s_draw_tooltip,
+    draw_context_menu: s_draw_context_menu,
+    draw_toolbar: s_draw_toolbar,
+    draw_menu: s_draw_menu,
+};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn babry_hud_v1() -> *const BabryHudV1 {
+    &SNIPASTE_HUD_V1
+}
+
+#[cfg(target_env = "gnu")]
+#[unsafe(no_mangle)]
+extern "C" fn acosf(x: f32) -> f32 {
+    if x.abs() > 1.0 {
+        return f32::NAN;
+    }
+    let (x, root) = (
+        f64::from(x),
+        (1.0 - f64::from(x) * f64::from(x)).max(0.0).sqrt(),
+    );
+    let angle = if x >= 0.0 {
+        root.atan2(x)
+    } else {
+        std::f64::consts::PI - root.atan2(-x)
+    };
+    angle as f32
+}
+
+#[cfg(target_env = "gnu")]
+#[unsafe(no_mangle)]
+extern "C" fn atan2f(y: f32, x: f32) -> f32 {
+    f64::from(y).atan2(f64::from(x)) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snipaste_hud_properties_and_sharp_handle_pixels() {
+        assert_eq!(s_shadow_margin(), 3.0);
+        assert!(!s_needs_backdrop());
+        assert_eq!(s_selection_border(false).to_array(), [32, 128, 240, 255]);
+        assert_eq!(s_selection_border(true).to_array(), [59, 158, 255, 255]);
+
+        // 校验白底蓝框 0px 方形角点控制柄。
+        let mut buf = vec![0u8; 20 * 20 * 4];
+        let mut canvas = HudCanvasC {
+            data: buf.as_mut_ptr(),
+            len: buf.len(),
+            width: 20,
+            height: 20,
+            sx: 1.0,
+            kx: 0.0,
+            ky: 0.0,
+            sy: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+        };
+        let handle = HudRectF {
+            x: 4.0,
+            y: 4.0,
+            width: 8.0,
+            height: 8.0,
+        };
+        assert!(s_draw_handle(&mut canvas, handle, false));
+        // 中心像素应为纯白。
+        let center = (8 * 20 + 8) * 4;
+        assert_eq!(&buf[center..center + 4], &[255, 255, 255, 255]);
+        // 左上角 (4,4) 必须不透明且带经典蓝色描边（0px 直角）。
+        let corner = (4 * 20 + 4) * 4;
+        assert_eq!(buf[corner + 3], 255);
+        assert!(buf[corner + 2] > buf[corner]);
+    }
+}

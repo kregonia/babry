@@ -12,16 +12,16 @@
 
 ### 1. 安装 Babry
 
-**Linux x86-64 完整版（含工作台）**：从 [v0.7.1 Release](https://github.com/kregonia/babry/releases/tag/v0.7.1) 下载 `babry-amd64-linux-v0.7.1.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.7.2 Release](https://github.com/kregonia/babry/releases/tag/v0.7.2) 下载 `babry-amd64-linux-v0.7.2.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.7.1.tar.gz &&
-./babry-amd64-linux-v0.7.1/install.sh
+tar -xzf babry-amd64-linux-v0.7.2.tar.gz &&
+./babry-amd64-linux-v0.7.2/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.7.1/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.7.2/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
 
 NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 
@@ -125,7 +125,9 @@ babry --help           # 查看完整帮助
 
 ### 图片保存目录
 
-未配置时，图片保存到 `XDG_PICTURES_DIR` 环境变量指定的目录，否则使用 `~/Pictures`；没有 `HOME` 时使用当前目录。文件名为 `babry-年月日-时分秒-毫秒.png`。保存、复制和贴图都会先在此目录生成 PNG。复制、贴图和 OCR 优先使用快速无损压缩。显式保存使用均衡压缩，在配置文件的首个表头之前设置 `png_compression = "fast"` 可加快保存，文件通常会更大。可选值为 `fast`、`balanced`（默认）和 `high`。
+未配置时，图片保存到 `XDG_PICTURES_DIR` 环境变量指定的目录，否则使用 `~/Pictures`；没有 `HOME` 时使用当前目录。文件名为 `babry-年月日-时分秒-毫秒.<格式>`（默认为 `.png`）。在配置文件的首个表头之前设置 `save_format = "jxl"`（或 `"jpg"`、`"png"`，默认 `"png"`），或在图形设置「外观与存储 → 保存格式」中切换保存格式。保存为 JXL 需要系统安装 `cjxl`（`libjxl`）或 `magick`（ImageMagick）；保存为 JPG 需要 `cjpeg`（`libjpeg-turbo`）或 `magick`（ImageMagick）。复制、贴图内部临时文件和 OCR 始终使用 PNG。
+
+复制、贴图和 OCR 的 PNG 编码优先使用快速无损压缩。显式保存 PNG 使用均衡压缩，设置 `png_compression = "fast"` 可加快保存，文件通常会更大。可选值为 `fast`、`balanced`（默认）和 `high`。
 
 保存、复制和贴图在确认时固定选区和标注，交给后台线程编码。写入期间会显示进度提示，并暂停重复提交和编辑操作。成功后退出，失败时保留当前编辑内容供重试。OCR 的 PNG 编码也在后台运行，文件和 Unix socket 模式直接写入私有临时文件。
 
@@ -133,6 +135,7 @@ babry --help           # 查看完整帮助
 
 ```toml
 save_dir = "~/Pictures/Screenshots"
+# save_format = "png"     # "png"（默认）/ "jxl" / "jpg"
 
 [gui]
 appearance = "system"   # "system" / "light" / "dark"，同时控制工作台与截图编辑工具栏

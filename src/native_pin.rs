@@ -372,8 +372,9 @@ struct Pin {
 /// 快速保存到配置的默认保存目录，并返回最终文件路径。
 pub fn save_to_default_dir(path: &Path) -> Result<PathBuf, String> {
     let dir = config::resolve_save_dir(None)?;
-    let target = config::output_path(&dir)?;
-    export::copy_image(path, &target, export::SaveMode::Unique)
+    let format = config::resolve_save_format()?;
+    let target = config::output_path_for(&dir, format)?;
+    export::convert_image_file(path, &target, format, export::SaveMode::Unique)
 }
 
 /// 启动外部 Babry 编辑器重编辑贴图。
@@ -411,9 +412,11 @@ fn copy_image(path: &Path) -> Result<(), String> {
     crate::clipboard::copy_png(path)
 }
 
-/// 弹出系统保存对话框（zenity 或 kdialog）后复制图片；取消时返回 `None`。
+/// 弹出系统保存对话框（zenity 或 kdialog）后保存图片；取消时返回 `None`。
 pub fn save_as(path: &Path) -> Result<Option<PathBuf>, String> {
-    let default = path.to_string_lossy().into_owned();
+    let default_format = config::resolve_save_format().unwrap_or_default();
+    let default_path = path.with_extension(default_format.ext());
+    let default = default_path.to_string_lossy().into_owned();
     let dialogs: [(&str, Vec<String>); 2] = [
         (
             "zenity",
@@ -430,7 +433,7 @@ pub fn save_as(path: &Path) -> Result<Option<PathBuf>, String> {
             vec![
                 "--getsavefilename".into(),
                 default.clone(),
-                "image/png".into(),
+                default_format.mime().into(),
             ],
         ),
     ];
@@ -454,13 +457,14 @@ pub fn save_as(path: &Path) -> Result<Option<PathBuf>, String> {
         }
         let mut target = PathBuf::from(chosen);
         let mode = if target.extension().is_none() {
-            target.set_extension("png");
+            target.set_extension(default_format.ext());
             export::SaveMode::Unique
         } else {
             export::SaveMode::Replace
         };
+        let target_format = config::ImageFormat::from_path(&target).unwrap_or(default_format);
         if target != path {
-            target = export::copy_image(path, &target, mode)?;
+            target = export::convert_image_file(path, &target, target_format, mode)?;
         }
         return Ok(Some(target));
     }

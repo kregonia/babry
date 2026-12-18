@@ -154,6 +154,11 @@ impl LoadedHud {
         (self.vtable().needs_backdrop)()
     }
 
+    /// 供宿主绘制的二级卡片（OCR 结果框、长截图裁剪框）判断当前主题是否使用 0px 直角控件。
+    pub fn is_sharp(&self) -> bool {
+        !self.needs_backdrop()
+    }
+
     pub fn selection_border(&self, dark: bool) -> [u8; 4] {
         (self.vtable().selection_border)(dark).to_array()
     }

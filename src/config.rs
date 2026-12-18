@@ -637,13 +637,81 @@ fn read_config_table(path: Option<&Path>) -> Result<Option<toml::Table>, String>
     Ok(Some(table))
 }
 
-/// 一次编辑会话共享同一个配置快照。下次启动时重新读取，不跨请求缓存。
+/// 保存到磁盘的图片格式；复制、贴图内部临时文件和 OCR 仍固定使用 PNG。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageFormat {
+    #[default]
+    Png,
+    Jxl,
+    Jpg,
+}
+
+impl ImageFormat {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jxl => "jxl",
+            Self::Jpg => "jpg",
+        }
+    }
+
+    pub fn ext(self) -> &'static str {
+        self.key()
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jxl => "image/jxl",
+            Self::Jpg => "image/jpeg",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "png" => Ok(Self::Png),
+            "jxl" => Ok(Self::Jxl),
+            "jpg" | "jpeg" => Ok(Self::Jpg),
+            _ => Err("save_format 必须为 png、jxl 或 jpg".into()),
+        }
+    }
+
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        Self::parse(ext).ok()
+    }
+}
+
+/// 读取顶层 `save_format` 配置；缺失时默认为 `png`。
+pub fn resolve_save_format() -> Result<ImageFormat, String> {
+    read_save_format(default_config_path().as_deref())
+}
+
+fn read_save_format(path: Option<&Path>) -> Result<ImageFormat, String> {
+    let Some(table) = read_config_table(path)? else {
+        return Ok(ImageFormat::default());
+    };
+    parse_save_format(&table)
+}
+
+fn parse_save_format(table: &toml::Table) -> Result<ImageFormat, String> {
+    let Some(value) = table.get("save_format") else {
+        return Ok(ImageFormat::default());
+    };
+    let raw = value
+        .as_str()
+        .ok_or_else(|| "save_format 必须为 png、jxl 或 jpg".to_string())?;
+    ImageFormat::parse(raw)
+}
+
+/// 每次编辑会话共享同一个配置快照。下次启动时重新读取，不跨请求缓存。
 pub struct EditorSettings {
     pub tools: ToolsConfig,
     pub ocr: OcrConfig,
     pub appearance: Appearance,
     pub theme: String,
     pub font: FontConfig,
+    pub save_format: ImageFormat,
     pub compression: png::Compression,
 }
 
@@ -655,6 +723,7 @@ impl Default for EditorSettings {
             appearance: Appearance::default(),
             theme: "default".into(),
             font: FontConfig::default(),
+            save_format: ImageFormat::default(),
             compression: png::Compression::default(),
         }
     }
@@ -684,6 +753,7 @@ impl EditorSettings {
             appearance: parse_appearance_config(&table)?,
             theme: parse_theme_config(&table)?,
             font: parse_font_config(&table)?,
+            save_format: parse_save_format(&table)?,
             compression: parse_compression(&table)?,
         };
         let niri = if capture {
@@ -1076,9 +1146,14 @@ fn expand_path(path: &Path, home: Option<&Path>, base: &Path) -> Result<PathBuf,
 
 /// 为保存、复制和贴图统一生成路径。创建失败会交给界面报告，不悄悄切到其他目录。
 pub fn output_path(directory: &Path) -> Result<PathBuf, String> {
+    output_path_for(directory, ImageFormat::Png)
+}
+
+/// 按指定图片格式生成唯一命名的输出文件路径。
+pub fn output_path_for(directory: &Path, format: ImageFormat) -> Result<PathBuf, String> {
     fs::create_dir_all(directory)
         .map_err(|error| format!("无法创建保存目录 {}: {error}", directory.display()))?;
-    Ok(directory.join(format!("babry-{}.png", timestamp_name())))
+    Ok(directory.join(format!("babry-{}.{}", timestamp_name(), format.ext())))
 }
 
 fn timestamp_name() -> String {
@@ -1128,6 +1203,44 @@ fn civil_date(days_since_epoch: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_format_defaults_to_png_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(
+            read_save_format(Some(&path)).unwrap(),
+            ImageFormat::Png
+        );
+        for (raw, expected) in [
+            ("png", ImageFormat::Png),
+            ("jxl", ImageFormat::Jxl),
+            ("jpg", ImageFormat::Jpg),
+            ("jpeg", ImageFormat::Jpg),
+            ("JXL", ImageFormat::Jxl),
+        ] {
+            fs::write(&path, format!("save_format = '{raw}'\n")).unwrap();
+            assert_eq!(read_save_format(Some(&path)).unwrap(), expected);
+        }
+        assert_eq!(
+            output_path_for(dir.path(), ImageFormat::Jxl)
+                .unwrap()
+                .extension()
+                .and_then(|e| e.to_str()),
+            Some("jxl")
+        );
+        assert_eq!(
+            output_path_for(dir.path(), ImageFormat::Jpg)
+                .unwrap()
+                .extension()
+                .and_then(|e| e.to_str()),
+            Some("jpg")
+        );
+        for invalid in ["save_format = 'webp'", "save_format = 123"] {
+            fs::write(&path, invalid).unwrap();
+            assert!(read_save_format(Some(&path)).is_err(), "accepted {invalid}");
+        }
+    }
 
     #[test]
     fn save_compression_is_optional_and_validated() {

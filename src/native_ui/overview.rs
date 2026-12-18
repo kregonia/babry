@@ -162,10 +162,14 @@ pub fn draw(
 ) -> Result<(), String> {
     let b = layout.panel;
     let s = layout.image;
-    hud.draw_panel(frame, size, transform, b, 13., dark, None)?;
+    let sharp = hud.is_sharp();
+    let rad = |r: f32| if sharp { 0. } else { r };
+    hud.draw_panel(frame, size, transform, b, rad(13.), dark, None)?;
     let mut p = painter(frame, size, transform)?;
     let pal = UiPalette::for_mode(dark);
-    let mint = if dark {
+    let mint = if sharp {
+        hud.selection_border(dark)
+    } else if dark {
         [107, 233, 193, 255]
     } else {
         [0, 125, 96, 255]
@@ -179,7 +183,7 @@ pub fn draw(
                 width: 8.,
                 height: 8.,
             },
-            4.,
+            rad(4.),
             mint,
         );
         if b.width >= 138. {
@@ -199,7 +203,7 @@ pub fn draw(
             pal.ink,
         );
     }
-    p.rect(layout.reset, 7., pal.hover_bg);
+    p.rect(layout.reset, rad(7.), pal.hover_bg);
     p.text(
         fonts,
         "重置",
@@ -215,7 +219,7 @@ pub fn draw(
             width: b.width - 18.,
             height: s.height + 4.,
         },
-        5.,
+        rad(5.),
         [10, 15, 22, 105],
     );
     let thumb = &page.thumb;
@@ -262,7 +266,7 @@ pub fn draw(
                 width: s.width,
                 height: layout.y(v.bottom(), page.height) - y,
             },
-            2.,
+            rad(2.),
             [81, 161, 255, 255],
             2.,
         );
@@ -282,10 +286,12 @@ pub fn draw(
                 width: 2. * half,
                 height: 10.,
             },
-            5.,
+            rad(5.),
             mint,
         );
-        let ink = if dark {
+        let ink = if sharp {
+            [255, 255, 255, 255]
+        } else if dark {
             [21, 56, 49, 255]
         } else {
             [245, 255, 251, 255]
@@ -303,7 +309,7 @@ pub fn draw(
     p.text(fonts, &label, b.x + 9., foot, 12., pal.ink);
     if fixed {
         let button = layout.follow();
-        p.rect(button, 7., pal.hover_bg);
+        p.rect(button, rad(7.), pal.hover_bg);
         if b.width >= 158. {
             p.text(fonts, "跟随底部", button.x + 8., button.y + 5., 12., mint);
         } else {

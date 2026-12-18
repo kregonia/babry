@@ -22,6 +22,12 @@ install -m755 "$bin/babry" "$bin/babry-gui" "$here/babry-launch" "$base/"
 install -m644 "$bin/themes/default/theme.toml" "$themes_dest/default/theme.toml"
 install -m755 "$bin/themes/default/libbabry_hud.so" "$themes_dest/default/libbabry_hud.so"
 ln -sfn ../../bin/babry-gui "$themes_dest/default/console"
+if [ -f "$bin/themes/snipaste/libbabry_hud.so" ] && [ -x "$bin/themes/snipaste/console" ]; then
+    mkdir -p "$themes_dest/snipaste"
+    install -m644 "$bin/themes/snipaste/theme.toml" "$themes_dest/snipaste/theme.toml"
+    install -m755 "$bin/themes/snipaste/libbabry_hud.so" "$themes_dest/snipaste/libbabry_hud.so"
+    install -m755 "$bin/themes/snipaste/console" "$themes_dest/snipaste/console"
+fi
 ln -sfn "$base/babry-launch" "$HOME/.local/bin/babry"
 install -Dm644 "$icon" "$data/icons/hicolor/scalable/apps/io.github.kregonia.Babry.svg"
 # 桌面环境的 PATH 可能不同于 shell；按 Desktop Entry 的规则转义绝对路径。

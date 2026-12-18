@@ -87,15 +87,17 @@ impl Snapshot {
         directory: PathBuf,
         output: Option<String>,
         dest: Destination,
+        format: config::ImageFormat,
         compression: png::Compression,
     ) -> Result<(), String> {
-        let path = export::save_new(
-            &config::output_path(&directory)?,
+        let path = export::save_new_format(
+            &config::output_path_for(&directory, format)?,
             &self.source,
             self.selection,
             &self.marks,
             &mut self.fonts,
             compression,
+            format,
         )?;
         match dest {
             Destination::Save => eprintln!("已保存: {}", path.display()),
@@ -303,6 +305,7 @@ pub struct Core {
     pub save_dir: PathBuf,
     pub output_name: Option<String>,
     pub ocr_config: OcrConfig,
+    save_format: config::ImageFormat,
     compression: png::Compression,
     ocr_pending: Option<Job<Option<Box<ReadingPanel>>>>,
     export_pending: Option<Job<()>>,
@@ -392,6 +395,7 @@ impl Core {
             save_dir: init.save_dir,
             output_name: init.output,
             ocr_config: init.settings.ocr,
+            save_format: init.settings.save_format,
             compression: init.settings.compression,
             ocr_pending: None,
             export_pending: None,
@@ -1203,13 +1207,15 @@ impl Core {
 
     pub fn export_to(&mut self, path: &std::path::Path) -> Result<(), String> {
         self.commit_pending();
-        export::save_with_compression(
+        let format = config::ImageFormat::from_path(path).unwrap_or(self.save_format);
+        export::save_file_format(
             path,
             &self.source,
             self.selection,
             &self.marks,
             &mut self.fonts,
             self.compression,
+            format,
         )
     }
 
@@ -1237,13 +1243,13 @@ impl Core {
         let snapshot = self.snapshot();
         let directory = self.save_dir.clone();
         let output = self.output_name.clone();
-        let (compression, message) = match dest {
-            Destination::Save => (self.compression, "正在保存…"),
-            Destination::Copy => (png::Compression::Fast, "正在复制…"),
-            Destination::Pin => (png::Compression::Fast, "正在贴图…"),
+        let (format, compression, message) = match dest {
+            Destination::Save => (self.save_format, self.compression, "正在保存…"),
+            Destination::Copy => (config::ImageFormat::Png, png::Compression::Fast, "正在复制…"),
+            Destination::Pin => (config::ImageFormat::Png, png::Compression::Fast, "正在贴图…"),
         };
         self.export_pending = Some(Job::spawn("babry-export", move || {
-            snapshot.export(directory, output, dest, compression)
+            snapshot.export(directory, output, dest, format, compression)
         })?);
         // 导出已确认，稍后到达的 OCR 结果不能再改写剪贴板或关闭窗口。
         self.ocr_pending = None;
