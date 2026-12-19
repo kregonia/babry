@@ -1,6 +1,6 @@
 [package]
 name = "babry-theme-snipaste"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 publish = false
 
@@ -9,7 +9,7 @@ name = "babry_hud"
 crate-type = ["cdylib"]
 
 [dependencies]
-babry-hud-protocol = { path = "../../hud-protocol" }
+babry-hud-protocol = { path = "../../protocols/hud" }
 svgtypes = "0.16"
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 

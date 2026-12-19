@@ -1,6 +1,6 @@
 [package]
 name = "babry-hud-sharp-sample"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 publish = false
 
@@ -14,7 +14,7 @@ path = "src/bin/console.rs"
 
 [dependencies]
 babry = { path = "../../.." }
-babry-hud-protocol = { path = "../../../hud-protocol" }
+babry-hud-protocol = { path = "../../../protocols/hud" }
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"] }
 smol = "2"
 svgtypes = "0.16"
@@ -23,7 +23,7 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 toml_edit = "0.22"
 
 [patch.crates-io]
-gpui = { path = "../../../gui/vendor/gpui" }
+gpui = { path = "../../../ui/console/vendor/gpui" }
 
 [profile.release]
 opt-level = "s"

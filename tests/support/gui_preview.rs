@@ -201,7 +201,7 @@ fn gpui_settings_capture_and_memory() {
     let native = std::fs::canonicalize(binary()).unwrap();
     assert!(
         native.with_file_name("babry-gui").is_file(),
-        "请先运行 gui/build.sh"
+        "请先运行 ui/console/build.sh"
     );
     use std::os::unix::process::CommandExt;
     let start = |arg: &str, group: i32| {

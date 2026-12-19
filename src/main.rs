@@ -18,11 +18,17 @@ use std::{
     time::Instant,
 };
 
+#[path = "core/budget.rs"]
 mod budget;
+#[path = "platform/editor.rs"]
 mod editor;
+#[path = "features/longshot.rs"]
 mod longshot;
+#[path = "ui_host/scene.rs"]
 mod scene;
+#[path = "platform/x11_editor.rs"]
 mod x11_editor;
+#[path = "platform/x11_pin.rs"]
 mod x11_pin;
 
 /// glibc 2.43 把 `acosf` 的默认符号版本提升到了 2.43；自己实现可避免发布二进制

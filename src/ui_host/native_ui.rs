@@ -69,8 +69,11 @@ impl UiPalette {
     }
 }
 
+#[path = "native_ui/overview.rs"]
 pub mod overview;
+#[path = "native_ui/picker.rs"]
 pub mod picker;
+#[path = "native_ui/reading.rs"]
 pub mod reading;
 
 #[derive(Clone, PartialEq, Eq)]

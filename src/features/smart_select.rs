@@ -3,6 +3,7 @@
 //! 分析分两层：整屏粗分析保留桌面、显示器和完整的大面板；每个合成器窗口再以自身
 //! 矩形为边界单独分析，像素分辨率相对窗口而不是屏幕，因此按钮、输入框、列表行等
 //! 小区域也能达到可检测的尺寸。两层候选共用同一套父子层级，滚轮仍可逐级切换。
+#[path = "smart_select/content.rs"]
 mod content;
 use crate::{compositor::WindowSeed, core::RectPx, shm_image::ShmImage};
 use std::{os::unix::net::UnixStream, sync::mpsc};

@@ -6,7 +6,7 @@ use std::{
 };
 
 pub const APP_ID: &str = "io.github.kregonia.Babry";
-pub const ICON_SVG: &str = include_str!("../docs/images/babry-mark.svg");
+pub const ICON_SVG: &str = include_str!("../../docs/images/babry-mark.svg");
 
 /// 按 Freedesktop Desktop Entry 规范转义 `Exec` 中的可执行文件路径。
 pub fn escape_desktop_exec(path: &str) -> Result<String, String> {
@@ -150,7 +150,7 @@ fn existing_exec_target(desktop_file: &Path) -> Option<PathBuf> {
 }
 
 // Only refresh the unmodified legacy icon. Leave user artwork and links alone.
-const LEGACY_ICON: &[u8] = include_bytes!("../tests/fixtures/babry-mark-v0.6.1.svg");
+const LEGACY_ICON: &[u8] = include_bytes!("../../tests/fixtures/babry-mark-v0.6.1.svg");
 
 fn needs_icon(path: &Path) -> bool {
     match fs::symlink_metadata(path) {

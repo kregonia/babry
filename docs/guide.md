@@ -6,22 +6,22 @@
 
 打开应用菜单中的 **Babry 截图** 或运行 `babry --gui`，可以截取区域或全屏、打开图片、将剪贴板内容贴到桌面。直接运行 `babry` 会进入选区。首次启动工作台或后台会检查桌面入口和图标。需要手动刷新时，可执行 `babry --install-desktop`。
 
-用 `babry --settings` 打开设置，调整界面外观、保存路径、窗口边框和各个工具的默认参数。普通设置点击「保存更改」后生效。安装或删除 OCR 引擎会立即操作磁盘。[工作台与 OCR 说明](../gui/README.md) 包含硬件检测、模型大小和后台命令。
+用 `babry --settings` 打开设置，调整界面外观、保存路径、窗口边框和各个工具的默认参数。普通设置点击「保存更改」后生效。安装或删除 OCR 引擎会立即操作磁盘。[工作台与 OCR 说明](../ui/console/README.md) 包含硬件检测、模型大小和后台命令。
 
 ## 快速开始
 
 ### 1. 安装 Babry
 
-**Linux x86-64 完整版（含工作台）**：从 [v0.7.2 Release](https://github.com/kregonia/babry/releases/tag/v0.7.2) 下载 `babry-amd64-linux-v0.7.2.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.7.3 Release](https://github.com/kregonia/babry/releases/tag/v0.7.3) 下载 `babry-amd64-linux-v0.7.3.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.7.2.tar.gz &&
-./babry-amd64-linux-v0.7.2/install.sh
+tar -xzf babry-amd64-linux-v0.7.3.tar.gz &&
+./babry-amd64-linux-v0.7.3/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.7.2/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.7.3/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
 
 NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 
@@ -82,9 +82,10 @@ git clone https://github.com/kregonia/babry.git
 cd babry
 # 首次联网准备两个项目的锁定依赖；已有缓存可跳过
 cargo fetch --locked
-cargo fetch --locked --manifest-path gui/Cargo.toml
-gui/build.sh                 # 离线构建 babry 与 babry-gui
-gui/install.sh               # 可选：用户级安装，生成桌面入口
+cargo fetch --locked --manifest-path ui/console/Cargo.toml
+ui/console/build.sh          # 离线构建 babry、默认主题与 babry-gui
+ui/console/install.sh        # 可选：用户级安装，生成桌面入口
+themes/snipaste/build.sh     # 可选：构建 Snipaste 经典 0px 官方备选主题
 ```
 
 仅需原生编辑器时，只构建根项目：`cargo build --offline --locked --release`。
@@ -191,7 +192,7 @@ BABRY_SAVE_DIR=~/Pictures/Babry babry
 
 「OCR 识别」页的「启动」和「杀死」只改变当前后台进程。保存开关不会立即启停进程。要同时停止当前引擎并关闭自启动，请关闭开关、保存，再点「杀死」。使用 `babry --daemon` 时，手动停止后再次截图或打开设置不会触发预加载，重启 Babry 后台时才按开关决定。未运行常驻后台时，每次独立启动工作台或截图都会检查开关。
 
-内置引擎会复用已运行的进程，未运行时可按次识别。首次加载大型模型可能超过默认的 3 秒超时，可手动启动并等待「运行中」，或调整识别超时。自定义服务的启停命令见 [后台运行](../gui/README.md#后台运行)。
+内置引擎会复用已运行的进程，未运行时可按次识别。首次加载大型模型可能超过默认的 3 秒超时，可手动启动并等待「运行中」，或调整识别超时。自定义服务的启停命令见 [后台运行](../ui/console/README.md#后台运行)。
 
 ### OCR 依赖与下载镜像
 

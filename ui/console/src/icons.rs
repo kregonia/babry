@@ -18,7 +18,7 @@ macro_rules! symbols {
         impl AssetSource for Assets {
             fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static,[u8]>>> {
                 if path == LOGO {
-                    return Ok(Some(Cow::Borrowed(include_bytes!("../../docs/images/tray/24.png"))));
+                    return Ok(Some(Cow::Borrowed(include_bytes!("../../../docs/images/tray/24.png"))));
                 }
                 let source = match path {
                     $(stringify!($name) => concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"#, $body, "</svg>"),)+

@@ -335,7 +335,7 @@ fn stop_locked(dir: &Path) -> io::Result<()> {
 
 // Only replace the exact adapter shipped in 0.6.1. Never overwrite user edits.
 fn upgrade(dir: &Path) -> io::Result<()> {
-    const SCRIPT: &[u8] = include_bytes!("../gui/ocr/run.py");
+    const SCRIPT: &[u8] = include_bytes!("../../ui/console/ocr/run.py");
     let path = dir.join("run.py");
     if fs::read(&path)? == SCRIPT {
         return Ok(());

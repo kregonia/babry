@@ -8,7 +8,7 @@
 
 ## 构建与试用
 
-在完成主仓库编译（`./gui/build.sh`）后运行：
+在完成主仓库编译（`./ui/console/build.sh`）后运行：
 
 ```sh
 # 1) 构建并安装到 target/release/themes/sharp（用于本地调试）

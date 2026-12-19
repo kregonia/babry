@@ -1,6 +1,6 @@
 # Babry 开发指南
 
-[项目首页](../README.md) · [安装与操作](guide.md) · [工作台](../gui/README.md)
+[项目首页](../README.md) · [安装与操作](guide.md) · [工作台](../ui/console/README.md) · [主题协议](theme-protocol.md)
 
 ## 技术路线
 
@@ -37,51 +37,37 @@ Wayland 编辑器取得键盘焦点后，在当前会话的私有目录绑定 `n
 ### 项目结构
 
 ```text
-src/
-├── cli.rs              # 命令解析与帮助文本
-├── clip_pin.rs         # 剪贴板读取（Wayland/X11）、无 Qt 文本卡片渲染与多格式图片加载
-├── compositor.rs       # 合成器检测、输出元数据与窗口锚点
-├── config.rs           # 保存目录配置、路径展开与导出文件名
-├── nudge.rs            # 选区微调命令、边界计算和会话通信
-├── daemon.rs           # 会话 Unix socket、实例锁和后台子进程
-├── desktop.rs          # .desktop 应用快捷方式与矢量图标自动生成
-├── editor.rs           # 编辑器状态机：选区、工具、文字输入法、快捷键、导出
-├── export.rs           # 条带合成与流式 PNG 编码
-├── font.rs             # 按需 mmap 字体与 ttf-parser 轮廓
-├── kde.rs              # 按需加载 sd-bus 的 KWin ScreenShot2
-├── longshot.rs         # 滚动取帧、预览更新和中断提示
-├── marks.rs            # 标注命令与 tiny-skia 光栅化
-├── native_icons.rs     # 工具栏 SVG 图标几何
-├── native_pin.rs       # layer-shell 贴图
-├── native_ui.rs        # 工具栏、菜单、提示条与磨砂玻璃绘制
-├── native_ui/overview.rs  # 长截图侧边预览、裁剪手柄的绘制与命中
-├── ocr.rs              # 外部 OCR 协议（子进程 CLI / Unix socket 与 JSON/纯文本解析）
-├── ocr_worker.rs       # 内置与自定义 OCR 进程的状态与启停
-├── pixels.rs           # 普通内存 RGBA 像素
-├── scene.rs            # 子表面场景、纯色平面与标注瓦片
-├── screencopy.rs       # zwlr_screencopy 捕获到 memfd
-├── shm_image.rs        # memfd 共享内存图像
-├── smart_select.rs     # 智能选区检测与层级切换
-├── smart_select/content.rs  # 多行文字分组、卡片内图像与表格边界
-├── stitch.rs           # 重叠区域匹配、条带拼接和缩略图采样
-├── tray.rs             # 后台状态栏 StatusNotifierItem 托盘图标与菜单
-├── core/               # 像素几何与撤销/重做历史
-├── lib.rs              # 库模块导出
-└── main.rs             # 命令分发、截图会话与后台
+babry/
+├── protocols/hud/                # BabryHudV1 C-ABI 协议定义
+├── themes/
+│   ├── default/                  # 默认磨砂玻璃主题（hud/ + plugin/）
+│   └── snipaste/                 # 官方备选 0px Snipaste 经典主题
+├── ui/console/                   # 图形工作台（独立 Cargo.lock，唯一依赖 GPUI）
+├── samples/themes/sharp/         # 第三方最小示例主题
+└── src/
+    ├── config/                   # 配置加载与校验（mod / gui / ocr / tools / path）
+    ├── core/                     # 几何、历史、像素内存、memfd 图像与内存预算
+    ├── platform/                 # Wayland（compositor / screencopy / kde / editor / native_pin）、X11、剪贴板、托盘、桌面入口
+    ├── features/                 # smart_select / marks / font / longshot / stitch / export / clip_pin / ocr* / editor_core
+    ├── ipc/                      # cli / daemon / nudge / presentation
+    ├── ui_host/                  # hud / theme / scene / soft_render / native_ui（含 overview / picker / reading）
+    ├── lib.rs                    # 库模块导出
+    └── main.rs                   # 命令分发、截图会话与后台
 ```
 
 ## 开发者
 
-原生编辑器使用根目录的 `Cargo.toml`；工作台位于 `gui/`，有独立的 manifest 和锁文件。常用验证命令：
+原生编辑器与 HUD 协议/默认主题使用根目录的 `Cargo.toml`；工作台位于 `ui/console/`，有独立的 manifest 和锁文件。常用验证命令：
 
 ```bash
 cargo fmt --all --check
-cargo fmt --manifest-path gui/Cargo.toml --check
-python3 -B -m unittest discover -s gui/ocr
+cargo fmt --manifest-path ui/console/Cargo.toml --check
+python3 -B -m unittest discover -s ui/console/ocr
 cargo test --offline --locked --all-targets
 cargo clippy --offline --locked --all-targets -- -D warnings
-CARGO_TARGET_DIR="$PWD/target" cargo test --offline --locked --manifest-path gui/Cargo.toml --release
-gui/build.sh
+CARGO_TARGET_DIR="$PWD/target" cargo test --offline --locked --manifest-path ui/console/Cargo.toml --release
+ui/console/build.sh
+themes/snipaste/build.sh
 ```
 
 测试覆盖 CLI、保存目录配置、后台协议、memfd 图像的通道规范化与八种输出旋转/翻转、标注图层（橡皮擦顺序、图形内部透明、瓦片与整图渲染的效果一致性）、分数缩放瓦片边界、跨条带的流式 PNG 导出、智能选区的层级切换、窗口种子平移、无位置假设的焦点窗口定位与窗口内小控件检测，以及贴图边缘判定。
@@ -122,7 +108,7 @@ BABRY_TEST_BINARY="$PWD/target/release/babry" \
 
 ### 图标
 
-桌面图标使用 [babry-mark.svg](images/babry-mark.svg)。修改后运行 `gui/render-tray-icons.sh`，将五档透明 PNG 一并提交。脚本依赖 librsvg 提供的 `rsvg-convert`。工作台使用其中的 24 px 版本，托盘同时提供主题图标名和 ARGB 像素数据。
+桌面图标使用 [babry-mark.svg](images/babry-mark.svg)。修改后运行 `ui/console/render-tray-icons.sh`，将五档透明 PNG 一并提交。脚本依赖 librsvg 提供的 `rsvg-convert`。工作台使用其中的 24 px 版本，托盘同时提供主题图标名和 ARGB 像素数据。
 
 ### 启动与内存
 

@@ -28,7 +28,7 @@
 | 你的桌面 | 安装方式 |
 | --- | --- |
 | **Arch Linux** | 用 `yay -S babry-bin` 或 `paru -S babry-bin` 安装 [AUR 完整版](https://aur.archlinux.org/packages/babry-bin) |
-| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.7.2/babry-amd64-linux-v0.7.2.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.7.2/SHA256SUMS)，按下方步骤安装 |
+| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.7.3/babry-amd64-linux-v0.7.3.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.7.3/SHA256SUMS)，按下方步骤安装 |
 | **NixOS** | `nix run github:kregonia/babry` 直接截图，或 [启用 NixOS 模块](docs/guide.md#快速开始)。Flake 仅提供原生版 |
 | **自行编译** | [构建工作台与编辑器](docs/guide.md#快速开始)，或在仓库根目录运行 `cargo build --release --locked` 只构建原生版 |
 
@@ -39,12 +39,12 @@
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.7.2.tar.gz &&
-./babry-amd64-linux-v0.7.2/install.sh
+tar -xzf babry-amd64-linux-v0.7.3.tar.gz &&
+./babry-amd64-linux-v0.7.3/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.7.2/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.7.2) 仅含原生编辑器和命令行。
+安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.7.3/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.7.3) 仅含原生编辑器和命令行。
 
 </details>
 
@@ -95,7 +95,7 @@ tar -xzf babry-amd64-linux-v0.7.2.tar.gz &&
 
 在「常规设置」或「OCR 识别」中切换 **OCR 随 Babry 启动**，点击「保存更改」后，下次启动生效。默认开启，也可在 `[ocr]` 下设置 `autostart = false`。在「OCR 后台」点「杀死」或「启动」可立即管理当前进程。默认超时为 **3 秒**，首次加载大型模型时，等到显示「运行中」再试。[后台设置说明](docs/guide.md#ocr-后台)
 
-模型按需下载，识别在本机执行。Paddle 预设支持按设备检测 CUDA、ROCm 和 XPU，加速不可用时尝试回退 CPU。[安装条件、设备选择与后台配置](gui/README.md#ocr-引擎)
+模型按需下载，识别在本机执行。Paddle 预设支持按设备检测 CUDA、ROCm 和 XPU，加速不可用时尝试回退 CPU。[安装条件、设备选择与后台配置](ui/console/README.md#ocr-引擎)
 
 ## 截图工作台
 
@@ -135,7 +135,7 @@ Mod+Shift+F { spawn "babry" "--screen"; }
 Mod+Shift+V { spawn "babry" "--pin-clipboard"; }
 ```
 
-[Hyprland 快捷键](docs/guide.md#合成器快捷键配置) · [保存目录](docs/guide.md#图片保存目录) · [编辑与贴图操作](docs/guide.md#交互方式) · [工作台指南](gui/README.md)
+[Hyprland 快捷键](docs/guide.md#合成器快捷键配置) · [保存目录](docs/guide.md#图片保存目录) · [编辑与贴图操作](docs/guide.md#交互方式) · [工作台指南](ui/console/README.md)
 
 ## 参与开发
 

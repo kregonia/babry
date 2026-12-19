@@ -163,11 +163,11 @@ pub fn spawn(exe: PathBuf) -> Option<TrayHandle> {
 // come from the same SVG via gui/render-tray-icons.sh, without a runtime SVG dependency.
 pub fn render_tray_icons() -> Vec<ksni::Icon> {
     let images: &[&[u8]] = &[
-        include_bytes!("../docs/images/tray/16.png"),
-        include_bytes!("../docs/images/tray/20.png"),
-        include_bytes!("../docs/images/tray/24.png"),
-        include_bytes!("../docs/images/tray/32.png"),
-        include_bytes!("../docs/images/tray/48.png"),
+        include_bytes!("../../docs/images/tray/16.png"),
+        include_bytes!("../../docs/images/tray/20.png"),
+        include_bytes!("../../docs/images/tray/24.png"),
+        include_bytes!("../../docs/images/tray/32.png"),
+        include_bytes!("../../docs/images/tray/48.png"),
     ];
     images
         .iter()

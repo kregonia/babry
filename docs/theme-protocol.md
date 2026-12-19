@@ -41,7 +41,7 @@ console = "console"       # 默认依次探测 console / babry-console / babry-g
 
 ## 2. 截图原生 HUD C-ABI 协议（`BabryHudV1`）
 
-C-ABI 定义位于 [hud-protocol/src/lib.rs](../hud-protocol/src/lib.rs)，参考实现见默认主题 [hud-default](../hud-default/src/lib.rs) / [hud-default-plugin](../hud-default-plugin/src/lib.rs)，以及无圆角无模糊的完整示例（含独立控制台）[samples/themes/sharp](../samples/themes/sharp/README.md)。
+C-ABI 定义位于 [protocols/hud/src/lib.rs](../protocols/hud/src/lib.rs)，参考实现见默认主题 [themes/default/hud](../themes/default/hud/src/lib.rs) / [themes/default/plugin](../themes/default/plugin/src/lib.rs)，官方备选 0px 全功能主题 [themes/snipaste](../themes/snipaste/README.md)，以及无圆角无模糊的最小示例 [samples/themes/sharp](../samples/themes/sharp/README.md)。
 
 ### 入口符号
 
@@ -87,4 +87,4 @@ Babry 核心**不规定圆角、颜色、间距、阴影或材质**。插件通�
    - 读取/查询可用主题列表：`"$BABRY_EXE" --list-themes`（输出 JSON 数组，包含 `id`、`name`、`description`、`hud_lib`、`console_bin`、`builtin`）。
    - 执行截图/贴图/编辑：`"$BABRY_EXE" --region`、`--screen`、`--pin-clipboard`、`--edit <path>` 等（建议附带 `BABRY_PANEL_HANDOFF=1` 并在释放面板锁后 `exec`）。
    - 读写配置：编辑 `$XDG_CONFIG_HOME/babry/config.toml`（或 `~/.config/babry/config.toml`）中的 `[gui]`、`[font]`、`[niri]`、`[ocr]`、`[tools]`，切勿破坏未知键或已有配置结构。
-   - 前台互斥与切页协议：遵循 `src/presentation.rs` 定义的 `presentation.lock` 与 `gui.sock` 单字节指令（`'H'` 首页、`'S'` 设置页、`'Y'` 让位给截图，回复 `'+'` / `'-'`）。
+   - 前台互斥与切页协议：遵循 `src/ipc/presentation.rs` 定义的 `presentation.lock` 与 `gui.sock` 单字节指令（`'H'` 首页、`'S'` 设置页、`'Y'` 让位给截图，回复 `'+'` / `'-'`）。

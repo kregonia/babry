@@ -1,11 +1,11 @@
 #!/bin/sh
 # 两个独立锁文件，主程序、默认 HUD 插件与工作台放在同目录并装配 themes/default；不动系统安装的稳定版。
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo build --offline --locked --release -p babry --bin babry
 cargo build --offline --locked --release -p babry-hud-default-plugin
-cargo build --offline --locked --release --manifest-path gui/Cargo.toml
+cargo build --offline --locked --release --manifest-path ui/console/Cargo.toml
 
 release_dir="$CARGO_TARGET_DIR/release"
 default_theme="$release_dir/themes/default"

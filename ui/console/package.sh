@@ -1,10 +1,10 @@
 #!/bin/sh
 # 在仓库根目录以外暂存资产；本地发布与 CI 使用同一包结构和校验清单。
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
 name=babry-amd64-linux-v$version
-out=${1:?用法: gui/package.sh 输出目录}
+out=${1:?用法: ui/console/package.sh 输出目录}
 mkdir -p "$out"; out=$(cd "$out" && pwd)
 bin=${CARGO_TARGET_DIR:-$PWD/target}/release
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
@@ -47,11 +47,20 @@ EOF
 fi
 ln -sfn ../../babry-gui "$base/bin/themes/default/console"
 
+if [ -f "$bin/themes/snipaste/libbabry_hud.so" ] && [ -x "$bin/themes/snipaste/console" ]; then
+    mkdir -p "$base/bin/themes/snipaste"
+    check_elf_glibc "$bin/themes/snipaste/libbabry_hud.so"
+    check_elf_glibc "$bin/themes/snipaste/console"
+    install -m644 "$bin/themes/snipaste/theme.toml" "$base/bin/themes/snipaste/theme.toml"
+    install -m755 "$bin/themes/snipaste/libbabry_hud.so" "$base/bin/themes/snipaste/libbabry_hud.so"
+    install -m755 "$bin/themes/snipaste/console" "$base/bin/themes/snipaste/console"
+fi
+
 test "$("$base/bin/babry" --version)" = "babry $version"
 "$base/bin/babry" --list-themes >/dev/null
-install -m755 gui/install.sh gui/babry-launch "$base/"
-cp -r gui/systemd "$base/"; cp gui/io.github.kregonia.Babry.desktop LICENSE docs/images/babry-mark.svg "$base/"
-cp gui/vendor/gpui/LICENSE-APACHE "$base/licenses/gpui/"
+install -m755 ui/console/install.sh ui/console/babry-launch "$base/"
+cp -r ui/console/systemd "$base/"; cp ui/console/io.github.kregonia.Babry.desktop LICENSE docs/images/babry-mark.svg "$base/"
+cp ui/console/vendor/gpui/LICENSE-APACHE "$base/licenses/gpui/"
 cp "docs/releases/v$version.md" "$base/README.md"
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
 install -m755 "$base/bin/babry" "$out/$name"

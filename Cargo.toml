@@ -1,15 +1,15 @@
 [workspace]
-members = [".", "hud-protocol", "hud-default", "hud-default-plugin"]
-exclude = ["gui"]
+members = [".", "protocols/hud", "themes/default/hud", "themes/default/plugin"]
+exclude = ["ui/console"]
 
 [package]
 name = "babry"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 
 [dependencies]
-babry-hud-default = { path = "hud-default" }
-babry-hud-protocol = { path = "hud-protocol" }
+babry-hud-default = { path = "themes/default/hud" }
+babry-hud-protocol = { path = "protocols/hud" }
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 libc = "0.2"
 libloading = "0.8"

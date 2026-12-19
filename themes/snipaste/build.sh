@@ -7,10 +7,10 @@ dest="${1:-$root/target/release/themes/snipaste}"
 # 1) 构建 0px Snipaste 原生 HUD 动态库（不依赖 GPUI）
 cargo build --offline --release --manifest-path Cargo.toml
 
-# 2) 使用完整 gui/ 代码库 + snipaste 0px 皮肤特性构建全功能控制台
+# 2) 使用完整 ui/console/ 代码库 + snipaste 0px 皮肤特性构建全功能控制台
 #    （含 OCR 引擎安装/镜像/启停、中英文字体浏览、save_format PNG/JXL/JPG、13 项标注工具等）
 CARGO_TARGET_DIR="$PWD/target/console-build" \
-    cargo build --offline --locked --release --manifest-path "$root/gui/Cargo.toml" --features snipaste
+    cargo build --offline --locked --release --manifest-path "$root/ui/console/Cargo.toml" --features snipaste
 
 mkdir -p "$dest"
 cat > "$dest/theme.toml" <<'EOF'

@@ -1,6 +1,6 @@
 [package]
 name = "babry-gui"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 publish = false
 
@@ -10,7 +10,7 @@ snipaste = []
 
 # 单独锁定和构建，不让 GPUI 进入原生截图/后台二进制。
 [dependencies]
-babry = { path = ".." }
+babry = { path = "../.." }
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"] }
 smol = "2"
 toml_edit = "0.22"
