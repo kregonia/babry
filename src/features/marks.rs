@@ -1197,7 +1197,9 @@ fn gaussian(pixmap: &mut Pixmap, sigma: f32) {
         / (-4.0 * lower as f32 - 4.0))
         .round() as usize;
     let data = pixmap.data_mut();
-    let mut scratch = vec![0u8; width.max(height) * 4];
+    let mut scratch = vec![0u8; width * 4];
+    let mut vert_out = vec![0u8; width * height * 4];
+    let mut col_sums = vec![[0u32; 4]; width];
     for pass in 0..3 {
         let size = if pass < m { lower } else { upper };
         let radius = size / 2;
@@ -1207,10 +1209,61 @@ fn gaussian(pixmap: &mut Pixmap, sigma: f32) {
         for y in 0..height {
             box_line(data, y * width * 4, 4, width, radius, &mut scratch);
         }
-        for x in 0..width {
-            box_line(data, x * 4, width * 4, height, radius, &mut scratch);
+        box_vertical(data, width, height, radius, &mut vert_out, &mut col_sums);
+    }
+}
+
+fn box_vertical(
+    data: &mut [u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+    out: &mut [u8],
+    col_sums: &mut [[u32; 4]],
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let window = (radius * 2 + 1) as u32;
+    let reciprocal = (1u32 << 20).div_ceil(window);
+    let row_len = width * 4;
+    let max_y = height as isize - 1;
+    col_sums.fill([0u32; 4]);
+    for dy in -(radius as isize)..=(radius as isize) {
+        let sy = dy.clamp(0, max_y) as usize;
+        let row = &data[sy * row_len..(sy + 1) * row_len];
+        for (sum, px) in col_sums.iter_mut().zip(row.chunks_exact(4)) {
+            sum[0] += u32::from(px[0]);
+            sum[1] += u32::from(px[1]);
+            sum[2] += u32::from(px[2]);
+            sum[3] += u32::from(px[3]);
         }
     }
+    for y in 0..height {
+        let dst_row = &mut out[y * row_len..(y + 1) * row_len];
+        for (dst, sum) in dst_row.chunks_exact_mut(4).zip(col_sums.iter()) {
+            dst[0] = (((sum[0] + window / 2) * reciprocal) >> 20) as u8;
+            dst[1] = (((sum[1] + window / 2) * reciprocal) >> 20) as u8;
+            dst[2] = (((sum[2] + window / 2) * reciprocal) >> 20) as u8;
+            dst[3] = (((sum[3] + window / 2) * reciprocal) >> 20) as u8;
+        }
+        if y + 1 < height {
+            let add_y = (y as isize + radius as isize + 1).clamp(0, max_y) as usize;
+            let rem_y = (y as isize - radius as isize).clamp(0, max_y) as usize;
+            let add_row = &data[add_y * row_len..(add_y + 1) * row_len];
+            let rem_row = &data[rem_y * row_len..(rem_y + 1) * row_len];
+            for ((sum, add_px), rem_px) in col_sums
+                .iter_mut()
+                .zip(add_row.chunks_exact(4))
+                .zip(rem_row.chunks_exact(4))
+            {
+                for c in 0..4 {
+                    sum[c] = sum[c] + u32::from(add_px[c]) - u32::from(rem_px[c]);
+                }
+            }
+        }
+    }
+    data.copy_from_slice(out);
 }
 
 fn box_line(
@@ -1490,5 +1543,25 @@ mod tests {
         assert_eq!(arrow.angle, 0.0, "线条直接改写坐标");
         assert!((arrow.x1 - 50.0).abs() < 1e-3 && (arrow.y1 + 50.0).abs() < 1e-3);
         assert!((arrow.x2 - 50.0).abs() < 1e-3 && (arrow.y2 - 50.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn box_vertical_matches_column_wise_box_line() {
+        for (width, height, radius) in [(17, 13, 1), (23, 19, 3), (8, 5, 5)] {
+            let orig: Vec<u8> = (0..(width * height * 4))
+                .map(|i| ((i * 29 + 7) % 256) as u8)
+                .collect();
+            let mut fast = orig.clone();
+            let mut vert_out = vec![0u8; orig.len()];
+            let mut col_sums = vec![[0u32; 4]; width];
+            box_vertical(&mut fast, width, height, radius, &mut vert_out, &mut col_sums);
+
+            let mut reference = orig;
+            let mut scratch = vec![0u8; height * 4];
+            for x in 0..width {
+                box_line(&mut reference, x * 4, width * 4, height, radius, &mut scratch);
+            }
+            assert_eq!(fast, reference, "mismatch for {width}x{height} r={radius}");
+        }
     }
 }

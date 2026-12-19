@@ -988,8 +988,71 @@ pub(crate) fn font_measure(
     (api.measure)(api.ctx, HudStrC::from_str(text), size, wrap).width
 }
 
-fn box_blur_rgb(buf: &mut [[u32; 3]], tmp: &mut [[u32; 3]], w: usize, h: usize, radius: usize) {
+#[inline]
+fn div255(v: u32) -> u32 {
+    // Exact for all 0..=65025 (and safely covers 0..=65535).
+    (v + 1 + (v >> 8)) >> 8
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct GlassCacheKey {
+    data_ptr: usize,
+    data_len: usize,
+    width: u32,
+    height: u32,
+    sample_hash: u64,
+    bounds_bits: [u32; 4],
+    sx_bits: u32,
+    sy_bits: u32,
+    clipped_sel: Option<(i32, i32, i32, i32)>,
+    tint_top: ColorValue,
+    tint_bottom: ColorValue,
+}
+
+#[derive(Default)]
+struct GlassCache {
+    entries: Vec<(GlassCacheKey, std::rc::Rc<Pixmap>)>,
+    samples: Vec<[u32; 3]>,
+    tmp: Vec<[u32; 3]>,
+    col_sums: Vec<[u32; 3]>,
+}
+
+const GLASS_CACHE_MAX: usize = 8;
+
+thread_local! {
+    static GLASS_CACHE: core::cell::RefCell<GlassCache> =
+        core::cell::RefCell::new(GlassCache::default());
+}
+
+fn backdrop_fingerprint(slice: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    if slice.is_empty() {
+        return h;
+    }
+    let last = slice.len().saturating_sub(4);
+    for off in [0, slice.len() / 3, slice.len() * 2 / 3, last] {
+        let end = (off + 4).min(slice.len());
+        for &b in &slice[off..end] {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn box_blur_rgb(
+    buf: &mut [[u32; 3]],
+    tmp: &mut [[u32; 3]],
+    col_sums: &mut Vec<[u32; 3]>,
+    w: usize,
+    h: usize,
+    radius: usize,
+) {
+    if w == 0 || h == 0 {
+        return;
+    }
     let window = (radius * 2 + 1) as u32;
+    let recip = (1u32 << 20).div_ceil(window);
     for y in 0..h {
         let row = y * w;
         let mut sum = [0u32; 3];
@@ -1001,7 +1064,11 @@ fn box_blur_rgb(buf: &mut [[u32; 3]], tmp: &mut [[u32; 3]], w: usize, h: usize, 
             sum[2] += c[2];
         }
         for x in 0..w {
-            tmp[row + x] = [sum[0] / window, sum[1] / window, sum[2] / window];
+            tmp[row + x] = [
+                (sum[0] * recip) >> 20,
+                (sum[1] * recip) >> 20,
+                (sum[2] * recip) >> 20,
+            ];
             let remove = (x as isize - radius as isize).clamp(0, w as isize - 1) as usize;
             let add = (x as isize + radius as isize + 1).clamp(0, w as isize - 1) as usize;
             let cr = buf[row + remove];
@@ -1011,24 +1078,38 @@ fn box_blur_rgb(buf: &mut [[u32; 3]], tmp: &mut [[u32; 3]], w: usize, h: usize, 
             sum[2] = sum[2] + ca[2] - cr[2];
         }
     }
-    for x in 0..w {
-        let mut sum = [0u32; 3];
-        for dy in -(radius as isize)..=(radius as isize) {
-            let sy = dy.clamp(0, h as isize - 1) as usize;
-            let c = tmp[sy * w + x];
+    // Row-major vertical pass for sequential cache-friendly memory access.
+    col_sums.clear();
+    col_sums.resize(w, [0u32; 3]);
+    let max_y = h as isize - 1;
+    for dy in -(radius as isize)..=(radius as isize) {
+        let sy = dy.clamp(0, max_y) as usize;
+        let src = &tmp[sy * w..(sy + 1) * w];
+        for (sum, c) in col_sums.iter_mut().zip(src.iter()) {
             sum[0] += c[0];
             sum[1] += c[1];
             sum[2] += c[2];
         }
-        for y in 0..h {
-            buf[y * w + x] = [sum[0] / window, sum[1] / window, sum[2] / window];
-            let remove = (y as isize - radius as isize).clamp(0, h as isize - 1) as usize;
-            let add = (y as isize + radius as isize + 1).clamp(0, h as isize - 1) as usize;
-            let cr = tmp[remove * w + x];
-            let ca = tmp[add * w + x];
-            sum[0] = sum[0] + ca[0] - cr[0];
-            sum[1] = sum[1] + ca[1] - cr[1];
-            sum[2] = sum[2] + ca[2] - cr[2];
+    }
+    for y in 0..h {
+        let dst = &mut buf[y * w..(y + 1) * w];
+        for (px, sum) in dst.iter_mut().zip(col_sums.iter()) {
+            *px = [
+                (sum[0] * recip) >> 20,
+                (sum[1] * recip) >> 20,
+                (sum[2] * recip) >> 20,
+            ];
+        }
+        if y + 1 < h {
+            let remove_y = (y as isize - radius as isize).clamp(0, max_y) as usize;
+            let add_y = (y as isize + radius as isize + 1).clamp(0, max_y) as usize;
+            let rem_row = &tmp[remove_y * w..(remove_y + 1) * w];
+            let add_row = &tmp[add_y * w..(add_y + 1) * w];
+            for ((sum, ca), cr) in col_sums.iter_mut().zip(add_row.iter()).zip(rem_row.iter()) {
+                sum[0] = sum[0] + ca[0] - cr[0];
+                sum[1] = sum[1] + ca[1] - cr[1];
+                sum[2] = sum[2] + ca[2] - cr[2];
+            }
         }
     }
 }
@@ -1305,110 +1386,203 @@ impl Painter<'_> {
         let pad = 8usize;
         let sw = gw + pad * 2;
         let sh = gh + pad * 2;
-        let mut samples = vec![[0u32; 3]; sw * sh];
 
-        if backdrop.kind == HUD_BACKDROP_SHM_BGRA {
+        let cache_key = if backdrop.kind == HUD_BACKDROP_SHM_BGRA {
             if backdrop.data.is_null() || backdrop.width == 0 || backdrop.height == 0 {
                 return false;
             }
             let slice = unsafe { core::slice::from_raw_parts(backdrop.data, backdrop.len) };
             let (pw, ph) = (backdrop.width as i32, backdrop.height as i32);
-            let stride = backdrop.stride as usize;
             let (lw, lh) = (
                 backdrop.logical_w.max(1) as f32,
                 backdrop.logical_h.max(1) as f32,
             );
             let scale_x = backdrop.physical_w as f32 / lw;
             let scale_y = backdrop.physical_h as f32 / lh;
+            let px0 = (((b.x + (-(pad as f32) + 0.5) / gw as f32 * b.width) * scale_x).round()
+                as i32)
+                .clamp(0, pw - 1);
+            let py0 = (((b.y + (-(pad as f32) + 0.5) / gh as f32 * b.height) * scale_y).round()
+                as i32)
+                .clamp(0, ph - 1);
+            let px1 = (((b.x + ((sw - 1) as f32 - pad as f32 + 0.5) / gw as f32 * b.width)
+                * scale_x)
+                .round() as i32)
+                .clamp(0, pw - 1)
+                + 1;
+            let py1 = (((b.y + ((sh - 1) as f32 - pad as f32 + 0.5) / gh as f32 * b.height)
+                * scale_y)
+                .round() as i32)
+                .clamp(0, ph - 1)
+                + 1;
             let sel_right = backdrop.sel_x.saturating_add_unsigned(backdrop.sel_w);
             let sel_bottom = backdrop.sel_y.saturating_add_unsigned(backdrop.sel_h);
-            for gy in 0..sh {
-                let ly = b.y + (gy as f32 - pad as f32 + 0.5) / gh as f32 * b.height;
-                let py = ((ly * scale_y).round() as i32).clamp(0, ph - 1);
-                let outside_y = py < backdrop.sel_y || py >= sel_bottom;
-                for gx in 0..sw {
-                    let lx = b.x + (gx as f32 - pad as f32 + 0.5) / gw as f32 * b.width;
-                    let px = ((lx * scale_x).round() as i32).clamp(0, pw - 1);
-                    let off = py as usize * stride + px as usize * 4;
-                    let rgb = if off + 4 <= slice.len() {
-                        [slice[off + 2], slice[off + 1], slice[off]]
-                    } else {
-                        [0, 0, 0]
-                    };
-                    let outside = outside_y || px < backdrop.sel_x || px >= sel_right;
-                    samples[gy * sw + gx] = if outside {
-                        [
-                            (u32::from(rgb[0]) * 102) / 255,
-                            (u32::from(rgb[1]) * 102) / 255,
-                            (u32::from(rgb[2]) * 102) / 255,
-                        ]
-                    } else {
-                        [u32::from(rgb[0]), u32::from(rgb[1]), u32::from(rgb[2])]
-                    };
-                }
-            }
+            let ix0 = backdrop.sel_x.max(px0);
+            let iy0 = backdrop.sel_y.max(py0);
+            let ix1 = sel_right.min(px1);
+            let iy1 = sel_bottom.min(py1);
+            let clipped_sel = (ix0 < ix1 && iy0 < iy1).then_some((ix0, iy0, ix1, iy1));
+            Some(GlassCacheKey {
+                data_ptr: backdrop.data as usize,
+                data_len: backdrop.len,
+                width: backdrop.width,
+                height: backdrop.height,
+                sample_hash: backdrop_fingerprint(slice),
+                bounds_bits: [
+                    b.x.to_bits(),
+                    b.y.to_bits(),
+                    b.width.to_bits(),
+                    b.height.to_bits(),
+                ],
+                sx_bits: sx.to_bits(),
+                sy_bits: sy.to_bits(),
+                clipped_sel,
+                tint_top,
+                tint_bottom,
+            })
         } else {
-            let (pm_w, pm_h) = (self.pm.width() as i32, self.pm.height() as i32);
-            let data = self.pm.data_mut();
-            for gy in 0..sh {
-                let ly = b.y + (gy as f32 - pad as f32 + 0.5) / gh as f32 * b.height;
-                let py = ((ly * sy + self.transform.ty).round() as i32).clamp(0, pm_h - 1);
-                for gx in 0..sw {
-                    let lx = b.x + (gx as f32 - pad as f32 + 0.5) / gw as f32 * b.width;
-                    let px = ((lx * sx + self.transform.tx).round() as i32).clamp(0, pm_w - 1);
-                    let idx = (py as usize * pm_w as usize + px as usize) * 4;
-                    samples[gy * sw + gx] = [
-                        u32::from(data[idx]),
-                        u32::from(data[idx + 1]),
-                        u32::from(data[idx + 2]),
-                    ];
+            None
+        };
+
+        let glass = GLASS_CACHE.with(|cell| -> Option<std::rc::Rc<Pixmap>> {
+            let mut cache = cell.borrow_mut();
+            if let Some(key) = &cache_key
+                && let Some(pos) = cache.entries.iter().position(|(k, _)| k == key)
+            {
+                let entry = cache.entries.remove(pos);
+                let pm = std::rc::Rc::clone(&entry.1);
+                cache.entries.push(entry);
+                return Some(pm);
+            }
+
+            let count = sw * sh;
+            cache.samples.resize(count, [0u32; 3]);
+            cache.tmp.resize(count, [0u32; 3]);
+            let GlassCache {
+                samples,
+                tmp,
+                col_sums,
+                entries,
+            } = &mut *cache;
+
+            if backdrop.kind == HUD_BACKDROP_SHM_BGRA {
+                let slice = unsafe { core::slice::from_raw_parts(backdrop.data, backdrop.len) };
+                let (pw, ph) = (backdrop.width as i32, backdrop.height as i32);
+                let stride = backdrop.stride as usize;
+                let (lw, lh) = (
+                    backdrop.logical_w.max(1) as f32,
+                    backdrop.logical_h.max(1) as f32,
+                );
+                let scale_x = backdrop.physical_w as f32 / lw;
+                let scale_y = backdrop.physical_h as f32 / lh;
+                let sel_right = backdrop.sel_x.saturating_add_unsigned(backdrop.sel_w);
+                let sel_bottom = backdrop.sel_y.saturating_add_unsigned(backdrop.sel_h);
+                for gy in 0..sh {
+                    let ly = b.y + (gy as f32 - pad as f32 + 0.5) / gh as f32 * b.height;
+                    let py = ((ly * scale_y).round() as i32).clamp(0, ph - 1);
+                    let outside_y = py < backdrop.sel_y || py >= sel_bottom;
+                    let row_off = py as usize * stride;
+                    let dst_row = &mut samples[gy * sw..(gy + 1) * sw];
+                    for (gx, dst) in dst_row.iter_mut().enumerate() {
+                        let lx = b.x + (gx as f32 - pad as f32 + 0.5) / gw as f32 * b.width;
+                        let px = ((lx * scale_x).round() as i32).clamp(0, pw - 1);
+                        let off = row_off + px as usize * 4;
+                        let rgb = if off + 4 <= slice.len() {
+                            [slice[off + 2], slice[off + 1], slice[off]]
+                        } else {
+                            [0, 0, 0]
+                        };
+                        let outside = outside_y || px < backdrop.sel_x || px >= sel_right;
+                        *dst = if outside {
+                            [
+                                div255(u32::from(rgb[0]) * 102),
+                                div255(u32::from(rgb[1]) * 102),
+                                div255(u32::from(rgb[2]) * 102),
+                            ]
+                        } else {
+                            [u32::from(rgb[0]), u32::from(rgb[1]), u32::from(rgb[2])]
+                        };
+                    }
+                }
+            } else {
+                let (pm_w, pm_h) = (self.pm.width() as i32, self.pm.height() as i32);
+                let data = self.pm.data_mut();
+                for gy in 0..sh {
+                    let ly = b.y + (gy as f32 - pad as f32 + 0.5) / gh as f32 * b.height;
+                    let py = ((ly * sy + self.transform.ty).round() as i32).clamp(0, pm_h - 1);
+                    let row_off = py as usize * pm_w as usize * 4;
+                    let dst_row = &mut samples[gy * sw..(gy + 1) * sw];
+                    for (gx, dst) in dst_row.iter_mut().enumerate() {
+                        let lx = b.x + (gx as f32 - pad as f32 + 0.5) / gw as f32 * b.width;
+                        let px = ((lx * sx + self.transform.tx).round() as i32).clamp(0, pm_w - 1);
+                        let idx = row_off + px as usize * 4;
+                        *dst = [
+                            u32::from(data[idx]),
+                            u32::from(data[idx + 1]),
+                            u32::from(data[idx + 2]),
+                        ];
+                    }
                 }
             }
-        }
 
-        let mut tmp = vec![[0u32; 3]; sw * sh];
-        for _ in 0..3 {
-            box_blur_rgb(&mut samples, &mut tmp, sw, sh, 5);
-        }
+            for _ in 0..3 {
+                box_blur_rgb(&mut samples[..count], &mut tmp[..count], col_sums, sw, sh, 5);
+            }
 
-        let Some(mut glass) = Pixmap::new(gw as u32, gh as u32) else {
+            let mut glass = Pixmap::new(gw as u32, gh as u32)?;
+            let out = glass.data_mut();
+            let denom = (gh.saturating_sub(1)).max(1) as i32;
+            for y in 0..gh {
+                let t = y as i32;
+                let tr = tint_top[0] as i32
+                    + ((tint_bottom[0] as i32 - tint_top[0] as i32) * t) / denom;
+                let tg = tint_top[1] as i32
+                    + ((tint_bottom[1] as i32 - tint_top[1] as i32) * t) / denom;
+                let tb = tint_top[2] as i32
+                    + ((tint_bottom[2] as i32 - tint_top[2] as i32) * t) / denom;
+                let ta = tint_top[3] as i32
+                    + ((tint_bottom[3] as i32 - tint_top[3] as i32) * t) / denom;
+                let inv_a = 255 - ta;
+                let src_row = &samples[(y + pad) * sw + pad..(y + pad) * sw + pad + gw];
+                let dst_row = &mut out[y * gw * 4..(y + 1) * gw * 4];
+                for (x, c) in src_row.iter().enumerate() {
+                    let (r, g, bl) = (c[0] as i32, c[1] as i32, c[2] as i32);
+                    let luma = (77 * r + 150 * g + 29 * bl) >> 8;
+                    let vr = (luma + ((r - luma) * 124) / 100).clamp(0, 255);
+                    let vg = (luma + ((g - luma) * 124) / 100).clamp(0, 255);
+                    let vb = (luma + ((bl - luma) * 124) / 100).clamp(0, 255);
+                    let h = ((x as u32).wrapping_mul(0x9E37_79B9)
+                        ^ (y as u32).wrapping_mul(0x85EB_CA6B))
+                    .rotate_left(13)
+                    .wrapping_mul(0xC2B2_AE35);
+                    let dither = ((h >> 28) % 3) as i32 - 1;
+                    let idx = x * 4;
+                    dst_row[idx] =
+                        (div255((vr * inv_a + tr * ta) as u32) as i32 + dither).clamp(0, 255) as u8;
+                    dst_row[idx + 1] =
+                        (div255((vg * inv_a + tg * ta) as u32) as i32 + dither).clamp(0, 255) as u8;
+                    dst_row[idx + 2] =
+                        (div255((vb * inv_a + tb * ta) as u32) as i32 + dither).clamp(0, 255) as u8;
+                    dst_row[idx + 3] = 255;
+                }
+            }
+
+            let rc = std::rc::Rc::new(glass);
+            if let Some(key) = cache_key {
+                if entries.len() >= GLASS_CACHE_MAX {
+                    entries.remove(0);
+                }
+                entries.push((key, std::rc::Rc::clone(&rc)));
+            }
+            Some(rc)
+        });
+
+        let Some(glass) = glass else {
             return false;
         };
-        let out = glass.data_mut();
-        let denom = (gh.saturating_sub(1)).max(1) as i32;
-        for y in 0..gh {
-            let t = y as i32;
-            let tr =
-                tint_top[0] as i32 + ((tint_bottom[0] as i32 - tint_top[0] as i32) * t) / denom;
-            let tg =
-                tint_top[1] as i32 + ((tint_bottom[1] as i32 - tint_top[1] as i32) * t) / denom;
-            let tb =
-                tint_top[2] as i32 + ((tint_bottom[2] as i32 - tint_top[2] as i32) * t) / denom;
-            let ta =
-                tint_top[3] as i32 + ((tint_bottom[3] as i32 - tint_top[3] as i32) * t) / denom;
-            let inv_a = 255 - ta;
-            for x in 0..gw {
-                let c = samples[(y + pad) * sw + (x + pad)];
-                let (r, g, bl) = (c[0] as i32, c[1] as i32, c[2] as i32);
-                let luma = (77 * r + 150 * g + 29 * bl) >> 8;
-                let vr = (luma + ((r - luma) * 124) / 100).clamp(0, 255);
-                let vg = (luma + ((g - luma) * 124) / 100).clamp(0, 255);
-                let vb = (luma + ((bl - luma) * 124) / 100).clamp(0, 255);
-                let h = ((x as u32).wrapping_mul(0x9E37_79B9)
-                    ^ (y as u32).wrapping_mul(0x85EB_CA6B))
-                .rotate_left(13)
-                .wrapping_mul(0xC2B2_AE35);
-                let dither = ((h >> 28) % 3) as i32 - 1;
-                let idx = (y * gw + x) * 4;
-                out[idx] = ((vr * inv_a + tr * ta) / 255 + dither).clamp(0, 255) as u8;
-                out[idx + 1] = ((vg * inv_a + tg * ta) / 255 + dither).clamp(0, 255) as u8;
-                out[idx + 2] = ((vb * inv_a + tb * ta) / 255 + dither).clamp(0, 255) as u8;
-                out[idx + 3] = 255;
-            }
-        }
 
         let pattern = Pattern::new(
-            glass.as_ref(),
+            (*glass).as_ref(),
             SpreadMode::Pad,
             FilterQuality::Bilinear,
             1.0,
@@ -2371,3 +2545,129 @@ pub static DEFAULT_HUD_V1: BabryHudV1 = BabryHudV1 {
     draw_toolbar: v1_draw_toolbar,
     draw_menu: v1_draw_menu,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn div255_is_exact_for_full_u8_product_range() {
+        for v in 0..=65_025u32 {
+            assert_eq!(div255(v), v / 255, "mismatch at {v}");
+        }
+    }
+
+    #[test]
+    fn box_blur_rgb_matches_reference_column_pass() {
+        let (w, h, radius) = (19, 13, 3);
+        let orig: Vec<[u32; 3]> = (0..(w * h))
+            .map(|i| {
+                [
+                    ((i * 37) % 256) as u32,
+                    ((i * 73) % 256) as u32,
+                    ((i * 19) % 256) as u32,
+                ]
+            })
+            .collect();
+        let mut fast = orig.clone();
+        let mut tmp = vec![[0u32; 3]; w * h];
+        let mut col_sums = Vec::new();
+        box_blur_rgb(&mut fast, &mut tmp, &mut col_sums, w, h, radius);
+
+        let mut reference = orig;
+        let window = (radius * 2 + 1) as u32;
+        let mut ref_tmp = vec![[0u32; 3]; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = [0u32; 3];
+                for dx in -(radius as isize)..=(radius as isize) {
+                    let sx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
+                    for c in 0..3 {
+                        sum[c] += reference[y * w + sx][c];
+                    }
+                }
+                ref_tmp[y * w + x] = [sum[0] / window, sum[1] / window, sum[2] / window];
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = [0u32; 3];
+                for dy in -(radius as isize)..=(radius as isize) {
+                    let sy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                    for c in 0..3 {
+                        sum[c] += ref_tmp[sy * w + x][c];
+                    }
+                }
+                reference[y * w + x] = [sum[0] / window, sum[1] / window, sum[2] / window];
+            }
+        }
+        assert_eq!(fast, reference);
+    }
+
+    #[test]
+    fn frosted_backdrop_caches_and_invalidates_on_overlap_change() {
+        GLASS_CACHE.with(|c| c.borrow_mut().entries.clear());
+        let (w, h) = (120u32, 80u32);
+        let stride = w * 4;
+        let mut bg = vec![0u8; (stride * h) as usize];
+        for (i, px) in bg.chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[(i * 5) as u8, (i * 11) as u8, 200, 255]);
+        }
+        let make_backdrop = |sel_x, sel_y, sel_w, sel_h| HudBackdropC {
+            kind: HUD_BACKDROP_SHM_BGRA,
+            _pad: [0; 3],
+            data: bg.as_ptr(),
+            len: bg.len(),
+            width: w,
+            height: h,
+            stride,
+            sel_x,
+            sel_y,
+            sel_w,
+            sel_h,
+            physical_w: w,
+            physical_h: h,
+            logical_w: w,
+            logical_h: h,
+        };
+        let rect = HudRectF {
+            x: 10.0,
+            y: 10.0,
+            width: 40.0,
+            height: 20.0,
+        };
+        let mut target = Pixmap::new(w, h).unwrap();
+        let mut painter = Painter {
+            pm: target.as_mut(),
+            transform: Transform::identity(),
+        };
+        assert!(painter.fill_frosted_backdrop(
+            rect,
+            4.0,
+            &make_backdrop(90, 60, 20, 10),
+            [255, 255, 255, 160],
+            [240, 240, 240, 160],
+        ));
+        assert_eq!(GLASS_CACHE.with(|c| c.borrow().entries.len()), 1);
+
+        // Moving selection outside the panel's blur padding must reuse the cached glass entry.
+        assert!(painter.fill_frosted_backdrop(
+            rect,
+            4.0,
+            &make_backdrop(100, 65, 10, 10),
+            [255, 255, 255, 160],
+            [240, 240, 240, 160],
+        ));
+        assert_eq!(GLASS_CACHE.with(|c| c.borrow().entries.len()), 1);
+
+        // Moving selection to overlap the panel invalidates and inserts a second entry.
+        assert!(painter.fill_frosted_backdrop(
+            rect,
+            4.0,
+            &make_backdrop(15, 12, 20, 15),
+            [255, 255, 255, 160],
+            [240, 240, 240, 160],
+        ));
+        assert_eq!(GLASS_CACHE.with(|c| c.borrow().entries.len()), 2);
+    }
+}

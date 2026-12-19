@@ -29,19 +29,28 @@ pub struct Theme {
     pub on_green_tint: u32,
     pub warn: u32,
 }
-pub const SHARP: bool = cfg!(feature = "snipaste");
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SNIPASTE_SKIN: AtomicBool = AtomicBool::new(cfg!(feature = "snipaste"));
+
+pub fn is_sharp() -> bool {
+    SNIPASTE_SKIN.load(Ordering::Relaxed)
+}
+
+pub fn set_sharp(sharp: bool) {
+    SNIPASTE_SKIN.store(sharp, Ordering::Relaxed);
+}
 
 /// 统一圆角令牌：默认主题保持柔润圆角，Snipaste 主题全程 0px 锐利直角。
 pub fn rad(radius: f32) -> gpui::Pixels {
-    if SHARP { px(0.) } else { px(radius) }
+    if is_sharp() { px(0.) } else { px(radius) }
 }
 pub fn rad_pill() -> gpui::Pixels {
-    if SHARP { px(0.) } else { px(9999.) }
+    if is_sharp() { px(0.) } else { px(9999.) }
 }
 
 impl Theme {
-    #[cfg(not(feature = "snipaste"))]
-    pub const LIGHT: Self = Self {
+    const DEFAULT_LIGHT: Self = Self {
         dark: false,
         rail: 0xedf4fc,
         paper: 0xf7faff,
@@ -64,8 +73,7 @@ impl Theme {
         on_green_tint: 0x124730,
         warn: 0xb5486e,
     };
-    #[cfg(not(feature = "snipaste"))]
-    pub const DARK: Self = Self {
+    const DEFAULT_DARK: Self = Self {
         dark: true,
         rail: 0x181f2a,
         paper: 0x11161f,
@@ -88,8 +96,7 @@ impl Theme {
         on_green_tint: 0xc2f7dc,
         warn: 0xf59bb8,
     };
-    #[cfg(feature = "snipaste")]
-    pub const LIGHT: Self = Self {
+    const SNIPASTE_LIGHT: Self = Self {
         dark: false,
         rail: 0xf2f4f7,
         paper: 0xf8f9fa,
@@ -112,8 +119,7 @@ impl Theme {
         on_green_tint: 0x145c32,
         warn: 0xd63434,
     };
-    #[cfg(feature = "snipaste")]
-    pub const DARK: Self = Self {
+    const SNIPASTE_DARK: Self = Self {
         dark: true,
         rail: 0x1e2024,
         paper: 0x222428,
@@ -136,11 +142,25 @@ impl Theme {
         on_green_tint: 0xa6efc4,
         warn: 0xf05252,
     };
+    pub fn light() -> Self {
+        if is_sharp() {
+            Self::SNIPASTE_LIGHT
+        } else {
+            Self::DEFAULT_LIGHT
+        }
+    }
+    pub fn dark() -> Self {
+        if is_sharp() {
+            Self::SNIPASTE_DARK
+        } else {
+            Self::DEFAULT_DARK
+        }
+    }
     pub fn system(a: WindowAppearance) -> Self {
         if matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark) {
-            Self::DARK
+            Self::dark()
         } else {
-            Self::LIGHT
+            Self::light()
         }
     }
     pub fn hue(self, light: u32, dark: u32) -> u32 {
@@ -268,7 +288,7 @@ pub fn button(
         .h(px(28.))
         .px(px(13.))
         .bg(rgb(if primary { t.accent } else { t.control }))
-        .when(SHARP && !primary, |s| s.border_color(rgb(t.line)))
+        .when(is_sharp() && !primary, |s| s.border_color(rgb(t.line)))
         .hover(move |s| s.bg(rgb(if primary { t.accent_hover } else { t.hover })))
         .child(text(title, 12., if primary { t.on_accent } else { t.ink }).whitespace_nowrap())
         .on_click(f)
@@ -296,7 +316,7 @@ pub fn cluster(t: Theme) -> Div {
         .bg(rgb(t.control))
         .p(px(2.))
         .rounded(rad_pill())
-        .when(SHARP, |s| s.border_1().border_color(rgb(t.line)))
+        .when(is_sharp(), |s| s.border_1().border_color(rgb(t.line)))
         .gap(px(2.))
 }
 pub fn segment(
@@ -313,15 +333,15 @@ pub fn segment(
         .h(px(22.))
         .px(px(9.))
         .rounded(rad_pill())
-        .when(on && !SHARP, |s| s.bg(rgb(t.surface)).shadow_sm())
-        .when(on && SHARP, |s| s.bg(rgb(t.accent)))
+        .when(on && !is_sharp(), |s| s.bg(rgb(t.surface)).shadow_sm())
+        .when(on && is_sharp(), |s| s.bg(rgb(t.accent)))
         .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
         .child(
             text(
                 name,
                 12.,
                 if on {
-                    if SHARP { t.on_accent } else { t.ink }
+                    if is_sharp() { t.on_accent } else { t.ink }
                 } else {
                     t.muted
                 },

@@ -101,6 +101,12 @@ fn run() -> Result<(), String> {
     if let Ok(ocr) = babry::config::resolve_ocr_config() {
         babry::ocr_worker::launch(&ocr);
     }
+    let theme_id = std::env::var("BABRY_THEME_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| babry::config::resolve_theme_id().ok())
+        .unwrap_or_else(|| "default".into());
+    design::set_sharp(cfg!(feature = "snipaste") || theme_id == "snipaste");
     let listener = UnixListener::try_from(listener).map_err(|e| e.to_string())?;
     let launch = Rc::new(RefCell::new(None::<Vec<OsString>>));
     let error = Rc::new(RefCell::new(None));
@@ -120,7 +126,7 @@ fn run() -> Result<(), String> {
                     app_id: Some("io.github.kregonia.Babry".into()),
                     titlebar: Some(TitlebarOptions {
                         title: Some(
-                            if cfg!(feature = "snipaste") {
+                            if design::is_sharp() {
                                 "Babry · Snipaste 经典"
                             } else {
                                 "Babry"

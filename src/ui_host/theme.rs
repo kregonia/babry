@@ -44,7 +44,52 @@ pub fn list_themes() -> Vec<ThemeInfo> {
 }
 
 pub fn find_theme(id: &str) -> Option<ThemeInfo> {
-    list_themes().into_iter().find(|t| t.id == id)
+    find_theme_in(&search_dirs(), id)
+}
+
+pub fn find_theme_in(dirs: &[PathBuf], id: &str) -> Option<ThemeInfo> {
+    let validated = crate::config::validate_theme_id(id).ok()?;
+    if validated != id {
+        return None;
+    }
+    let mut found: Option<ThemeInfo> = None;
+    for dir in dirs {
+        let candidate = dir.join(&validated);
+        if !candidate.is_dir() {
+            continue;
+        }
+        if let Some(info) = scan_theme_dir(&validated, &candidate) {
+            match &mut found {
+                None => found = Some(info),
+                Some(existing) => {
+                    if existing.hud_lib.is_none() {
+                        existing.hud_lib = info.hud_lib;
+                    }
+                    if existing.console_bin.is_none() {
+                        existing.console_bin = info.console_bin;
+                    }
+                    if existing.description.is_none() {
+                        existing.description = info.description;
+                    }
+                }
+            }
+        }
+    }
+    if found.is_some() {
+        return found;
+    }
+    (id == DEFAULT_THEME_ID).then(|| default_builtin_theme())
+}
+
+fn default_builtin_theme() -> ThemeInfo {
+    ThemeInfo {
+        id: DEFAULT_THEME_ID.into(),
+        name: DEFAULT_THEME_NAME.into(),
+        description: Some("Babry 原生磨砂玻璃风格界面".into()),
+        hud_lib: None,
+        console_bin: sibling_gui_exe().ok().filter(|p| is_executable_file(p)),
+        builtin: true,
+    }
 }
 
 /// 解析指定主题应启动的 Console 可执行文件路径。
@@ -52,28 +97,19 @@ pub fn find_theme(id: &str) -> Option<ThemeInfo> {
 /// 若第三方主题只替换了 HUD 动态库、未提供独立控制台，则自动回退到 `"default"`
 /// 主题的控制台或同目录下的 `babry-gui`。
 pub fn resolve_console_exe(theme_id: &str) -> Result<PathBuf, String> {
-    let themes = list_themes();
-    resolve_console_from_list(&themes, theme_id, sibling_gui_exe().ok().as_deref())
-}
-
-fn resolve_console_from_list(
-    themes: &[ThemeInfo],
-    theme_id: &str,
-    sibling_fallback: Option<&Path>,
-) -> Result<PathBuf, String> {
-    if let Some(theme) = themes.iter().find(|t| t.id == theme_id)
-        && let Some(bin) = &theme.console_bin
+    let dirs = search_dirs();
+    if let Some(theme) = find_theme_in(&dirs, theme_id)
+        && let Some(bin) = theme.console_bin
     {
-        return Ok(bin.clone());
+        return Ok(bin);
     }
-    if let Some(default_theme) = themes.iter().find(|t| t.id == DEFAULT_THEME_ID)
-        && let Some(bin) = &default_theme.console_bin
+    if theme_id != DEFAULT_THEME_ID
+        && let Some(default_theme) = find_theme_in(&dirs, DEFAULT_THEME_ID)
+        && let Some(bin) = default_theme.console_bin
     {
-        return Ok(bin.clone());
+        return Ok(bin);
     }
-    sibling_fallback
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "无法定位工作台可执行程序 (babry-gui)".into())
+    sibling_gui_exe()
 }
 
 fn sibling_gui_exe() -> Result<PathBuf, String> {
@@ -281,14 +317,9 @@ pub fn list_themes_in(dirs: &[PathBuf]) -> Vec<ThemeInfo> {
         }
     }
 
-    let default_theme = found.remove(DEFAULT_THEME_ID).unwrap_or(ThemeInfo {
-        id: DEFAULT_THEME_ID.into(),
-        name: DEFAULT_THEME_NAME.into(),
-        description: Some("Babry 原生磨砂玻璃风格界面".into()),
-        hud_lib: None,
-        console_bin: sibling_gui_exe().ok().filter(|p| is_executable_file(p)),
-        builtin: true,
-    });
+    let default_theme = found
+        .remove(DEFAULT_THEME_ID)
+        .unwrap_or_else(default_builtin_theme);
 
     let mut result = Vec::with_capacity(1 + found.len());
     result.push(default_theme);
@@ -333,7 +364,8 @@ mod tests {
         // 合法目录下无 manifest 且无二进制时应被忽略。
         fs::create_dir_all(high.path().join("empty-dir")).unwrap();
 
-        let list = list_themes_in(&[high.path().to_path_buf(), low.path().to_path_buf()]);
+        let dirs = [high.path().to_path_buf(), low.path().to_path_buf()];
+        let list = list_themes_in(&dirs);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, "default");
         assert!(list[0].builtin);
@@ -342,10 +374,14 @@ mod tests {
         assert_eq!(list[1].hud_lib, Some(high_custom.join("custom.so")));
         assert_eq!(list[1].console_bin, None);
 
-        // HUD-only 主题应回退到 default 控制台。
+        // 定向查找结果必须与全量扫描一致，且拒绝非法路径穿越 ID。
+        assert_eq!(find_theme_in(&dirs, "default"), Some(list[0].clone()));
+        assert_eq!(find_theme_in(&dirs, "minimal"), Some(list[1].clone()));
+        assert_eq!(find_theme_in(&dirs, "missing"), None);
+        assert_eq!(find_theme_in(&dirs, "../etc"), None);
         assert_eq!(
-            resolve_console_from_list(&list, "minimal", None).unwrap(),
-            low_default.join("console")
+            find_theme_in(&dirs, "default").and_then(|t| t.console_bin),
+            Some(low_default.join("console"))
         );
     }
 

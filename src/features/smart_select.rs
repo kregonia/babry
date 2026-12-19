@@ -218,14 +218,66 @@ pub fn detect_windows(image: &ShmImage, seeds: &[WindowSeed]) -> Vec<Candidate> 
     // 多窗口平铺时仍给每个窗口至少四分之一份，避免挤掉其他窗口的小控件。
     let budget =
         (3 * MAX_CANDIDATES / (1 + analyzed.len())).clamp(MAX_CANDIDATES / 4, 2 * MAX_CANDIDATES);
-    candidates.extend(global.refined_regions(budget, analyzed.is_empty()));
-    drop(global);
-    for (rect, z) in analyzed {
-        let mut local = Grid::new(image, rect, WINDOW).refined_regions(budget, true);
-        for item in &mut local {
-            item.layer = z;
+    if analyzed.is_empty() {
+        candidates.extend(global.refined_regions(budget, true));
+    } else {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4)
+            .min(1 + analyzed.len());
+        if workers <= 1 {
+            candidates.extend(global.refined_regions(budget, false));
+            drop(global);
+            for (rect, z) in analyzed {
+                let mut local = Grid::new(image, rect, WINDOW).refined_regions(budget, true);
+                for item in &mut local {
+                    item.layer = z;
+                }
+                candidates.extend(local);
+            }
+        } else {
+            let total = 1 + analyzed.len();
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Vec<Candidate>>> = (0..total)
+                .map(|_| std::sync::Mutex::new(Vec::new()))
+                .collect();
+            let global_ref = &global;
+            let analyzed_ref = &analyzed;
+            let slots_ref = &slots;
+            let run_tasks = || {
+                loop {
+                    let task = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if task >= total {
+                        break;
+                    }
+                    let items = if task == 0 {
+                        global_ref.refined_regions(budget, false)
+                    } else {
+                        let (rect, z) = analyzed_ref[task - 1];
+                        let mut local = Grid::new(image, rect, WINDOW).refined_regions(budget, true);
+                        for item in &mut local {
+                            item.layer = z;
+                        }
+                        local
+                    };
+                    if let Ok(mut slot) = slots_ref[task].lock() {
+                        *slot = items;
+                    }
+                }
+            };
+            std::thread::scope(|scope| {
+                for _ in 1..workers {
+                    scope.spawn(run_tasks);
+                }
+                run_tasks();
+            });
+            drop(global);
+            for slot in slots {
+                if let Ok(items) = slot.into_inner() {
+                    candidates.extend(items);
+                }
+            }
         }
-        candidates.extend(local);
     }
     content::add_tables(image, &mut candidates);
     deduplicate(&mut candidates);
@@ -520,15 +572,25 @@ impl<'a> Grid<'a> {
         let ah = ((bh as f32 * scale).round() as usize).clamp(4, bh);
         let mut luma = vec![0u8; aw * ah];
         let mut rgb = vec![[0u8; 3]; aw * ah];
-        let columns: Vec<_> = (0..aw)
-            .map(|x| bounds.x as u32 + (x * bw / aw) as u32)
+        let bytes = image.bytes();
+        let stride = image.stride() as usize;
+        let row_bytes = image.width() as usize * 4;
+        let col_offsets: Vec<usize> = (0..aw)
+            .map(|x| (bounds.x as usize + x * bw / aw) * 4)
             .collect();
         for y in 0..ah {
-            let sy = bounds.y as u32 + (y * bh / ah) as u32;
-            for (x, &sx) in columns.iter().enumerate() {
-                let [r, g, b, _] = image.rgba(sx, sy);
-                rgb[y * aw + x] = [r, g, b];
-                luma[y * aw + x] =
+            let sy = bounds.y as usize + y * bh / ah;
+            let src_row = &bytes[sy * stride..sy * stride + row_bytes];
+            let rgb_row = &mut rgb[y * aw..(y + 1) * aw];
+            let luma_row = &mut luma[y * aw..(y + 1) * aw];
+            for ((dst_rgb, dst_luma), &off) in rgb_row
+                .iter_mut()
+                .zip(luma_row.iter_mut())
+                .zip(col_offsets.iter())
+            {
+                let (b, g, r) = (src_row[off], src_row[off + 1], src_row[off + 2]);
+                *dst_rgb = [r, g, b];
+                *dst_luma =
                     ((u16::from(r) * 54 + u16::from(g) * 183 + u16::from(b) * 19) / 256) as u8;
             }
         }
@@ -536,12 +598,16 @@ impl<'a> Grid<'a> {
         let mut gy = vec![0u8; aw * ah];
         let mut histogram = [0u32; 256];
         for y in 1..ah - 1 {
+            let prev_row = &luma[(y - 1) * aw..y * aw];
+            let curr_row = &luma[y * aw..(y + 1) * aw];
+            let next_row = &luma[(y + 1) * aw..(y + 2) * aw];
+            let gx_row = &mut gx[y * aw..(y + 1) * aw];
+            let gy_row = &mut gy[y * aw..(y + 1) * aw];
             for x in 1..aw - 1 {
-                let i = y * aw + x;
-                let dx = luma[i + 1].abs_diff(luma[i - 1]);
-                let dy = luma[i + aw].abs_diff(luma[i - aw]);
-                gx[i] = dx;
-                gy[i] = dy;
+                let dx = curr_row[x + 1].abs_diff(curr_row[x - 1]);
+                let dy = next_row[x].abs_diff(prev_row[x]);
+                gx_row[x] = dx;
+                gy_row[x] = dy;
                 histogram[usize::from(dx.max(dy))] += 1;
             }
         }

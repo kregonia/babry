@@ -165,6 +165,73 @@ fn write_ppm_bands<W: Write>(
         .map_err(|error| format!("刷新 PPM 像素失败: {error}"))
 }
 
+fn write_pam_bands<W: Write>(
+    output: &mut W,
+    source: &ShmImage,
+    selection: RectPx,
+    marks: &[Mark],
+    fonts: &mut Fonts,
+) -> Result<(), String> {
+    let image = RectPx::new(0, 0, source.width(), source.height());
+    let rect = marks::intersect(selection, image).ok_or("选区为空，无法导出")?;
+    write!(
+        output,
+        "P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
+        rect.width, rect.height
+    )
+    .map_err(|error| format!("写入 PAM 头部失败: {error}"))?;
+    let mut band_y = 0;
+    while band_y < rect.height {
+        let rows = BAND_ROWS.min(rect.height - band_y);
+        let mut base = render_band(source, rect, band_y, rows, marks, fonts)?;
+        if source.has_alpha() {
+            unpremultiply_rgba(base.data_mut());
+        }
+        output
+            .write_all(base.data())
+            .map_err(|error| format!("写入 PAM 像素失败: {error}"))?;
+        band_y += rows;
+    }
+    output
+        .flush()
+        .map_err(|error| format!("刷新 PAM 像素失败: {error}"))
+}
+
+fn encode_jxl_with_cjxl(
+    output: &Path,
+    write_input: impl FnOnce(&mut BufWriter<ChildStdin>) -> Result<(), String>,
+) -> Result<bool, String> {
+    let mut child = match Command::new("cjxl")
+        .arg("-")
+        .arg(output)
+        .args(["-d", "0", "-e", "3", "--quiet"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("启动 cjxl 失败: {e}")),
+    };
+    let write_res = if let Some(stdin) = child.stdin.take() {
+        let mut writer = BufWriter::new(stdin);
+        let res = write_input(&mut writer);
+        let flush = writer.flush().map_err(|e| format!("刷新 cjxl 输入失败: {e}"));
+        res.and(flush)
+    } else {
+        Err("无法打开 cjxl 标准输入".into())
+    };
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 cjxl 退出失败: {e}"))?;
+    if !out.status.success() {
+        return Err(command_error("cjxl", &out));
+    }
+    write_res?;
+    Ok(true)
+}
+
 fn command_error(name: &str, output: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let detail = stderr.trim();
@@ -328,6 +395,15 @@ fn write_source_to_path(
             writer.flush().map_err(|e| format!("无法写入图片: {e}"))
         }
         ImageFormat::Jxl => {
+            if encode_jxl_with_cjxl(output, |stdin| {
+                if source.has_alpha() {
+                    write_pam_bands(stdin, source, selection, marks, fonts)
+                } else {
+                    write_ppm_bands(stdin, source, selection, marks, fonts)
+                }
+            })? {
+                return Ok(());
+            }
             let dir = parent_dir(output);
             let temp_png = write_temp_png(dir, source, selection, marks, fonts)?;
             encode_jxl_from_file(temp_png.path(), output)
@@ -723,6 +799,28 @@ mod tests {
             assert!(
                 cbytes.starts_with(&[0xFF, 0x0A])
                     || cbytes.starts_with(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' '])
+            );
+
+            // Also exercise transparent alpha export (PAM stdin path when cjxl is available).
+            let mut alpha_source = ShmImage::new(32, 24, 128).unwrap();
+            for (i, px) in alpha_source.bytes_mut().chunks_exact_mut(4).enumerate() {
+                px.copy_from_slice(&[(i * 3) as u8, (i * 5) as u8, 128, 128]);
+            }
+            alpha_source.normalize(crate::shm_image::ChannelOrder::Bgra, false, false);
+            let alpha_jxl = save_new_format(
+                &dir.path().join("alpha.jxl"),
+                &alpha_source,
+                rect,
+                &[],
+                &mut Fonts::new(),
+                png::Compression::Balanced,
+                ImageFormat::Jxl,
+            )
+            .unwrap();
+            let abytes = std::fs::read(&alpha_jxl).unwrap();
+            assert!(
+                abytes.starts_with(&[0xFF, 0x0A])
+                    || abytes.starts_with(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' '])
             );
         }
 

@@ -214,13 +214,28 @@ impl ShmImage {
                 top[y * stride..y * stride + width * 4].swap_with_slice(&mut bottom[..width * 4]);
             }
         }
-        for row in self.map.chunks_exact_mut(stride).take(height) {
-            for pixel in row[..width * 4].chunks_exact_mut(4) {
-                if order == ChannelOrder::Rgba {
-                    pixel.swap(0, 2);
+        match (order, opaque) {
+            (ChannelOrder::Bgra, false) => {}
+            (ChannelOrder::Bgra, true) => {
+                for row in self.map.chunks_exact_mut(stride).take(height) {
+                    for pixel in row[..width * 4].chunks_exact_mut(4) {
+                        pixel[3] = 255;
+                    }
                 }
-                if opaque {
-                    pixel[3] = 255;
+            }
+            (ChannelOrder::Rgba, false) => {
+                for row in self.map.chunks_exact_mut(stride).take(height) {
+                    for pixel in row[..width * 4].chunks_exact_mut(4) {
+                        pixel.swap(0, 2);
+                    }
+                }
+            }
+            (ChannelOrder::Rgba, true) => {
+                for row in self.map.chunks_exact_mut(stride).take(height) {
+                    for pixel in row[..width * 4].chunks_exact_mut(4) {
+                        pixel.swap(0, 2);
+                        pixel[3] = 255;
+                    }
                 }
             }
         }

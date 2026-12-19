@@ -2,7 +2,7 @@
 use crate::config::FontConfig;
 use memmap2::Mmap;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs::File, path::Path, path::PathBuf, process::Command};
 use tiny_skia::{PathBuilder, Transform};
 
@@ -21,11 +21,21 @@ impl SystemFont {
     }
 }
 
+#[derive(Clone, Copy)]
+struct GlyphInfo {
+    face_idx: u8,
+    glyph_id: u16,
+    advance_units: u16,
+    units_per_em: u16,
+    ascender: i16,
+}
+
 #[derive(Clone)]
 pub struct Fonts {
     config: FontConfig,
     faces: Vec<(Arc<Mmap>, u32)>,
     loaded: Vec<(PathBuf, u32)>,
+    glyph_cache: HashMap<char, Option<GlyphInfo>>,
     primary_face: Option<usize>,
     primary_tried: bool,
     cjk_face: Option<usize>,
@@ -54,6 +64,7 @@ impl Fonts {
             config,
             faces: Vec::new(),
             loaded: Vec::new(),
+            glyph_cache: HashMap::new(),
             primary_face: None,
             primary_tried: false,
             cjk_face: None,
@@ -76,6 +87,7 @@ impl Fonts {
             let pos = self.faces.len();
             self.faces.push((Arc::new(map), index));
             self.loaded.push((path, index));
+            self.glyph_cache.clear();
             Some(pos)
         } else {
             None
@@ -138,13 +150,60 @@ impl Fonts {
         }
     }
 
-    fn face_has_char(&self, idx: usize, ch: char) -> bool {
-        let Some((map, face_index)) = self.faces.get(idx) else {
-            return false;
+    fn face_glyph_info(&self, idx: usize, ch: char) -> Option<GlyphInfo> {
+        let (map, face_index) = self.faces.get(idx)?;
+        let face = ttf_parser::Face::parse(map, *face_index).ok()?;
+        let id = face.glyph_index(ch)?;
+        Some(GlyphInfo {
+            face_idx: u8::try_from(idx).ok()?,
+            glyph_id: id.0,
+            advance_units: face.glyph_hor_advance(id).unwrap_or(0),
+            units_per_em: face.units_per_em(),
+            ascender: face.ascender(),
+        })
+    }
+
+    fn find_any_glyph(&self, ch: char) -> Option<GlyphInfo> {
+        (0..self.faces.len()).find_map(|i| self.face_glyph_info(i, ch))
+    }
+
+    fn resolve_glyph(&mut self, ch: char) -> Option<GlyphInfo> {
+        if let Some(&cached) = self.glyph_cache.get(&ch) {
+            return cached;
+        }
+        let info = if is_cjk_han_or_punct(ch) {
+            let mut hit = None;
+            if self.config.zh.is_some() {
+                self.ensure_cjk();
+                if let Some(idx) = self.cjk_face {
+                    hit = self.face_glyph_info(idx, ch);
+                }
+            }
+            if hit.is_none() {
+                self.ensure_primary();
+                hit = self.find_any_glyph(ch);
+            }
+            if hit.is_none() && self.faces.len() < 4 && !ch.is_whitespace() {
+                self.load_fallback(ch);
+                hit = self.find_any_glyph(ch);
+            }
+            hit
+        } else {
+            self.ensure_primary();
+            let mut hit = self
+                .primary_face
+                .and_then(|idx| self.face_glyph_info(idx, ch));
+            if hit.is_none() {
+                hit = self.find_any_glyph(ch);
+            }
+            if hit.is_none() && self.faces.len() < 4 && !ch.is_whitespace() {
+                self.load_fallback(ch);
+                hit = self.find_any_glyph(ch);
+            }
+            hit
         };
-        ttf_parser::Face::parse(map, *face_index)
-            .ok()
-            .is_some_and(|f| f.glyph_index(ch).is_some())
+        self.glyph_cache.insert(ch, info);
+        info
     }
 
     /// 绘制文字，返回排版宽高。
@@ -166,43 +225,9 @@ impl Fonts {
         self.layout(text, 0.0, 0.0, size, wrap, None)
     }
 
+    #[cfg(test)]
     fn face_for(&mut self, ch: char) -> Option<usize> {
-        let find_any = |fonts: &Self| (0..fonts.faces.len()).find(|&i| fonts.face_has_char(i, ch));
-
-        if is_cjk_han_or_punct(ch) {
-            if self.config.zh.is_some() {
-                self.ensure_cjk();
-                if let Some(idx) = self.cjk_face
-                    && self.face_has_char(idx, ch)
-                {
-                    return Some(idx);
-                }
-            }
-            self.ensure_primary();
-            if let Some(idx) = find_any(self) {
-                return Some(idx);
-            }
-            if self.faces.len() < 4 && !ch.is_whitespace() {
-                self.load_fallback(ch);
-                return find_any(self);
-            }
-            return None;
-        }
-
-        self.ensure_primary();
-        if let Some(idx) = self.primary_face
-            && self.face_has_char(idx, ch)
-        {
-            return Some(idx);
-        }
-        if let Some(idx) = find_any(self) {
-            return Some(idx);
-        }
-        if self.faces.len() < 4 && !ch.is_whitespace() {
-            self.load_fallback(ch);
-            return find_any(self);
-        }
-        None
+        self.resolve_glyph(ch).map(|g| g.face_idx as usize)
     }
 
     fn layout(
@@ -216,6 +241,42 @@ impl Fonts {
     ) -> (f32, f32, f32, f32) {
         let line_height = size * 1.25;
         let (mut cx, mut cy, mut max) = (x, y, x);
+        if draw.is_none() {
+            for ch in text.chars() {
+                if ch == '\n' {
+                    max = max.max(cx);
+                    cx = x;
+                    cy += line_height;
+                    continue;
+                }
+                let Some(info) = self.resolve_glyph(ch) else {
+                    cx += size * 0.6;
+                    continue;
+                };
+                let scale = size / f32::from(info.units_per_em);
+                let advance = f32::from(info.advance_units) * scale;
+                if cx > x && cx + advance > x + wrap {
+                    max = max.max(cx);
+                    cx = x;
+                    cy += line_height;
+                }
+                cx += advance;
+            }
+            return (max.max(cx) - x, cy - y + line_height, cx - x, cy - y);
+        }
+
+        // 先补齐全部字符的字形缓存，确保后续 self.faces 不再变更。
+        for ch in text.chars() {
+            if ch != '\n' {
+                let _ = self.resolve_glyph(ch);
+            }
+        }
+        let parsed: Vec<Option<ttf_parser::Face<'_>>> = self
+            .faces
+            .iter()
+            .map(|(map, index)| ttf_parser::Face::parse(map, *index).ok())
+            .collect();
+        let draw = draw.as_mut().unwrap();
         for ch in text.chars() {
             if ch == '\n' {
                 max = max.max(cx);
@@ -223,30 +284,25 @@ impl Fonts {
                 cy += line_height;
                 continue;
             }
-            let Some(index) = self.face_for(ch) else {
+            let Some(info) = self.glyph_cache.get(&ch).copied().flatten() else {
                 cx += size * 0.6;
                 continue;
             };
-            let (map, index) = &self.faces[index];
-            let Ok(face) = ttf_parser::Face::parse(map, *index) else {
-                continue;
-            };
-            let Some(id) = face.glyph_index(ch) else {
-                continue;
-            };
-            let scale = size / f32::from(face.units_per_em());
-            let advance = f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale;
+            let scale = size / f32::from(info.units_per_em);
+            let advance = f32::from(info.advance_units) * scale;
             if cx > x && cx + advance > x + wrap {
                 max = max.max(cx);
                 cx = x;
                 cy += line_height;
             }
-            if let Some(draw) = draw.as_mut() {
+            if let Some(Some(face)) = parsed.get(info.face_idx as usize) {
                 let mut outline = Outline(PathBuilder::new());
-                if face.outline_glyph(id, &mut outline).is_some()
+                if face
+                    .outline_glyph(ttf_parser::GlyphId(info.glyph_id), &mut outline)
+                    .is_some()
                     && let Some(path) = outline.0.finish()
                 {
-                    let baseline = cy + f32::from(face.ascender()) * scale;
+                    let baseline = cy + f32::from(info.ascender) * scale;
                     if let Some(path) =
                         path.transform(Transform::from_row(scale, 0.0, 0.0, -scale, cx, baseline))
                     {
@@ -279,12 +335,27 @@ impl ttf_parser::OutlineBuilder for Outline {
 }
 
 fn fc_match(pattern: &str) -> Option<FontMatch> {
-    let output = Command::new("fc-match")
+    static FC_MATCH_CACHE: OnceLock<Mutex<HashMap<String, Option<FontMatch>>>> = OnceLock::new();
+    const MAX_ENTRIES: usize = 256;
+    let cache = FC_MATCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(pattern)
+    {
+        return hit.clone();
+    }
+    let result = Command::new("fc-match")
         .args(["-f", "%{index}\n%{family}\n%{file}", pattern])
         .output()
         .ok()
-        .filter(|r| r.status.success())?;
-    parse_fc_match(&String::from_utf8_lossy(&output.stdout))
+        .filter(|r| r.status.success())
+        .and_then(|output| parse_fc_match(&String::from_utf8_lossy(&output.stdout)));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(pattern.to_owned(), result.clone());
+    }
+    result
 }
 
 fn parse_fc_match(output: &str) -> Option<FontMatch> {
@@ -888,5 +959,18 @@ mod tests {
         assert!(!list_en_fonts().is_empty());
         assert!(!list_zh_fonts().is_empty());
         assert!(!list_all_fonts().is_empty());
+    }
+
+    #[test]
+    fn cached_measure_and_text_layout_match() {
+        let mut fonts = Fonts::new();
+        let sample = "Babry 截图 OCR 排版测试\nLine 2: 1234567890 中文混排";
+        let m1 = fonts.measure(sample, 13.0, 140.0);
+        let m2 = fonts.measure(sample, 13.0, 140.0);
+        let mut paths = 0usize;
+        let t = fonts.text(sample, 0.0, 0.0, 13.0, 140.0, |_| paths += 1);
+        assert_eq!(m1, m2);
+        assert_eq!((m1.0, m1.1), t);
+        assert!(paths > 0);
     }
 }

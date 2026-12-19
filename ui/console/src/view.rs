@@ -200,12 +200,21 @@ impl Center {
         if !self.error {
             self.theme_dropdown_open = false;
             self.sync_worker(old, false, cx);
-            if let Some(theme_id) = old_theme
-                && self.console_needs_handoff(&theme_id)
-            {
-                self.launch.replace(Some(vec!["--settings".into()]));
-                cx.quit();
-                return;
+            if let Some(theme_id) = old_theme {
+                if self.console_needs_handoff(&theme_id) {
+                    self.launch.replace(Some(vec!["--settings".into()]));
+                    cx.quit();
+                    return;
+                }
+                let want_sharp = cfg!(feature = "snipaste") || theme_id == "snipaste";
+                if is_sharp() != want_sharp {
+                    set_sharp(want_sharp);
+                    w.set_window_title(if want_sharp {
+                        "Babry · Snipaste 经典"
+                    } else {
+                        "Babry"
+                    });
+                }
             }
         }
         w.focus(&self.focus);
@@ -224,8 +233,8 @@ impl Center {
     }
     fn theme(&self, w: &Window) -> Theme {
         match self.model.as_ref().map(|p| p.draft.appearance) {
-            Ok(Appearance::Light) => Theme::LIGHT,
-            Ok(Appearance::Dark) => Theme::DARK,
+            Ok(Appearance::Light) => Theme::light(),
+            Ok(Appearance::Dark) => Theme::dark(),
             _ => Theme::system(w.appearance()),
         }
     }
@@ -307,8 +316,8 @@ impl Center {
                 .h(px(32.))
                 .px(px(10.))
                 .rounded(rad_pill())
-                .when(on && !SHARP, |s| s.bg(rgb(t.tint)))
-                .when(on && SHARP, |s| {
+                .when(on && !is_sharp(), |s| s.bg(rgb(t.tint)))
+                .when(on && is_sharp(), |s| {
                     s.bg(rgb(t.tint)).border_l_2().border_color(rgb(t.accent))
                 })
                 .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))

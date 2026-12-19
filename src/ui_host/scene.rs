@@ -331,7 +331,7 @@ struct ToolbarKey {
     pressed: Option<native_ui::Action>,
     number_input: Option<(bool, String)>,
     rect: IRect,
-    selection: RectPx,
+    backdrop_sel: Option<RectPx>,
 }
 
 /// 选区边界始终对应导出矩形，只有手柄和标签做短暂的缓动。
@@ -398,11 +398,11 @@ pub struct Scene {
     error: Panel,
     tiles: Tiles,
     preview_cache: marks::PreviewCache,
-    label_key: Option<(String, bool, bool, IRect, RectPx)>,
+    label_key: Option<(String, bool, bool, IRect, Option<RectPx>)>,
     toolbar_key: Option<ToolbarKey>,
     menu_key: Option<(ToolbarKey, native_ui::Menu, native_ui::Picker)>,
-    tooltip_key: Option<(native_ui::Popup, bool, IRect, RectPx)>,
-    error_key: Option<(String, NoticeKind, bool, IRect, RectPx)>,
+    tooltip_key: Option<(native_ui::Popup, bool, IRect, Option<RectPx>)>,
+    error_key: Option<(String, NoticeKind, bool, IRect, Option<RectPx>)>,
 }
 
 pub struct SceneInput<'a> {
@@ -707,7 +707,13 @@ impl Scene {
 }
 
 impl ToolbarKey {
-    fn new(ui: &EditorUi, logical: (u32, u32), s: BoxF, rect: IRect, selection: RectPx) -> Self {
+    fn new(
+        ui: &EditorUi,
+        logical: (u32, u32),
+        s: BoxF,
+        rect: IRect,
+        backdrop_sel: Option<RectPx>,
+    ) -> Self {
         let range = ui.value_range();
         Self {
             tool: ui.tool,
@@ -728,12 +734,39 @@ impl ToolbarKey {
             pressed: ui.pressed,
             number_input: ui.number_input.clone(),
             rect,
-            selection,
+            backdrop_sel,
         }
     }
 }
 
 impl Scene {
+    fn backdrop_selection_key(
+        &self,
+        needs_backdrop: bool,
+        rect: IRect,
+        selection: RectPx,
+    ) -> Option<RectPx> {
+        if !needs_backdrop {
+            return None;
+        }
+        let sx = self.physical.0 as f32 / self.logical.0.max(1) as f32;
+        let sy = self.physical.1 as f32 / self.logical.1.max(1) as f32;
+        let pad = (24.0 * sx.max(sy)).ceil() as i32;
+        let x0 = ((rect.0 as f32 * sx).floor() as i32 - pad).max(0);
+        let y0 = ((rect.1 as f32 * sy).floor() as i32 - pad).max(0);
+        let x1 =
+            (((rect.0 + rect.2) as f32 * sx).ceil() as i32 + pad).min(self.physical.0 as i32);
+        let y1 =
+            (((rect.1 + rect.3) as f32 * sy).ceil() as i32 + pad).min(self.physical.1 as i32);
+        let panel_phys = RectPx::new(
+            x0,
+            y0,
+            (x1 - x0).max(0) as u32,
+            (y1 - y0).max(0) as u32,
+        );
+        marks::intersect(selection, panel_phys)
+    }
+
     /// 返回 (需要提交父表面, 本帧已完成, 局部失败提示)。
     /// 缓冲区仍被合成器占用时对应内容保持待绘制，release 后再次调用即可。
     pub fn update(
@@ -768,12 +801,14 @@ impl Scene {
         let mut complete = true;
         let scale = self.scale;
         let shadow_margin = ui.hud.shadow_margin();
-        let panel_backdrop = ui.hud.needs_backdrop().then_some(backdrop);
+        let needs_backdrop = ui.hud.needs_backdrop();
+        let panel_backdrop = needs_backdrop.then_some(backdrop);
 
         if let Some((text, snapped)) = label {
             let b = native_ui::selection_label_box(s, &text, fonts, ui, self.logical);
             let rect = self.panel_rect(b, shadow_margin);
-            let key = (text.clone(), snapped, ui.dark, rect, selection);
+            let backdrop_sel = self.backdrop_selection_key(needs_backdrop, rect, selection);
+            let key = (text.clone(), snapped, ui.dark, rect, backdrop_sel);
             if self.label_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
@@ -815,7 +850,8 @@ impl Scene {
         if ui.editing && !ui.picker.sampling {
             let b = ui.toolbar(self.logical, s);
             let rect = self.panel_rect(b, shadow_margin);
-            let key = ToolbarKey::new(ui, self.logical, s, rect, selection);
+            let backdrop_sel = self.backdrop_selection_key(needs_backdrop, rect, selection);
+            let key = ToolbarKey::new(ui, self.logical, s, rect, backdrop_sel);
             if self.toolbar_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
@@ -849,8 +885,9 @@ impl Scene {
         if let (true, Some(menu)) = (ui.editing, ui.menu) {
             let b = ui.menu_box(self.logical, s, menu);
             let rect = self.panel_rect(b, shadow_margin);
+            let backdrop_sel = self.backdrop_selection_key(needs_backdrop, rect, selection);
             let key = (
-                ToolbarKey::new(ui, self.logical, s, rect, selection),
+                ToolbarKey::new(ui, self.logical, s, rect, backdrop_sel),
                 menu,
                 ui.picker.clone(),
             );
@@ -886,7 +923,8 @@ impl Scene {
 
         if let Some((b, label)) = ui.popup(self.logical, s, fonts) {
             let rect = self.panel_rect(b, shadow_margin);
-            let key = (label.clone(), ui.dark, rect, selection);
+            let backdrop_sel = self.backdrop_selection_key(needs_backdrop, rect, selection);
+            let key = (label.clone(), ui.dark, rect, backdrop_sel);
             if self.tooltip_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
@@ -929,7 +967,8 @@ impl Scene {
         if let Some((message, kind)) = ui.active_banner() {
             let b = ui.hud.banner_box(self.logical, message, fonts, self.grid());
             let rect = self.panel_rect(b, shadow_margin);
-            let key = (message.to_string(), kind, ui.dark, rect, selection);
+            let backdrop_sel = self.backdrop_selection_key(needs_backdrop, rect, selection);
+            let key = (message.to_string(), kind, ui.dark, rect, backdrop_sel);
             if self.error_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);

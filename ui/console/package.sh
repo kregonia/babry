@@ -47,13 +47,12 @@ EOF
 fi
 ln -sfn ../../babry-gui "$base/bin/themes/default/console"
 
-if [ -f "$bin/themes/snipaste/libbabry_hud.so" ] && [ -x "$bin/themes/snipaste/console" ]; then
+if [ -f "$bin/themes/snipaste/libbabry_hud.so" ]; then
     mkdir -p "$base/bin/themes/snipaste"
     check_elf_glibc "$bin/themes/snipaste/libbabry_hud.so"
-    check_elf_glibc "$bin/themes/snipaste/console"
     install -m644 "$bin/themes/snipaste/theme.toml" "$base/bin/themes/snipaste/theme.toml"
     install -m755 "$bin/themes/snipaste/libbabry_hud.so" "$base/bin/themes/snipaste/libbabry_hud.so"
-    install -m755 "$bin/themes/snipaste/console" "$base/bin/themes/snipaste/console"
+    ln -sfn ../../babry-gui "$base/bin/themes/snipaste/console"
 fi
 
 test "$("$base/bin/babry" --version)" = "babry $version"

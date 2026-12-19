@@ -7,11 +7,7 @@ dest="${1:-$root/target/release/themes/snipaste}"
 # 1) 构建 0px Snipaste 原生 HUD 动态库（不依赖 GPUI）
 cargo build --offline --release --manifest-path Cargo.toml
 
-# 2) 使用完整 ui/console/ 代码库 + snipaste 0px 皮肤特性构建全功能控制台
-#    （含 OCR 引擎安装/镜像/启停、中英文字体浏览、save_format PNG/JXL/JPG、13 项标注工具等）
-CARGO_TARGET_DIR="$PWD/target/console-build" \
-    cargo build --offline --locked --release --manifest-path "$root/ui/console/Cargo.toml" --features snipaste
-
+# 2) 控制台直接复用 babry-gui（运行时按 BABRY_THEME_ID 动态切换 0px Snipaste 皮肤），避免重复打包 16MB 二进制。
 mkdir -p "$dest"
 cat > "$dest/theme.toml" <<'EOF'
 name = "Snipaste 经典"
@@ -20,5 +16,11 @@ hud = "libbabry_hud.so"
 console = "console"
 EOF
 install -m755 "target/release/libbabry_hud.so" "$dest/libbabry_hud.so"
-install -m755 "target/console-build/release/babry-gui" "$dest/console"
-printf '已构建并安装官方备选主题「Snipaste 经典」（全功能 0px）到：%s\n' "$dest"
+if [ -x "$dest/../../babry-gui" ]; then
+    ln -sfn ../../babry-gui "$dest/console"
+elif [ -x "$dest/../../bin/babry-gui" ]; then
+    ln -sfn ../../bin/babry-gui "$dest/console"
+else
+    rm -f "$dest/console"
+fi
+printf '已构建并安装官方备选主题「Snipaste 经典」（全功能 0px，共享 babry-gui）到：%s\n' "$dest"

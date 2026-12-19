@@ -71,6 +71,13 @@ fn profile(frame: &Frame) -> Profile {
     let margin = (width / 50).min(18).min(width.saturating_sub(BINS) / 2);
     let width = width - 2 * margin;
     let bins = BINS.min(width);
+    let mut bin_spans = [(0usize, 0usize, 0usize, 1u32); BINS];
+    for (bin, span) in bin_spans.iter_mut().enumerate().take(bins) {
+        let (start, end) = (bin * width / bins, (bin + 1) * width / bins);
+        let mid = (start + end) / 2 * 3;
+        let count = (end - start).max(1) as u32;
+        *span = (start * 3, end * 3, mid, count);
+    }
     let mut rows = Vec::with_capacity(frame.height as usize);
     let mut detail = Vec::with_capacity(frame.height as usize);
     let mut chroma = Vec::with_capacity(frame.height as usize);
@@ -78,17 +85,17 @@ fn profile(frame: &Frame) -> Profile {
         let row = &frame.row(y)[margin * 3..];
         let mut out = [0u8; BINS];
         let mut tint = [0i16; 2];
-        for (bin, value) in out.iter_mut().enumerate().take(bins) {
-            let (start, end) = (bin * width / bins, (bin + 1) * width / bins);
-            let x = (start + end) / 2 * 3;
-            let green = i16::from(row[x + 1]);
-            tint[0] += i16::from(row[x]) - green;
-            tint[1] += i16::from(row[x + 2]) - green;
-            let sum: u32 = row[start * 3..end * 3]
+        for (value, &(start_b, end_b, mid_b, count)) in
+            out.iter_mut().zip(bin_spans.iter()).take(bins)
+        {
+            let green = i16::from(row[mid_b + 1]);
+            tint[0] += i16::from(row[mid_b]) - green;
+            tint[1] += i16::from(row[mid_b + 2]) - green;
+            let sum: u32 = row[start_b..end_b]
                 .chunks_exact(3)
                 .map(|p| (u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29) >> 8)
                 .sum();
-            *value = (sum / (end - start).max(1) as u32) as u8;
+            *value = (sum / count) as u8;
         }
         let used = &out[..bins];
         let max = used.iter().max().copied().unwrap_or(0);
@@ -150,17 +157,28 @@ fn scrolling_rows(
     Some((top.min(limit)..bottom.max(h - limit), narrow))
 }
 
+#[inline]
+fn pattern_hash(row: &[u8; BINS]) -> u64 {
+    let base = row[0];
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &v in row {
+        h ^= u64::from(v.wrapping_sub(base));
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 /// 用不同的、只出现一次的特征行给位移投票。重复列表的分隔线、
 /// 留白和同色块不能投票，少数行的悬停效果不影响其余行的判断。
 fn consensus(prev: &Profile, cur: &Profile, rows: std::ops::Range<usize>) -> Option<isize> {
     use std::collections::HashMap;
     // 相对亮度用于定位，实际亮度再参与整段复核。
     let pattern = |row: &[u8; BINS]| row.map(|v| v.wrapping_sub(row[0]));
-    let mut anchors = HashMap::with_capacity(rows.len());
+    let mut anchors: HashMap<u64, Option<usize>> = HashMap::with_capacity(rows.len());
     for y in rows.clone() {
         if prev.detail[y] {
             anchors
-                .entry(pattern(&prev.bins[y]))
+                .entry(pattern_hash(&prev.bins[y]))
                 .and_modify(|at| *at = None)
                 .or_insert(Some(y));
         }
@@ -169,11 +187,12 @@ fn consensus(prev: &Profile, cur: &Profile, rows: std::ops::Range<usize>) -> Opt
     let mut votes = vec![0usize; 2 * n];
     for y in rows.clone() {
         if cur.detail[y]
-            && let Some(at) = anchors
-                .get_mut(&pattern(&cur.bins[y]))
-                .and_then(Option::take)
+            && let Some(slot) = anchors.get_mut(&pattern_hash(&cur.bins[y]))
+            && let Some(at) = *slot
+            && pattern(&prev.bins[at]) == pattern(&cur.bins[y])
             && prev.similar_color(at, cur, y)
         {
+            *slot = None;
             votes[at + n - y] += 1;
         }
     }
