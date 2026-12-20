@@ -68,7 +68,7 @@ autostart = true         # 设为 false 可关闭 OCR 随 Babry 启动。手动�
 # 各标注工具的像素范围与默认值（支持 1..=1024 整数，未配置时使用下方默认值）。
 # 支持的工具名：
 # - 图形统一模板：shape（rectangle/square/circle/line/arrow 默认继承它，也可各自覆盖）
-# - 独立工具：rectangle、square、circle、line、arrow、pen、text、number、mosaic、blur、eraser、highlighter
+# - 独立工具：rectangle、square、circle、line、arrow、pen、text、number、mosaic、mosaic_strength、blur、blur_strength、eraser、highlighter
 # [tools.shape]
 # min = 1
 # max = 64
@@ -118,14 +118,27 @@ autostart = true         # 设为 false 可关闭 OCR 随 Babry 启动。手动�
 # min = 1
 # max = 64
 # default = 4
+# strength_min = 4        # 兼容写法：马赛克“块大小”滑块范围（支持 1..=64）
+# strength_max = 32
+# strength_default = 8
+#
+# [tools.mosaic_strength] # 推荐独立配置：马赛克“块大小”滑块范围（若同时存在会覆盖上方 strength_*）
+# min = 4
+# max = 32
+# default = 8
 #
 # [tools.blur]
 # min = 1
 # max = 64
 # default = 4
-# strength_min = 1        # 高斯模糊“模糊度”滑块范围（支持 1..=64）
+# strength_min = 1        # 兼容写法：高斯模糊“模糊度”滑块范围（支持 1..=64）
 # strength_max = 20
 # strength_default = 8
+#
+# [tools.blur_strength]   # 推荐独立配置：高斯模糊“模糊度”滑块范围（若同时存在会覆盖上方 strength_*）
+# min = 1
+# max = 20
+# default = 8
 #
 # [tools.eraser]
 # min = 1

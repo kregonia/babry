@@ -17,6 +17,7 @@
     <a href="#本地文字识别">本地 OCR</a> ·
     <a href="#截图工作台">工作台</a> ·
     <a href="docs/guide.md">使用指南</a> ·
+    <a href="docs/theme-protocol.md">主题协议</a> ·
     <a href="docs/development.md">开发指南</a>
   </p>
   <img src="docs/images/selection-editor.png" width="100%" alt="Babry 深色编辑器实拍，在日落山景的选区里用白色箭头和文字标出山顶">
@@ -28,7 +29,7 @@
 | 你的桌面 | 安装方式 |
 | --- | --- |
 | **Arch Linux** | 用 `yay -S babry-bin` 或 `paru -S babry-bin` 安装 [AUR 完整版](https://aur.archlinux.org/packages/babry-bin) |
-| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.7.3/babry-amd64-linux-v0.7.3.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.7.3/SHA256SUMS)，按下方步骤安装 |
+| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.8.1/babry-amd64-linux-v0.8.1.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.8.1/SHA256SUMS)，按下方步骤安装 |
 | **NixOS** | `nix run github:kregonia/babry` 直接截图，或 [启用 NixOS 模块](docs/guide.md#快速开始)。Flake 仅提供原生版 |
 | **自行编译** | [构建工作台与编辑器](docs/guide.md#快速开始)，或在仓库根目录运行 `cargo build --release --locked` 只构建原生版 |
 
@@ -39,16 +40,16 @@
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.7.3.tar.gz &&
-./babry-amd64-linux-v0.7.3/install.sh
+tar -xzf babry-amd64-linux-v0.8.1.tar.gz &&
+./babry-amd64-linux-v0.8.1/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.7.3/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.7.3) 仅含原生编辑器和命令行。
+安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.8.1/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.8.1) 仅含原生编辑器和命令行。
 
 </details>
 
-**第一次截图**　运行 `babry`，将指针停在一个按钮、面板或窗口上。滚轮向上扩大选区，向下缩小。单击确认，或按住左键拖出自己的范围。按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制，或按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存 PNG。
+**第一次截图**　运行 `babry`，将指针停在一个按钮、面板或窗口上。滚轮向上扩大选区，向下缩小。单击确认，或按住左键拖出自己的范围。按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制，或按 <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存（支持 PNG / JXL / JPG）。
 
 **桌面支持**　Wayland 下支持 niri、Hyprland 和 KDE Plasma 6.8+。复制图片需要 `wl-clipboard`。X11 自带剪贴板支持，选区依靠图像分析，文字工具暂不支持 XIM 输入法。[桌面差异与多显示器](docs/guide.md#合成器与多显示器)
 
@@ -59,8 +60,10 @@ tar -xzf babry-amd64-linux-v0.7.3.tar.gz &&
 | 截一张卡片 | 悬停后向上滚到整张卡片，向下滚回内部控件。单击或按 <kbd>Enter</kbd> 确认 |
 | 微调选区 | 用方向键移动 1 像素，按住 <kbd>Ctrl</kbd> 向外扩展对应边，加按 <kbd>Shift</kbd> 向内收回。[选区快捷键](docs/guide.md#按像素微调) |
 | 标出操作顺序 | 选序号工具连续点击，或用箭头指向目标。文字工具在画布上直接输入，<kbd>Ctrl</kbd> + <kbd>Enter</kbd> 确认 |
+| 隐私打码 | 点「马赛克/模糊 ▾」顶部切换马赛克或高斯模糊，下方可选画笔、矩形、方形、圆形与椭圆，独立调节块大小/模糊度；形状打码支持选中移动、缩放与旋转 |
 | 截完整页面 | 选中一个滚动区域，点长截图，向下滚动时在侧边实时预览。拖动上下手柄[边截边裁](docs/guide.md#长截图预览与裁剪)，停止后仍可调整或重置 |
 | 留一份对照 | 点图钉把截图置顶。滚轮缩放，<kbd>0</kbd> 还原，<kbd>E</kbd> 重新编辑，<kbd>Esc</kbd> 关闭 |
+| 切换界面主题 | 内置默认磨砂玻璃与 Snipaste 0px 经典双主题，在 `babry --settings` 一键切换，并支持通过 [主题协议](docs/theme-protocol.md) 接入第三方 HUD 与控制台 |
 | 减少重复操作 | 运行 `babry --daemon`，左击托盘图标直接截图，右击打开菜单。[登录时自动启动](docs/guide.md#常驻后台加速唤起) |
 
 <details>
@@ -124,6 +127,7 @@ babry --edit image.png      # 标注已有图片
 babry --pin-clipboard       # 把剪贴板里的图片或文字贴到桌面
 babry --settings            # 管理主题、保存位置、工具与 OCR
 babry --list-outputs        # 列出显示器
+babry --list-themes         # 列出已安装的主题包（JSON）
 babry --output DP-1 --screen
 ```
 
@@ -139,7 +143,7 @@ Mod+Shift+V { spawn "babry" "--pin-clipboard"; }
 
 ## 参与开发
 
-Babry 使用 Rust。原生编辑器负责捕获、智能选区和标注，图形工作台按需启动。详见 [源码结构、渲染流程与回归测试](docs/development.md)。
+Babry 使用 Rust。原生编辑器负责捕获、智能选区和标注，图形工作台按需启动。详见 [源码结构、渲染流程与回归测试](docs/development.md) 及 [主题与 UI 外挂协议](docs/theme-protocol.md)。
 
 遇到问题时，请在 [Issues](https://github.com/kregonia/babry/issues) 附上 `babry --version`、桌面环境、显示器缩放和复现步骤。选区误判可以用 `babry --debug-selection screenshot.png /tmp/babry-cv` 导出候选框。分享诊断图片前请先检查隐私内容。
 

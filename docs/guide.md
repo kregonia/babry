@@ -12,16 +12,16 @@
 
 ### 1. 安装 Babry
 
-**Linux x86-64 完整版（含工作台）**：从 [v0.7.3 Release](https://github.com/kregonia/babry/releases/tag/v0.7.3) 下载 `babry-amd64-linux-v0.7.3.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.8.1 Release](https://github.com/kregonia/babry/releases/tag/v0.8.1) 下载 `babry-amd64-linux-v0.8.1.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.7.3.tar.gz &&
-./babry-amd64-linux-v0.7.3/install.sh
+tar -xzf babry-amd64-linux-v0.8.1.tar.gz &&
+./babry-amd64-linux-v0.8.1/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.7.3/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.8.1/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
 
 NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 
@@ -166,7 +166,7 @@ autostart = true     # 设为 false 可关闭 OCR 随 Babry 启动
 # pytorch_mirror = "https://mirror.nju.edu.cn/pytorch/whl"    # PyTorch wheel 镜像（可选，仅支持 https://）
 # hf_mirror = "https://hf-mirror.com"                         # HuggingFace 模型镜像（可选，仅支持 https://）
 
-# 各工具独立像素范围与默认值（支持 rectangle/square/circle/line/arrow/shape/pen/text/number/mosaic/blur/eraser/highlighter）：
+# 各工具独立像素范围与默认值（支持 rectangle/square/circle/line/arrow/shape/pen/text/number/mosaic/mosaic_strength/blur/blur_strength/eraser/highlighter）：
 # [tools.eraser]
 # min = 4
 # max = 160
@@ -304,12 +304,12 @@ niri 和 Hyprland 返回精确窗口位置时，Babry 会分别换算四条边�
 - **调整大小**：四个角点和四条边始终可以拖动调整选区，任何工具状态均有效；悬停显示横向、纵向或对角缩放光标。
 - **移动工具栏**：按住最左侧点阵并拖动，只改变工具栏位置，不改变选区或当前工具。
 - **形状**：矩形右侧下拉可切换矩形、圆形和方形；圆形/方形保持像素宽高一致。
-- **粗细**：各标注工具独立记忆当前像素值；默认图形/画笔/马赛克/橡皮擦为 1～64px（默认 4px）、文字/数字为 12～72px（默认 24px），可在配置文件 `[tools.*]` 中为每个工具自定义 `min`、`max` 与 `default`（支持 1～1024px，高斯模糊还可用 `strength_min` / `strength_max` / `strength_default` 调整模糊度范围）。选用画笔、荧光笔、马赛克/模糊或橡皮擦时，选区内的指针变成黑白双层圆环，直径与实际落笔宽度一致。
+- **粗细**：各标注工具独立记忆当前像素值；默认图形/画笔/马赛克/橡皮擦为 1～64px（默认 4px）、文字/数字为 12～72px（默认 24px），可在配置文件 `[tools.*]` 中为每个工具自定义 `min`、`max` 与 `default`（支持 1～1024px）；马赛克块大小（`[tools.mosaic_strength]`，默认 `4～32px`，默认 `8`）与高斯模糊度（`[tools.blur_strength]`，默认 `1～20`，默认 `8`）独立调节。画笔模式下选用画笔、荧光笔、马赛克/模糊或橡皮擦时，选区内的指针变成黑白双层圆环，直径与实际落笔宽度一致；效果形状模式下自动切换为十字准星。
 - **数字标注**：点击选区添加圈 1、圈 2……；撤销和重做同步恢复编号。
 - **橡皮擦**：沿笔迹还原原截图像素，擦除也支持撤销/重做。
-- **隐私效果**：马赛克右侧下拉可切换高斯模糊。
+- **隐私效果**：马赛克右侧下拉菜单顶部切换「马赛克 / 高斯模糊」（保持菜单展开），下方并列支持**画笔 / 矩形 / 方形 / 圆形 / 椭圆**（默认画笔）。矩形/椭圆按住 `Shift` 可临时约束为 1:1；马赛克块大小与高斯模糊强度独立记忆与调节。
 - **直线和箭头**：在形状菜单中选择；按住 `Shift` 吸附到 45° 的整数倍。
-- **移动标注**：不选工具时按住已有的图形、线条、文字、序号或笔迹拖动即可平移，空白处拖动仍移动选区；移动可撤销/重做。橡皮擦和马赛克/模糊不参与选择。
+- **移动标注**：不选工具时按住已有的图形、线条、文字、序号、笔迹或**马赛克/模糊形状标注（矩形、方形、圆形、椭圆）**拖动即可平移，空白处拖动仍移动选区；移动可撤销/重做。仅橡皮擦和马赛克/模糊画笔笔迹不参与选择。
 - **旋转和缩放标注**：点中标注后出现选中框，拖四角以中心等比缩放（线宽不变，文字和序号字号随之缩放），拖顶部圆形手柄旋转，按住 `Shift` 吸附 15°；可撤销/重做，`Esc` 取消选中。
 - **长截图**　点长截图后向下滚动，在选区旁的预览框里拖动上下手柄[裁剪长图](#长截图预览与裁剪)。再次点击停止，保留刚才的裁剪范围。
 - **OCR（按配置显示）**：在设置页启用识别引擎，或在配置文件设置 `[ocr]` 的 `command` 或 `socket` 后，工具栏自动出现 OCR 按钮（未配置或 `enabled = false` 时默认隐藏）。点击后会把当前选区与已标注内容导出为临时 PNG（或经 `stdin` / Unix socket 发送）传给外部 OCR 程序：

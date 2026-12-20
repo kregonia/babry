@@ -72,6 +72,18 @@ Babry 核心**不规定圆角、颜色、间距、阴影或材质**。插件通�
   - `draw_panel`、`draw_handle`、`draw_label`、`draw_notice`、`draw_tooltip`、`draw_context_menu`、`draw_toolbar`、`draw_menu`
   - 宿主传入预乘 RGBA8888 `HudCanvasC`（含输出缩放与平移变换）、只读 `HudStateC`、可选 `HudBackdropC` 以及遵循用户 `[font]` 中英文配置的矢量字体回调 `HudFontApiC`（`measure` + `outline` 路径命令回调）。
 
+### 效果状态编码与强度复用（ABI v1 兼容）
+
+为在不破坏 `BabryHudV1` ABI v1 结构体尺寸与字段偏移的前提下支持马赛克 / 高斯模糊多形态绘制与独立强度调节，`protocols/hud` 约定以下位编码与字段复用规则：
+
+- **`HudStateC::effect: u8`**：
+  - `bit 0`（效果类型）：`0 = HUD_EFFECT_MOSAIC`（马赛克），`1 = HUD_EFFECT_BLUR`（高斯模糊）
+  - `bits 4..=6`（绘制形态）：`0 = HUD_EFFECT_SHAPE_BRUSH`（画笔），`1 = HUD_EFFECT_SHAPE_RECT`（矩形），`2 = HUD_EFFECT_SHAPE_SQUARE`（方形），`3 = HUD_EFFECT_SHAPE_CIRCLE`（圆形），`4 = HUD_EFFECT_SHAPE_ELLIPSE`（椭圆）
+  - `HUD_EFFECT_KEEP_MENU`（`0x80`，位于 `HUD_ACTION_EFFECT.u32_arg` 第 7 位）：仅切换效果类型并保持 `HUD_MENU_EFFECTS` 下拉菜单打开；清零时选中形态并关闭菜单。
+  - 辅助函数：`hud_effect_pack(blur, shape)`、`hud_effect_is_blur(effect)`、`hud_effect_shape(effect)`。
+- **`HudStateC::blur_strength_range` 与 `HudStateC::strength`**：按当前活跃效果动态承载马赛克块大小范围/值（`[tools.mosaic_strength]`）或高斯模糊强度范围/值（`[tools.blur_strength]`）。
+- **`HUD_ACTION_STRENGTH` / `HUD_ACTION_STRENGTH_NUMBER` / `HUD_ACTION_PRESET`**：画笔模式可同时提供粗细与强度滑块；形状模式下参数行直接绑定强度滑块与预设（`number_input_active == 2`）。
+
 ---
 
 ## 3. 外部控制工作台进程协议
@@ -88,3 +100,5 @@ Babry 核心**不规定圆角、颜色、间距、阴影或材质**。插件通�
    - 执行截图/贴图/编辑：`"$BABRY_EXE" --region`、`--screen`、`--pin-clipboard`、`--edit <path>` 等（建议附带 `BABRY_PANEL_HANDOFF=1` 并在释放面板锁后 `exec`）。
    - 读写配置：编辑 `$XDG_CONFIG_HOME/babry/config.toml`（或 `~/.config/babry/config.toml`）中的 `[gui]`、`[font]`、`[niri]`、`[ocr]`、`[tools]`，切勿破坏未知键或已有配置结构。
    - 前台互斥与切页协议：遵循 `src/ipc/presentation.rs` 定义的 `presentation.lock` 与 `gui.sock` 单字节指令（`'H'` 首页、`'S'` 设置页、`'Y'` 让位给截图，回复 `'+'` / `'-'`）。
+
+> 官方内置主题（`default` 与 `snipaste`）通过软链接共享同一个 `babry-gui` 二进制（`themes/<id>/console -> ../../babry-gui`），并按 `BABRY_THEME_ID` 在运行时动态切换圆角/配色皮肤以节省约 16 MB 体积；第三方主题仍可自由提供任意语言/框架编写的独立控制台可执行文件。
