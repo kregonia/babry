@@ -858,7 +858,11 @@ impl Center {
             field.apply(
                 settings::range(&mut p.draft.tools, key),
                 step,
-                if key == "blur_strength" { 64 } else { 1024 },
+                if matches!(key, "blur_strength" | "mosaic_strength") {
+                    64
+                } else {
+                    1024
+                },
             );
         }
         self.changed(cx);
@@ -960,10 +964,10 @@ impl Center {
     }
     fn picker(&self, t: Theme, cx: &Context<Self>) -> Div {
         let sections: [(&str, u32, &[usize]); 4] = [
-            ("笔迹", t.accent, &[0, 1, 12]),
+            ("笔迹", t.accent, &[0, 1, 13]),
             ("形状", t.accent, &[2, 3, 4, 5, 6]),
             ("标注", t.pink, &[7, 8]),
-            ("隐私", t.green, &[9, 10, 11]),
+            ("隐私", t.green, &[9, 10, 11, 12]),
         ];
         let icons = [
             Icon::Pencil,
@@ -976,6 +980,7 @@ impl Center {
             Icon::Type,
             Icon::Number,
             Icon::Mosaic,
+            Icon::Level,
             Icon::Blur,
             Icon::Level,
             Icon::Eraser,
@@ -1034,6 +1039,7 @@ impl Center {
         let r = *settings::range(&mut tools, key);
         let name = match key {
             "text" | "number" => "默认字号",
+            "mosaic_strength" => "默认块大小",
             "blur_strength" => "默认强度",
             _ => "默认粗细",
         };
@@ -1057,10 +1063,10 @@ impl Center {
             .child(card("选择工具", self.picker(t, cx), t))
             .child(card("默认参数与实时预览", params, t))
             .child(card(
-                if key == "blur_strength" {
-                    "可用范围 · 强度"
-                } else {
-                    "可用范围 · px"
+                match key {
+                    "mosaic_strength" => "可用范围 · 块大小 (px)",
+                    "blur_strength" => "可用范围 · 强度",
+                    _ => "可用范围 · px",
                 },
                 col()
                     .child(list_row().child(label("最小值", t)).child(self.stepper(

@@ -842,12 +842,15 @@ fn with_state_c<R>(ui: &EditorUi, f: impl FnOnce(*const HudStateC) -> R) -> R {
         color: HudRgba::from_array(ui.color),
         tool_ranges,
         tool_values: ui.tool_values,
-        blur_strength_range: HudToolRangeC {
-            min: ui.tools.blur_strength.min,
-            max: ui.tools.blur_strength.max,
-            default_val: ui.tools.blur_strength.default,
+        blur_strength_range: {
+            let r = ui.strength_range();
+            HudToolRangeC {
+                min: r.min,
+                max: r.max,
+                default_val: r.default,
+            }
         },
-        strength: ui.strength,
+        strength: ui.active_strength(),
         next_number: ui.next_number,
         pointer: HudPointD {
             x: ui.pointer.0,

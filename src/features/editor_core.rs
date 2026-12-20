@@ -858,13 +858,21 @@ impl Core {
             marks::RECTANGLE | marks::SQUARE | marks::CIRCLE | marks::LINE | marks::ARROW => {
                 (mark.x2 - mark.x1).abs() < 2.0 && (mark.y2 - mark.y1).abs() < 2.0
             }
+            k if marks::is_effect_shape(k) => {
+                (mark.x2 - mark.x1).abs() < 2.0 && (mark.y2 - mark.y1).abs() < 2.0
+            }
             _ => false,
         };
         if empty {
             self.damage(mark.bounds());
             return;
         }
-        if !matches!(mark.kind, marks::ERASER | marks::MOSAIC | marks::BLUR) {
+        let mut mark = mark;
+        if mark.preview {
+            mark.preview = false;
+            self.damage(mark.bounds());
+        }
+        if !matches!(mark.kind, marks::ERASER) && !marks::is_effect(mark.kind) {
             self.ui.picker.remember(mark.color);
         }
         self.marks.push(mark);
@@ -1092,7 +1100,21 @@ impl Core {
         let (x, y) = self.to_physical(position);
         let scale = self.scale();
         let kind = match self.ui.tool {
-            8 if self.ui.effect == 1 => marks::BLUR,
+            8 => {
+                let is_blur = self.ui.effect_is_blur();
+                match (is_blur, self.ui.effect_shape()) {
+                    (false, babry_hud_protocol::HUD_EFFECT_SHAPE_RECT) => marks::MOSAIC_RECT,
+                    (false, babry_hud_protocol::HUD_EFFECT_SHAPE_SQUARE) => marks::MOSAIC_SQUARE,
+                    (false, babry_hud_protocol::HUD_EFFECT_SHAPE_CIRCLE) => marks::MOSAIC_CIRCLE,
+                    (false, babry_hud_protocol::HUD_EFFECT_SHAPE_ELLIPSE) => marks::MOSAIC_ELLIPSE,
+                    (true, babry_hud_protocol::HUD_EFFECT_SHAPE_RECT) => marks::BLUR_RECT,
+                    (true, babry_hud_protocol::HUD_EFFECT_SHAPE_SQUARE) => marks::BLUR_SQUARE,
+                    (true, babry_hud_protocol::HUD_EFFECT_SHAPE_CIRCLE) => marks::BLUR_CIRCLE,
+                    (true, babry_hud_protocol::HUD_EFFECT_SHAPE_ELLIPSE) => marks::BLUR_ELLIPSE,
+                    (true, _) => marks::BLUR,
+                    (false, _) => marks::MOSAIC,
+                }
+            }
             tool => tool,
         };
         if kind == marks::TEXT {
@@ -1101,7 +1123,8 @@ impl Core {
         }
         let width = ((self.ui.value() as f32 * scale).round() as u32).max(1);
         let mut mark = Mark::new(kind, x, y, self.ui.color, width);
-        mark.strength = self.ui.strength;
+        mark.strength = self.ui.active_strength();
+        mark.preview = marks::is_effect_shape(kind);
         if kind == marks::NUMBER {
             mark.number = self.ui.next_number;
             mark.font_size = self.ui.tool_value(ToolSlot::Number) as f32 * scale;
@@ -1143,6 +1166,22 @@ impl Core {
             mark.update(
                 mark.x1 + angle.cos() * length,
                 mark.y1 + angle.sin() * length,
+            );
+        } else if matches!(
+            mark.kind,
+            marks::RECTANGLE
+                | marks::MOSAIC_RECT
+                | marks::BLUR_RECT
+                | marks::MOSAIC_ELLIPSE
+                | marks::BLUR_ELLIPSE
+        ) && shift
+        {
+            // 按住 Shift 时矩形/椭圆约束为 1:1 正方形/正圆。
+            let (dx, dy) = (x - mark.x1, y - mark.y1);
+            let side = dx.abs().min(dy.abs());
+            mark.update(
+                mark.x1 + side.copysign(dx),
+                mark.y1 + side.copysign(dy),
             );
         } else {
             mark.update(x, y);
@@ -1597,14 +1636,21 @@ impl Core {
                 self.ui.menu = None;
             }
             Action::Effect(effect) => {
-                self.ui.effect = effect;
+                let keep_menu = (effect & babry_hud_protocol::HUD_EFFECT_KEEP_MENU) != 0;
+                self.ui.effect = effect & !babry_hud_protocol::HUD_EFFECT_KEEP_MENU;
                 self.ui.tool = 8;
-                self.ui.menu = None;
+                self.ui.menu = keep_menu.then_some(Menu::Effects);
             }
             Action::Picker(pick) => self.picker_action(pick),
             Action::Preset(n) => {
-                self.ui.set_value(n);
-                self.apply_text_style();
+                if self.ui.tool == 8
+                    && self.ui.effect_shape() != babry_hud_protocol::HUD_EFFECT_SHAPE_BRUSH
+                {
+                    self.ui.set_strength(n);
+                } else {
+                    self.ui.set_value(n);
+                    self.apply_text_style();
+                }
             }
             Action::Color(color) => {
                 self.ui.set_rgb(color);
@@ -1674,6 +1720,7 @@ impl Core {
     pub fn brush_diameter(&self) -> Option<u32> {
         let width = ((self.ui.value() as f32 * self.scale()).round() as u32).max(1);
         match self.ui.tool {
+            8 if self.ui.effect_shape() != babry_hud_protocol::HUD_EFFECT_SHAPE_BRUSH => None,
             marks::PEN | marks::MOSAIC | marks::ERASER => Some(width),
             marks::HIGHLIGHTER => Some(width.saturating_mul(3).clamp(6, 4096)),
             _ => None,

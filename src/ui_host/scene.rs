@@ -723,7 +723,7 @@ impl ToolbarKey {
             value: ui.value(),
             min: range.min,
             max: range.max,
-            strength: ui.strength,
+            strength: ui.active_strength(),
             next_number: ui.next_number,
             ocr_enabled: ui.ocr_enabled,
             ocr_busy: ui.ocr_busy,

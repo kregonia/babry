@@ -19,6 +19,29 @@ pub const HUD_MENU_SHAPES: u8 = 1;
 pub const HUD_MENU_EFFECTS: u8 = 2;
 pub const HUD_MENU_COLORS: u8 = 3;
 
+/// 效果类型与绘制形态编码（复用 `HudStateC::effect: u8`，保持 ABI v1 布局不变）。
+pub const HUD_EFFECT_MOSAIC: u8 = 0;
+pub const HUD_EFFECT_BLUR: u8 = 1;
+pub const HUD_EFFECT_SHAPE_BRUSH: u8 = 0;
+pub const HUD_EFFECT_SHAPE_RECT: u8 = 1;
+pub const HUD_EFFECT_SHAPE_SQUARE: u8 = 2;
+pub const HUD_EFFECT_SHAPE_CIRCLE: u8 = 3;
+pub const HUD_EFFECT_SHAPE_ELLIPSE: u8 = 4;
+/// 设置于 `HUD_ACTION_EFFECT.u32_arg` 第 7 位时，仅切换效果类型并保持下拉菜单打开。
+pub const HUD_EFFECT_KEEP_MENU: u8 = 0x80;
+
+pub const fn hud_effect_pack(blur: bool, shape: u8) -> u8 {
+    ((shape & 0x07) << 4) | (blur as u8)
+}
+
+pub const fn hud_effect_is_blur(effect: u8) -> bool {
+    (effect & 1) != 0
+}
+
+pub const fn hud_effect_shape(effect: u8) -> u8 {
+    (effect >> 4) & 0x07
+}
+
 /// 横幅通知等级。
 pub const HUD_NOTICE_INFO: u8 = 0;
 pub const HUD_NOTICE_SUCCESS: u8 = 1;
@@ -248,6 +271,8 @@ pub struct HudStateC {
     pub dark: bool,
     pub tool: u8,
     pub shape: u8,
+    /// 低位 `bit 0` 表示效果类型（`0 = 马赛克`, `1 = 高斯模糊`），
+    /// `bits 4..=6` 表示绘制形态（`0 = 画笔`, `1 = 矩形`, `2 = 方形`, `3 = 圆形`, `4 = 椭圆`）。
     pub effect: u8,
     pub menu: u8,
     pub ocr_enabled: bool,
@@ -263,7 +288,9 @@ pub struct HudStateC {
     pub color: HudRgba,
     pub tool_ranges: [HudToolRangeC; 12],
     pub tool_values: [u32; 12],
+    /// 当前活跃效果的强度范围（马赛克为块大小 px，高斯模糊为模糊强度）。
     pub blur_strength_range: HudToolRangeC,
+    /// 当前活跃效果的强度数值（马赛克为块大小 px，高斯模糊为模糊强度）。
     pub strength: u32,
     pub next_number: u32,
     pub pointer: HudPointD,

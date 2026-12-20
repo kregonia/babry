@@ -24,6 +24,14 @@ pub const CIRCLE: u8 = 14;
 /// 仅用于显示的选中框（不会进入标注历史或导出）：`x1..y2` 为未旋转的框，
 /// 按 `angle` 绕框中心旋转，带四角缩放点和顶部旋转手柄。
 pub const FRAME: u8 = 15;
+pub const MOSAIC_RECT: u8 = 16;
+pub const MOSAIC_SQUARE: u8 = 17;
+pub const MOSAIC_CIRCLE: u8 = 18;
+pub const MOSAIC_ELLIPSE: u8 = 19;
+pub const BLUR_RECT: u8 = 20;
+pub const BLUR_SQUARE: u8 = 21;
+pub const BLUR_CIRCLE: u8 = 22;
+pub const BLUR_ELLIPSE: u8 = 23;
 
 /// 一条标注。坐标与尺寸全部使用截图物理像素。
 #[derive(Clone, Debug, PartialEq)]
@@ -43,9 +51,11 @@ pub struct Mark {
     /// 文字排版后的实际宽高，由编辑器用同一套字体测量后写入。
     pub extent: (f32, f32),
     pub strength: u32,
-    /// 绕 `center()` 的旋转角（弧度）。只有矩形、方形、圆形、文字和序号使用；
+    /// 绕 `center()` 的旋转角（弧度）。只有矩形、方形、圆形、椭圆、文字和序号使用；
     /// 线条和笔迹旋转时直接改写坐标，角度保持为 0。
     pub angle: f32,
+    /// 拖拽绘制效果形状时显示临时辅助边框，松手提交后关闭。
+    pub preview: bool,
 }
 
 impl Mark {
@@ -70,6 +80,7 @@ impl Mark {
             extent: (0.0, 0.0),
             strength: 8,
             angle: 0.0,
+            preview: false,
         }
     }
 
@@ -96,7 +107,10 @@ impl Mark {
 
     /// 方形和圆形以起点为锚，边长取拖动的较短边。
     fn shape_end(&self) -> (f32, f32) {
-        if matches!(self.kind, SQUARE | CIRCLE) {
+        if matches!(
+            self.kind,
+            SQUARE | CIRCLE | MOSAIC_SQUARE | MOSAIC_CIRCLE | BLUR_SQUARE | BLUR_CIRCLE
+        ) {
             let dx = self.x2 - self.x1;
             let dy = self.y2 - self.y1;
             let side = dx.abs().min(dy.abs());
@@ -352,6 +366,12 @@ impl Mark {
                         .windows(2)
                         .any(|w| segment_distance((x, y), w[0], w[1]) <= reach),
                 }
+            }
+            MOSAIC_CIRCLE | MOSAIC_ELLIPSE | BLUR_CIRCLE | BLUR_ELLIPSE => {
+                let (l, t, r, b) = self.geometry();
+                let (cx, cy) = ((l + r) * 0.5, (t + b) * 0.5);
+                let (rx, ry) = ((r - l) * 0.5 + tolerance, (b - t) * 0.5 + tolerance);
+                rx > 0.0 && ry > 0.0 && ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0
             }
             _ => self.raw_bounds().is_some_and(|b| {
                 let t = tolerance;
@@ -758,7 +778,7 @@ impl PreviewCache {
         let key = FilterKey {
             sample,
             count: before.len(),
-            kind: mark.kind,
+            kind: u8::from(is_blur(mark.kind)),
             strength: mark.strength,
         };
         let tile = if let Some(i) = self.filters.iter().position(|f| f.key == key) {
@@ -1065,7 +1085,7 @@ fn blur_sigma(mark: &Mark) -> f32 {
 }
 
 fn mosaic_block(mark: &Mark) -> i32 {
-    mark.strength.clamp(4, 32) as i32
+    mark.strength.clamp(2, 64) as i32
 }
 
 fn read_region(source: &ShmImage, region: RectPx) -> Option<Pixmap> {
@@ -1080,13 +1100,41 @@ fn read_region(source: &ShmImage, region: RectPx) -> Option<Pixmap> {
     Some(base)
 }
 
+pub fn is_effect_shape(kind: u8) -> bool {
+    matches!(
+        kind,
+        MOSAIC_RECT
+            | MOSAIC_SQUARE
+            | MOSAIC_CIRCLE
+            | MOSAIC_ELLIPSE
+            | BLUR_RECT
+            | BLUR_SQUARE
+            | BLUR_CIRCLE
+            | BLUR_ELLIPSE
+    )
+}
+
+pub fn is_blur(kind: u8) -> bool {
+    matches!(
+        kind,
+        BLUR | BLUR_RECT | BLUR_SQUARE | BLUR_CIRCLE | BLUR_ELLIPSE
+    )
+}
+
+pub fn is_mosaic(kind: u8) -> bool {
+    matches!(
+        kind,
+        MOSAIC | MOSAIC_RECT | MOSAIC_SQUARE | MOSAIC_CIRCLE | MOSAIC_ELLIPSE
+    )
+}
+
 pub fn is_effect(kind: u8) -> bool {
-    matches!(kind, MOSAIC | BLUR)
+    matches!(kind, MOSAIC | BLUR) || is_effect_shape(kind)
 }
 
 /// 马赛克网格以原图为基准；与绘制目标的边界无关。高斯需要额外的采样邻域。
 fn effect_input(mark: &Mark, needed: RectPx) -> RectPx {
-    if mark.kind == BLUR {
+    if is_blur(mark.kind) {
         let margin = (blur_sigma(mark) * 3.0).ceil() as i32 + 3;
         RectPx::new(
             needed.x - margin,
@@ -1111,7 +1159,7 @@ pub(crate) fn effect_dependency(mark: &Mark) -> Option<RectPx> {
 }
 
 fn apply_filter(pixels: &mut Pixmap, region: RectPx, mark: &Mark) {
-    if mark.kind == BLUR {
+    if is_blur(mark.kind) {
         gaussian(pixels, blur_sigma(mark));
     } else {
         pixelate(pixels, (region.x, region.y), mosaic_block(mark));
@@ -1125,10 +1173,6 @@ fn draw_effect(
     local: &Pixmap,
     region: RectPx,
 ) {
-    let width = mark.stroke_width();
-    let Some((path, dot)) = brush_path(&mark.points, width) else {
-        return;
-    };
     let mut paint = Paint {
         shader: Pattern::new(
             local.as_ref(),
@@ -1142,6 +1186,57 @@ fn draw_effect(
     };
     paint.blend_mode = BlendMode::Source;
     let transform = Transform::from_translate(-origin.0 as f32, -origin.1 as f32);
+
+    if is_effect_shape(mark.kind) {
+        let end = mark.shape_end();
+        let (left, right) = (mark.x1.min(end.0), mark.x1.max(end.0));
+        let (top, bottom) = (mark.y1.min(end.1), mark.y1.max(end.1));
+        if right - left < 1.0 || bottom - top < 1.0 {
+            return;
+        }
+        let Some(rect) = Rect::from_ltrb(left, top, right, bottom) else {
+            return;
+        };
+        let is_oval = matches!(
+            mark.kind,
+            MOSAIC_CIRCLE | MOSAIC_ELLIPSE | BLUR_CIRCLE | BLUR_ELLIPSE
+        );
+        let Some(mut path) = (if is_oval {
+            PathBuilder::from_oval(rect)
+        } else {
+            Some(PathBuilder::from_rect(rect))
+        }) else {
+            return;
+        };
+        if mark.angle != 0.0 {
+            let (cx, cy) = mark.center();
+            let Some(rotated) =
+                path.transform(Transform::from_rotate_at(mark.angle.to_degrees(), cx, cy))
+            else {
+                return;
+            };
+            path = rotated;
+        }
+        target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+        if mark.preview {
+            let mut outline = Paint::default();
+            outline.set_color_rgba8(90, 175, 255, 210);
+            outline.anti_alias = true;
+            outline.blend_mode = BlendMode::SourceOver;
+            let stroke = Stroke {
+                width: 1.5,
+                line_join: LineJoin::Miter,
+                ..Stroke::default()
+            };
+            target.stroke_path(&path, &outline, &stroke, transform, None);
+        }
+        return;
+    }
+
+    let width = mark.stroke_width();
+    let Some((path, dot)) = brush_path(&mark.points, width) else {
+        return;
+    };
     if dot {
         target.fill_path(&path, &paint, FillRule::Winding, transform, None);
     } else {
@@ -1563,5 +1658,56 @@ mod tests {
             }
             assert_eq!(fast, reference, "mismatch for {width}x{height} r={radius}");
         }
+    }
+
+    #[test]
+    fn effect_shapes_render_rotate_and_hit_test_correctly() {
+        let src = source(80, 60);
+        let mut fonts = Fonts::new();
+
+        // Mosaic & blur shapes are selectable/movable while brushes are not.
+        for kind in [
+            MOSAIC_RECT,
+            MOSAIC_SQUARE,
+            MOSAIC_CIRCLE,
+            MOSAIC_ELLIPSE,
+            BLUR_RECT,
+            BLUR_SQUARE,
+            BLUR_CIRCLE,
+            BLUR_ELLIPSE,
+        ] {
+            let m = Mark::new(kind, 10.0, 10.0, [0; 4], 4);
+            assert!(m.movable());
+            assert!(is_effect(kind));
+            assert!(is_effect_shape(kind));
+            assert!(!is_brush(kind));
+        }
+        assert!(!Mark::new(MOSAIC, 10.0, 10.0, [0; 4], 4).movable());
+        assert!(!Mark::new(BLUR, 10.0, 10.0, [0; 4], 4).movable());
+
+        // Oval hit test accepts interior and rejects exterior corners.
+        let mut oval = Mark::new(MOSAIC_ELLIPSE, 10.0, 10.0, [0; 4], 4);
+        oval.update(50.0, 30.0);
+        assert!(oval.hit(30.0, 20.0, 0.0));
+        assert!(!oval.hit(10.0, 10.0, 0.0));
+
+        // Rendering mosaic ellipse fills interior pixels and keeps corners transparent.
+        oval.strength = 8;
+        let mut pm = Pixmap::new(80, 60).unwrap();
+        render_layer(&mut pm.as_mut(), (0, 0), &[oval], &src, &mut fonts).unwrap();
+        let center_a = pm.data()[(20 * 80 + 30) * 4 + 3];
+        let corner_a = pm.data()[(10 * 80 + 10) * 4 + 3];
+        assert!(center_a > 0);
+        assert_eq!(corner_a, 0);
+
+        // Rotated blur rectangle clips cleanly along rotated bounds.
+        let mut rblur = Mark::new(BLUR_RECT, 20.0, 20.0, [0; 4], 4);
+        rblur.update(60.0, 36.0);
+        rblur.strength = 6;
+        rblur.angle = std::f32::consts::FRAC_PI_4;
+        let mut pm2 = Pixmap::new(80, 60).unwrap();
+        render_layer(&mut pm2.as_mut(), (0, 0), &[rblur], &src, &mut fonts).unwrap();
+        assert!(pm2.data()[(28 * 80 + 40) * 4 + 3] > 0);
+        assert_eq!(pm2.data()[(2 * 80 + 2) * 4 + 3], 0);
     }
 }

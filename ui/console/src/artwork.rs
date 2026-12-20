@@ -85,7 +85,7 @@ pub fn tool_sample(key: &'static str, value: u32, t: Theme) -> Div {
                         paint(w, a, t.accent);
                     }
                 }
-                "mosaic" | "blur" | "blur_strength" => {
+                "mosaic" | "mosaic_strength" | "blur" | "blur_strength" => {
                     let cell = (value as f32 / 4. + 3.).clamp(3., 9.);
                     let colors = [t.accent, t.pink, t.green];
                     for i in 0..8 {
@@ -100,7 +100,11 @@ pub fn tool_sample(key: &'static str, value: u32, t: Theme) -> Div {
                                     ),
                                     rgb(colors[(i + j) % 3]),
                                 )
-                                .corner_radii(px(if key == "mosaic" { 0. } else { cell / 3. })),
+                                .corner_radii(px(if matches!(key, "mosaic" | "mosaic_strength") {
+                                    0.
+                                } else {
+                                    cell / 3.
+                                })),
                             );
                         }
                     }

@@ -9,11 +9,14 @@ use babry_hud_protocol::{
     HUD_ACTION_NONE, HUD_ACTION_NUMBER, HUD_ACTION_OCR, HUD_ACTION_OPEN, HUD_ACTION_PIN,
     HUD_ACTION_PRESET, HUD_ACTION_REDO, HUD_ACTION_SAVE, HUD_ACTION_SHAPE, HUD_ACTION_STRENGTH,
     HUD_ACTION_STRENGTH_NUMBER, HUD_ACTION_TOOL, HUD_ACTION_UNDO, HUD_ACTION_WIDTH,
-    HUD_BACKDROP_LIVE_FRAME, HUD_BACKDROP_SHM_BGRA, HUD_MENU_COLORS, HUD_MENU_EFFECTS,
+    HUD_BACKDROP_LIVE_FRAME, HUD_BACKDROP_SHM_BGRA, HUD_EFFECT_KEEP_MENU,
+    HUD_EFFECT_SHAPE_BRUSH, HUD_EFFECT_SHAPE_CIRCLE, HUD_EFFECT_SHAPE_ELLIPSE,
+    HUD_EFFECT_SHAPE_RECT, HUD_EFFECT_SHAPE_SQUARE, HUD_MENU_COLORS, HUD_MENU_EFFECTS,
     HUD_MENU_NONE, HUD_MENU_SHAPES, HUD_NOTICE_ERROR, HUD_NOTICE_SUCCESS, HUD_VERB_CLOSE,
     HUD_VERB_CUBIC_TO, HUD_VERB_LINE_TO, HUD_VERB_MOVE_TO, HUD_VERB_QUAD_TO, HudActionC,
     HudBackdropC, HudCanvasC, HudFontApiC, HudHsv, HudPathVerbC, HudPointD, HudPointF, HudRectF,
-    HudRgba, HudSizeF, HudSizeU, HudStateC, HudStrC, HudToolRangeC,
+    HudRgba, HudSizeF, HudSizeU, HudStateC, HudStrC, HudToolRangeC, hud_effect_is_blur,
+    hud_effect_pack, hud_effect_shape,
 };
 use core::ffi::c_void;
 use std::sync::OnceLock;
@@ -224,7 +227,8 @@ fn active_slot_index(tool: u8, effect: u8) -> Option<usize> {
         (1, _) => Some(5),
         (10, _) => Some(6),
         (11, _) => Some(7),
-        (8, 1) | (9, _) => Some(9),
+        (8, e) if hud_effect_is_blur(e) => Some(9),
+        (9, _) => Some(9),
         (8, _) => Some(8),
         (12, _) => Some(10),
         (7, _) => Some(11),
@@ -232,18 +236,38 @@ fn active_slot_index(tool: u8, effect: u8) -> Option<usize> {
     }
 }
 
+fn is_effect_brush(state: &HudStateC) -> bool {
+    state.tool == 8 && hud_effect_shape(state.effect) == HUD_EFFECT_SHAPE_BRUSH
+}
+
+fn is_effect_shape_mode(state: &HudStateC) -> bool {
+    state.tool == 8 && hud_effect_shape(state.effect) != HUD_EFFECT_SHAPE_BRUSH
+}
+
 fn state_value_range(state: &HudStateC) -> HudToolRangeC {
+    if is_effect_shape_mode(state) {
+        return state.blur_strength_range;
+    }
     active_slot_index(state.tool, state.effect)
         .map_or(state.tool_ranges[0], |idx| state.tool_ranges[idx])
 }
 
 fn state_value(state: &HudStateC) -> u32 {
+    if is_effect_shape_mode(state) {
+        return state.strength;
+    }
     active_slot_index(state.tool, state.effect)
         .map_or(state.tool_ranges[0].default_val, |idx| state.tool_values[idx])
 }
 
-fn state_presets(tool: u8) -> [u32; 4] {
-    if matches!(tool, 10 | 11) {
+fn state_presets(state: &HudStateC) -> [u32; 4] {
+    if is_effect_shape_mode(state) {
+        if hud_effect_is_blur(state.effect) {
+            [4, 8, 12, 18]
+        } else {
+            [6, 10, 16, 24]
+        }
+    } else if matches!(state.tool, 10 | 11) {
         [12, 18, 24, 36]
     } else {
         [2, 4, 8, 16]
@@ -376,7 +400,7 @@ fn layout_spec(state: &HudStateC, screen: (u32, u32), selection: HudRectF) -> To
     let wrapped = content_w > max_w;
     let mut height = if state.tool == 0 {
         52.0
-    } else if state.tool == 8 && state.effect == 1 {
+    } else if is_effect_brush(state) {
         136.0
     } else {
         94.0
@@ -511,12 +535,13 @@ fn controls_from(state: &HudStateC, layout: &ToolbarLayout) -> Vec<(HudRectF, Hu
         let x = layout.params_x();
         if layout.top_colors {
             let range = state_value_range(state);
-            for (i, n) in state_presets(state.tool).into_iter().enumerate() {
+            for (i, n) in state_presets(state).into_iter().enumerate() {
                 if (range.min..=range.max).contains(&n) {
                     controls.push((layout.preset(i), action_u32(HUD_ACTION_PRESET, n)));
                 }
             }
         }
+        let shape_mode = is_effect_shape_mode(state);
         controls.extend([
             (
                 HudRectF {
@@ -525,7 +550,11 @@ fn controls_from(state: &HudStateC, layout: &ToolbarLayout) -> Vec<(HudRectF, Hu
                     width: 132.0,
                     height: 28.0,
                 },
-                action_simple(HUD_ACTION_WIDTH),
+                action_simple(if shape_mode {
+                    HUD_ACTION_STRENGTH
+                } else {
+                    HUD_ACTION_WIDTH
+                }),
             ),
             (
                 HudRectF {
@@ -534,10 +563,14 @@ fn controls_from(state: &HudStateC, layout: &ToolbarLayout) -> Vec<(HudRectF, Hu
                     width: 48.0,
                     height: 28.0,
                 },
-                action_simple(HUD_ACTION_NUMBER),
+                action_simple(if shape_mode {
+                    HUD_ACTION_STRENGTH_NUMBER
+                } else {
+                    HUD_ACTION_NUMBER
+                }),
             ),
         ]);
-        if state.tool == 8 && state.effect == 1 {
+        if is_effect_brush(state) {
             let sy = layout.params_y() + if b.width < 464. { 84. } else { 42. };
             controls.push((
                 HudRectF {
@@ -571,6 +604,25 @@ fn menu_item_box(b: HudRectF, index: usize) -> HudRectF {
     }
 }
 
+fn effect_tab_box(b: HudRectF, blur: bool) -> HudRectF {
+    let inner_w = (b.width - 14.0 - 4.0) * 0.5;
+    HudRectF {
+        x: b.x + 7.0 + if blur { inner_w + 4.0 } else { 0.0 },
+        y: b.y + 7.0,
+        width: inner_w,
+        height: 32.0,
+    }
+}
+
+fn effect_shape_box(b: HudRectF, index: usize) -> HudRectF {
+    HudRectF {
+        x: b.x + 7.0,
+        y: b.y + 51.0 + index as f32 * 36.0,
+        width: b.width - 14.0,
+        height: 36.0,
+    }
+}
+
 fn menu_box_impl(
     state: &HudStateC,
     screen: (u32, u32),
@@ -581,7 +633,7 @@ fn menu_box_impl(
     let toolbar = layout.bounds;
     let (anchor_x, anchor_y, width, height) = match menu {
         HUD_MENU_SHAPES => (layout.shapes_anchor, toolbar.y + 9.0, 160.0, 194.0),
-        HUD_MENU_EFFECTS => (layout.effects_anchor, toolbar.y + 9.0, 160.0, 86.0),
+        HUD_MENU_EFFECTS => (layout.effects_anchor, toolbar.y + 9.0, 176.0, 238.0),
         HUD_MENU_COLORS => {
             let anchor = layout.color_box(QUICK_COLORS.len());
             return color_paint::bounds(toolbar, anchor, screen, state.grid);
@@ -629,20 +681,39 @@ fn hit_impl(
             if menu == HUD_MENU_COLORS {
                 return Some(color_paint::hit(state, bounds, p));
             }
-            let items: &[HudActionC] = if menu == HUD_MENU_SHAPES {
-                &[
-                    action_u32(HUD_ACTION_SHAPE, 2),
-                    action_u32(HUD_ACTION_SHAPE, 14),
-                    action_u32(HUD_ACTION_SHAPE, 13),
-                    action_u32(HUD_ACTION_SHAPE, 4),
-                    action_u32(HUD_ACTION_SHAPE, 5),
+            if menu == HUD_MENU_EFFECTS {
+                let shape = hud_effect_shape(state.effect);
+                let is_blur = hud_effect_is_blur(state.effect);
+                for blur in [false, true] {
+                    if effect_tab_box(bounds, blur).contains(p) {
+                        let packed = hud_effect_pack(blur, shape) | HUD_EFFECT_KEEP_MENU;
+                        return Some(action_u32(HUD_ACTION_EFFECT, u32::from(packed)));
+                    }
+                }
+                for (index, s) in [
+                    HUD_EFFECT_SHAPE_BRUSH,
+                    HUD_EFFECT_SHAPE_RECT,
+                    HUD_EFFECT_SHAPE_SQUARE,
+                    HUD_EFFECT_SHAPE_CIRCLE,
+                    HUD_EFFECT_SHAPE_ELLIPSE,
                 ]
-            } else {
-                &[
-                    action_u32(HUD_ACTION_EFFECT, 0),
-                    action_u32(HUD_ACTION_EFFECT, 1),
-                ]
-            };
+                .into_iter()
+                .enumerate()
+                {
+                    if effect_shape_box(bounds, index).contains(p) {
+                        let packed = hud_effect_pack(is_blur, s);
+                        return Some(action_u32(HUD_ACTION_EFFECT, u32::from(packed)));
+                    }
+                }
+                return Some(action_simple(HUD_ACTION_BLANK));
+            }
+            let items: &[HudActionC] = &[
+                action_u32(HUD_ACTION_SHAPE, 2),
+                action_u32(HUD_ACTION_SHAPE, 14),
+                action_u32(HUD_ACTION_SHAPE, 13),
+                action_u32(HUD_ACTION_SHAPE, 4),
+                action_u32(HUD_ACTION_SHAPE, 5),
+            ];
             for (index, action) in items.iter().enumerate() {
                 if menu_item_box(bounds, index).contains(p) {
                     return Some(*action);
@@ -677,7 +748,7 @@ fn slider_value_impl(
     } else {
         state_value_range(state)
     };
-    let (x, w) = if strength {
+    let (x, w) = if strength && !is_effect_shape_mode(state) {
         (b.x + 65.0, (b.width - 140.0).max(1.0))
     } else {
         (layout.params_x() + 48.0, 132.0)
@@ -2197,7 +2268,7 @@ extern "C" fn v1_draw_toolbar(
                 5 => "shape-arrow",
                 _ => slot.icon,
             },
-            (HUD_ACTION_TOOL, 8) if state.effect == 1 => "blur",
+            (HUD_ACTION_TOOL, 8) if hud_effect_is_blur(state.effect) => "blur",
             (HUD_ACTION_LONGSHOT, _) if state.longshot => "longshot-stop",
             (HUD_ACTION_LONGSHOT, _) if state.trim_state != 0 => "crop",
             _ => slot.icon,
@@ -2256,9 +2327,13 @@ extern "C" fn v1_draw_toolbar(
             1.0,
         );
         let y = layout.params_y();
+        let shape_mode = is_effect_shape_mode(state);
+        let is_blur = hud_effect_is_blur(state.effect);
         p.text(
             fonts_ref,
-            if matches!(state.tool, 10 | 11) {
+            if shape_mode {
+                if is_blur { "模糊度" } else { "块大小" }
+            } else if matches!(state.tool, 10 | 11) {
                 "字号"
             } else {
                 "粗细"
@@ -2272,7 +2347,7 @@ extern "C" fn v1_draw_toolbar(
         let current_val = state_value(state);
         let pointer = (state.pointer.x, state.pointer.y);
         if layout.top_colors {
-            for (i, n) in state_presets(state.tool).into_iter().enumerate() {
+            for (i, n) in state_presets(state).into_iter().enumerate() {
                 let r = layout.preset(i);
                 let active = current_val == n;
                 let enabled = (range.min..=range.max).contains(&n);
@@ -2304,7 +2379,8 @@ extern "C" fn v1_draw_toolbar(
             &pal,
         );
         let num_text = unsafe { state.number_input_text.as_str() };
-        let value = if state.number_input_active == 1 {
+        let input_slot = if shape_mode { 2 } else { 1 };
+        let value = if state.number_input_active == input_slot {
             num_text.to_owned()
         } else {
             current_val.to_string()
@@ -2319,10 +2395,12 @@ extern "C" fn v1_draw_toolbar(
                 height: 28.0,
             },
             &value,
-            state.number_input_active == 1,
+            state.number_input_active == input_slot,
             &pal,
         );
-        p.text(fonts_ref, "px", x + 242.0, y + 7.0, 11.0, pal.muted);
+        if !(shape_mode && is_blur) {
+            p.text(fonts_ref, "px", x + 242.0, y + 7.0, 11.0, pal.muted);
+        }
         p.line(
             (x + 268.0, y + 4.0),
             (x + 268.0, y + 24.0),
@@ -2335,8 +2413,16 @@ extern "C" fn v1_draw_toolbar(
             4 => "直线".into(),
             5 => "箭头".into(),
             7 => "荧光笔".into(),
-            8 if state.effect == 1 => "高斯模糊".into(),
-            8 => "马赛克".into(),
+            8 => {
+                let eff = if is_blur { "高斯模糊" } else { "马赛克" };
+                match hud_effect_shape(state.effect) {
+                    HUD_EFFECT_SHAPE_RECT => format!("{eff} · 矩形"),
+                    HUD_EFFECT_SHAPE_SQUARE => format!("{eff} · 方形"),
+                    HUD_EFFECT_SHAPE_CIRCLE => format!("{eff} · 圆形"),
+                    HUD_EFFECT_SHAPE_ELLIPSE => format!("{eff} · 椭圆"),
+                    _ => eff.into(),
+                }
+            }
             10 => "文字".into(),
             11 => format!("下一个：{}", state.next_number),
             12 => "橡皮擦".into(),
@@ -2398,9 +2484,16 @@ extern "C" fn v1_draw_toolbar(
                 pal.muted,
             );
         }
-        if state.tool == 8 && state.effect == 1 {
+        if is_effect_brush(state) {
             let y = layout.params_y() + if b.width < 464. { 84. } else { 42. };
-            p.text(fonts_ref, "模糊度", b.x + 12.0, y + 6.0, 11.5, pal.muted);
+            p.text(
+                fonts_ref,
+                if is_blur { "模糊度" } else { "块大小" },
+                b.x + 12.0,
+                y + 6.0,
+                11.5,
+                pal.muted,
+            );
             let s_range = state.blur_strength_range;
             draw_slider(
                 &mut p,
@@ -2467,22 +2560,79 @@ extern "C" fn v1_draw_menu(
     );
     if menu == HUD_MENU_COLORS {
         color_paint::draw(&mut p, m, state, &pal, fonts_ref);
+    } else if menu == HUD_MENU_EFFECTS {
+        let pointer = (state.pointer.x, state.pointer.y);
+        let is_blur = hud_effect_is_blur(state.effect);
+        let active_shape = hud_effect_shape(state.effect);
+        for (blur, label) in [(false, "马赛克"), (true, "高斯模糊")] {
+            let r = effect_tab_box(m, blur);
+            let selected = is_blur == blur;
+            if r.contains(pointer) && !selected {
+                p.rect(r, 8.0, pal.menu_item_hover);
+            } else if selected {
+                p.gradient(r, 8.0, &[pal.menu_selected_top, pal.menu_selected_bottom]);
+                p.border(r.inset(0.5), 7.5, pal.menu_selected_border, 0.8);
+            }
+            let lw = font_measure(fonts_ref, label, 11.5, r.width);
+            p.text(
+                fonts_ref,
+                label,
+                r.x + (r.width - lw) * 0.5,
+                r.y + 8.5,
+                11.5,
+                if selected { pal.active_ink } else { pal.ink },
+            );
+        }
+        p.line(
+            (m.x + 10.0, m.y + 45.0),
+            (m.x + m.width - 10.0, m.y + 45.0),
+            pal.divider,
+            1.0,
+        );
+        let shapes = [
+            ("画笔", "pen", HUD_EFFECT_SHAPE_BRUSH),
+            ("矩形", "shape-rectangle", HUD_EFFECT_SHAPE_RECT),
+            ("方形", "shape-square", HUD_EFFECT_SHAPE_SQUARE),
+            ("圆形", "shape-circle", HUD_EFFECT_SHAPE_CIRCLE),
+            ("椭圆", "shape-ellipse", HUD_EFFECT_SHAPE_ELLIPSE),
+        ];
+        for (i, (label, icon, shape_id)) in shapes.into_iter().enumerate() {
+            let r = effect_shape_box(m, i);
+            let selected = active_shape == shape_id;
+            if r.contains(pointer) {
+                p.rect(r, 9.0, pal.menu_item_hover);
+            } else if selected {
+                p.gradient(r, 9.0, &[pal.menu_selected_top, pal.menu_selected_bottom]);
+                p.border(r.inset(0.5), 8.5, pal.menu_selected_border, 0.8);
+            }
+            p.icon(
+                icon,
+                HudRectF {
+                    x: r.x + 10.0,
+                    y: r.y + 9.0,
+                    width: 18.0,
+                    height: 18.0,
+                },
+                if selected { pal.active_ink } else { pal.ink },
+            );
+            p.text(
+                fonts_ref,
+                label,
+                r.x + 40.0,
+                r.y + 9.0,
+                12.0,
+                if selected { pal.active_ink } else { pal.ink },
+            );
+        }
     } else {
         let pointer = (state.pointer.x, state.pointer.y);
-        let items: &[(&str, &str, bool)] = if menu == HUD_MENU_SHAPES {
-            &[
-                ("矩形", "shape-rectangle", state.shape == 2),
-                ("圆形", "shape-circle", state.shape == 14),
-                ("方形", "shape-square", state.shape == 13),
-                ("直线", "shape-line", state.shape == 4),
-                ("箭头", "shape-arrow", state.shape == 5),
-            ]
-        } else {
-            &[
-                ("马赛克", "effects", state.effect == 0),
-                ("高斯模糊", "blur", state.effect == 1),
-            ]
-        };
+        let items: &[(&str, &str, bool)] = &[
+            ("矩形", "shape-rectangle", state.shape == 2),
+            ("圆形", "shape-circle", state.shape == 14),
+            ("方形", "shape-square", state.shape == 13),
+            ("直线", "shape-line", state.shape == 4),
+            ("箭头", "shape-arrow", state.shape == 5),
+        ];
         for (i, (label, icon, selected)) in items.iter().enumerate() {
             let r = menu_item_box(m, i);
             if r.contains(pointer) {

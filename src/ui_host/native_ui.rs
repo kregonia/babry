@@ -216,7 +216,7 @@ impl ToolSlot {
             (1, _) => Some(Self::Pen),
             (10, _) => Some(Self::Text),
             (11, _) => Some(Self::Number),
-            (8, 1) | (9, _) => Some(Self::Blur),
+            (8, e) if babry_hud_protocol::hud_effect_is_blur(e) => Some(Self::Blur),
             (8, _) => Some(Self::Mosaic),
             (12, _) => Some(Self::Eraser),
             (7, _) => Some(Self::Highlighter),
@@ -268,6 +268,7 @@ pub struct EditorUi {
     pub picker: Picker,
     pub tools: ToolsConfig,
     pub tool_values: [u32; 12],
+    pub mosaic_strength: u32,
     pub strength: u32,
     pub next_number: u32,
     pub toolbar_position: Option<(f32, f32)>,
@@ -310,6 +311,7 @@ impl EditorUi {
             picker: Picker::default(),
             tools,
             tool_values: default_tool_values(&tools),
+            mosaic_strength: tools.mosaic_strength.default,
             strength: tools.blur_strength.default,
             next_number: 1,
             toolbar_position: None,
@@ -357,12 +359,36 @@ impl EditorUi {
         }
     }
 
+    pub fn effect_is_blur(&self) -> bool {
+        babry_hud_protocol::hud_effect_is_blur(self.effect)
+    }
+
+    pub fn effect_shape(&self) -> u8 {
+        babry_hud_protocol::hud_effect_shape(self.effect)
+    }
+
+    pub fn active_strength(&self) -> u32 {
+        if self.tool == 8 && !self.effect_is_blur() {
+            self.mosaic_strength
+        } else {
+            self.strength
+        }
+    }
+
     pub fn strength_range(&self) -> ToolSizeConfig {
-        self.tools.blur_strength
+        if self.tool == 8 && !self.effect_is_blur() {
+            self.tools.mosaic_strength
+        } else {
+            self.tools.blur_strength
+        }
     }
 
     pub fn set_strength(&mut self, value: u32) {
-        self.strength = self.tools.blur_strength.clamp(value);
+        if self.tool == 8 && !self.effect_is_blur() {
+            self.mosaic_strength = self.tools.mosaic_strength.clamp(value);
+        } else {
+            self.strength = self.tools.blur_strength.clamp(value);
+        }
     }
 
     pub fn set_notice(
@@ -1077,6 +1103,7 @@ mod shape_menu_tests {
             eraser: ToolSizeConfig::new(8, 128, 32),
             text: ToolSizeConfig::new(10, 96, 30),
             blur_strength: ToolSizeConfig::new(2, 40, 14),
+            mosaic_strength: ToolSizeConfig::new(4, 48, 12),
             ..ToolsConfig::default()
         };
 
@@ -1106,6 +1133,19 @@ mod shape_menu_tests {
         assert_eq!(ui.strength, 40);
         ui.set_strength(1);
         assert_eq!(ui.strength, 2);
+
+        // Mosaic & blur strength are stored and clamped independently when tool == 8.
+        ui.tool = 8;
+        ui.effect = babry_hud_protocol::hud_effect_pack(false, babry_hud_protocol::HUD_EFFECT_SHAPE_RECT);
+        assert_eq!(ui.active_strength(), 12);
+        ui.set_strength(99);
+        assert_eq!(ui.mosaic_strength, 48);
+        assert_eq!(ui.strength, 2);
+        ui.effect = babry_hud_protocol::hud_effect_pack(true, babry_hud_protocol::HUD_EFFECT_SHAPE_ELLIPSE);
+        assert_eq!(ui.active_strength(), 2);
+        ui.set_strength(25);
+        assert_eq!(ui.strength, 25);
+        assert_eq!(ui.mosaic_strength, 48);
     }
 
     #[test]

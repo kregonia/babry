@@ -28,6 +28,7 @@ tools!(
     (text, "文字"),
     (number, "序号"),
     (mosaic, "马赛克"),
+    (mosaic_strength, "马赛克块"),
     (blur, "模糊"),
     (blur_strength, "模糊度"),
     (eraser, "橡皮擦")

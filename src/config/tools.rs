@@ -59,6 +59,7 @@ pub struct ToolsConfig {
     pub text: ToolSizeConfig,
     pub number: ToolSizeConfig,
     pub mosaic: ToolSizeConfig,
+    pub mosaic_strength: ToolSizeConfig,
     pub blur: ToolSizeConfig,
     pub blur_strength: ToolSizeConfig,
     pub eraser: ToolSizeConfig,
@@ -79,6 +80,7 @@ impl Default for ToolsConfig {
             text,
             number: text,
             mosaic: stroke,
+            mosaic_strength: ToolSizeConfig::new(4, 32, 8),
             blur: stroke,
             blur_strength: ToolSizeConfig::new(1, 20, 8),
             eraser: stroke,
@@ -234,7 +236,7 @@ fn read_tools_config(path: Option<&Path>) -> Result<ToolsConfig, String> {
 }
 
 pub(super) fn parse_tools_config(path: &Path, table: &toml::Table) -> Result<ToolsConfig, String> {
-    const VALID_TOOLS: [&str; 14] = [
+    const VALID_TOOLS: [&str; 15] = [
         "shape",
         "rectangle",
         "square",
@@ -245,6 +247,7 @@ pub(super) fn parse_tools_config(path: &Path, table: &toml::Table) -> Result<Too
         "text",
         "number",
         "mosaic",
+        "mosaic_strength",
         "blur",
         "blur_strength",
         "eraser",
@@ -294,7 +297,7 @@ pub(super) fn parse_tools_config(path: &Path, table: &toml::Table) -> Result<Too
         config.arrow = shape_base;
     }
 
-    let slots: [(&str, &mut ToolSizeConfig); 11] = [
+    let slots: [(&str, &mut ToolSizeConfig); 10] = [
         ("rectangle", &mut config.rectangle),
         ("square", &mut config.square),
         ("circle", &mut config.circle),
@@ -303,7 +306,6 @@ pub(super) fn parse_tools_config(path: &Path, table: &toml::Table) -> Result<Too
         ("pen", &mut config.pen),
         ("text", &mut config.text),
         ("number", &mut config.number),
-        ("mosaic", &mut config.mosaic),
         ("eraser", &mut config.eraser),
         ("highlighter", &mut config.highlighter),
     ];
@@ -319,6 +321,37 @@ pub(super) fn parse_tools_config(path: &Path, table: &toml::Table) -> Result<Too
                 &STD_KEYS,
             )?;
         }
+    }
+    if let Some(sub) = tool_subtable(tools_table, path, "mosaic")? {
+        config.mosaic = parse_tool_range(
+            sub,
+            path,
+            "mosaic",
+            config.mosaic,
+            ("min", "max", "default"),
+            MAX_TOOL_PIXEL,
+            &BLUR_KEYS,
+        )?;
+        config.mosaic_strength = parse_tool_range(
+            sub,
+            path,
+            "mosaic",
+            config.mosaic_strength,
+            ("strength_min", "strength_max", "strength_default"),
+            MAX_BLUR_STRENGTH,
+            &BLUR_KEYS,
+        )?;
+    }
+    if let Some(sub) = tool_subtable(tools_table, path, "mosaic_strength")? {
+        config.mosaic_strength = parse_tool_range(
+            sub,
+            path,
+            "mosaic_strength",
+            config.mosaic_strength,
+            ("min", "max", "default"),
+            MAX_BLUR_STRENGTH,
+            &STD_KEYS,
+        )?;
     }
     if let Some(sub) = tool_subtable(tools_table, path, "blur")? {
         config.blur = parse_tool_range(
@@ -495,10 +528,21 @@ default = 6
         assert_eq!(parsed.text, ToolSizeConfig::new(8, 120, 28));
         assert_eq!(parsed.number, ToolSizeConfig::new(10, 48, 20));
         assert_eq!(parsed.mosaic, ToolSizeConfig::new(1, 160, 16));
+        assert_eq!(parsed.mosaic_strength, ToolSizeConfig::new(4, 32, 8));
         assert_eq!(parsed.blur, ToolSizeConfig::new(6, 180, 24));
         assert_eq!(parsed.blur_strength, ToolSizeConfig::new(2, 30, 12));
         assert_eq!(parsed.eraser, ToolSizeConfig::new(1, 200, 24));
         assert_eq!(parsed.highlighter, ToolSizeConfig::new(2, 20, 6));
+
+        // Standalone [tools.mosaic_strength] overrides [tools.mosaic] strength_* keys.
+        fs::write(
+            &config_path,
+            "[tools.mosaic]\nstrength_min = 6\nstrength_max = 28\nstrength_default = 12\n\
+             [tools.mosaic_strength]\nmin = 4\nmax = 40\ndefault = 16\n",
+        )
+        .unwrap();
+        let ms = read_tools_config(Some(&config_path)).unwrap();
+        assert_eq!(ms.mosaic_strength, ToolSizeConfig::new(4, 40, 16));
 
         for invalid in [
             "tools = 1",
@@ -509,6 +553,8 @@ default = 6
             "[tools.pen]\nmin = 20\nmax = 10",
             "[tools.pen]\nmin = 4\nmax = 20\ndefault = 2",
             "[tools.pen]\nmin = 4\nmax = 20\ndefault = 25",
+            "[tools.mosaic]\nstrength_max = 100",
+            "[tools.mosaic_strength]\nmin = 20\nmax = 10",
             "[tools.blur]\nstrength_max = 100",
             "[tools.blur]\nstrength_min = 10\nstrength_max = 5",
         ] {

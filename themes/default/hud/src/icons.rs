@@ -28,6 +28,13 @@ pub fn definitions() -> Vec<Icon> {
         ),
         Icon::new("shape-circle", &[IconShape::Circle(12.0, 12.0, 7.6, 1.85)]),
         Icon::new(
+            "shape-ellipse",
+            &[IconShape::Path(
+                "M3.5 12C3.5 8.9 7.3 6.4 12 6.4C16.7 6.4 20.5 8.9 20.5 12C20.5 15.1 16.7 17.6 12 17.6C7.3 17.6 3.5 15.1 3.5 12Z",
+                1.85,
+            )],
+        ),
+        Icon::new(
             "shape-square",
             &[IconShape::Rect(4.5, 4.5, 15.0, 15.0, 2.2, 1.85)],
         ),
