@@ -289,6 +289,25 @@ struct Slot {
     chevron: Option<(HudRectF, u8)>,
 }
 
+const SCREEN_MARGIN: f32 = 4.0;
+const TOOL_ROW_HEIGHT: f32 = 36.0;
+const PARAM_ROW_HEIGHT: f32 = 34.0;
+const STRENGTH_ROW_HEIGHT: f32 = 32.0;
+const COMPACT_SLIDER_X: f32 = 42.0;
+const SLIDER_WIDTH: f32 = 120.0;
+const NUMBER_GAP: f32 = 8.0;
+const NUMBER_WIDTH: f32 = 42.0;
+
+// 紧凑布局中，颜色组跟在数值框后面，保留原有的组间距。
+const COLOR_GROUP_GAP: f32 = 40.0;
+const COMPACT_COLOR_X: f32 =
+    COMPACT_SLIDER_X + SLIDER_WIDTH + NUMBER_GAP + NUMBER_WIDTH + COLOR_GROUP_GAP;
+const TOP_COLOR_STEP: f32 = 26.0;
+const COMPACT_COLOR_STEP: f32 = 25.0;
+const COLOR_COUNT: usize = QUICK_COLORS.len() + 1;
+const COMPACT_COLORS_WIDTH: f32 = COMPACT_COLOR_STEP * COLOR_COUNT as f32;
+const COLOR_HEIGHT: f32 = 28.0;
+
 struct Layout {
     bounds: HudRectF,
     grip: HudRectF,
@@ -297,38 +316,54 @@ struct Layout {
     shapes_anchor: f32,
     effects_anchor: f32,
     top_colors: bool,
-    wrapped: bool,
+    colors_below: bool,
+    main_height: f32,
 }
 
 impl Layout {
-    fn main_row_h(&self) -> f32 {
-        36.0 + if self.wrapped { 36.0 } else { 0.0 }
-    }
-
     fn params_y(&self) -> f32 {
-        self.bounds.y + self.main_row_h()
+        self.bounds.y + self.main_height
     }
 
     fn color_box(&self, idx: usize) -> HudRectF {
+        let inset = (PARAM_ROW_HEIGHT - COLOR_HEIGHT) * 0.5;
         let (x, y, step) = if self.top_colors {
-            (self.dividers[0] + 5.0, self.bounds.y + 4.0, 26.0)
+            (
+                self.dividers[0] + 5.0,
+                self.bounds.y + (TOOL_ROW_HEIGHT - COLOR_HEIGHT) * 0.5,
+                TOP_COLOR_STEP,
+            )
+        } else if self.colors_below {
+            // 从底部定位，给马赛克和模糊画笔的第二行强度控件留出空间。
+            let row_y = self.bounds.y + self.bounds.height - PARAM_ROW_HEIGHT;
+            (
+                self.bounds.x + (self.bounds.width - COMPACT_COLORS_WIDTH) * 0.5,
+                row_y + inset,
+                COMPACT_COLOR_STEP,
+            )
         } else {
-            (self.bounds.x + 252.0, self.params_y() + 4.0, 25.0)
+            // 与参数同排时保留顶部分隔线下方的 1 px 偏移。
+            (
+                self.bounds.x + COMPACT_COLOR_X,
+                self.params_y() + inset + 1.0,
+                COMPACT_COLOR_STEP,
+            )
         };
         HudRectF {
             x: x + idx as f32 * step,
             y,
             width: step,
-            height: 28.0,
+            height: COLOR_HEIGHT,
         }
     }
 
     fn preset_box(&self, i: usize) -> HudRectF {
+        let slider = slider_rect(self, false);
         HudRectF {
             x: self.bounds.x + 10.0 + 25.0 * i as f32,
-            y: self.params_y() + 5.0,
+            y: slider.y,
             width: 23.0,
-            height: 24.0,
+            height: slider.height,
         }
     }
 }
@@ -387,18 +422,25 @@ fn compute_layout(state: &HudStateC, screen: (u32, u32), sel: HudRectF) -> Layou
     }
     content_w += pad_x;
 
-    let max_w = (screen.0 as f32 - 8.0).max(1.0);
-    let palette_w = 26.0 * (QUICK_COLORS.len() + 1) as f32 + div_w + 2.0;
+    let max_w = (screen.0 as f32 - 2.0 * SCREEN_MARGIN).max(1.0);
+    let palette_w = TOP_COLOR_STEP * COLOR_COUNT as f32 + div_w + 2.0;
     let top_colors = content_w + palette_w <= max_w;
     let width = (content_w + if top_colors { palette_w } else { 0.0 })
         .max(440.0)
         .min(max_w);
     let wrapped = content_w > max_w;
-    let mut height = 36.0 + if wrapped { 36.0 } else { 0.0 };
+    // 按整组点击区域（含调色板）判断能否放入参数行，定位工具栏前计入换行高度。
+    let colors_below =
+        state.tool != 0 && !top_colors && width < COMPACT_COLOR_X + COMPACT_COLORS_WIDTH;
+    let main_height = TOOL_ROW_HEIGHT * if wrapped { 2.0 } else { 1.0 };
+    let mut height = main_height;
     if state.tool != 0 {
-        height += 34.0;
+        height += PARAM_ROW_HEIGHT;
         if is_effect_brush(state) {
-            height += 32.0;
+            height += STRENGTH_ROW_HEIGHT;
+        }
+        if colors_below {
+            height += PARAM_ROW_HEIGHT;
         }
     }
 
@@ -408,31 +450,27 @@ fn compute_layout(state: &HudStateC, screen: (u32, u32), sel: HudRectF) -> Layou
         // Snipaste 风格：默认紧贴选区右下角外侧。
         let below = sel.y + sel.height + 6.0;
         let above = sel.y - height - 6.0;
-        let y = if below + height + 4.0 <= screen.1 as f32 {
+        let y = if below + height + SCREEN_MARGIN <= screen.1 as f32 {
             below
-        } else if above >= 4.0 {
+        } else if above >= SCREEN_MARGIN {
             above
         } else {
-            (sel.y + sel.height - height - 6.0).max(4.0)
+            sel.y + sel.height - height - 6.0
         };
         (sel.x + sel.width - width, y)
     };
+    let max_x = (screen.0 as f32 - width - SCREEN_MARGIN).max(SCREEN_MARGIN);
+    let max_y = (screen.1 as f32 - height - SCREEN_MARGIN).max(SCREEN_MARGIN);
     let bounds = HudRectF {
-        x: snap(
-            raw_x.clamp(4.0, (screen.0 as f32 - width - 4.0).max(4.0)),
-            state.grid,
-        ),
-        y: snap(
-            raw_y.clamp(4.0, (screen.1 as f32 - height - 4.0).max(4.0)),
-            state.grid,
-        ),
+        x: snap(raw_x.clamp(SCREEN_MARGIN, max_x), state.grid),
+        y: snap(raw_y.clamp(SCREEN_MARGIN, max_y), state.grid),
         width,
         height,
     };
 
     let grip = HudRectF {
         x: bounds.x + pad_x,
-        y: bounds.y + 4.0,
+        y: bounds.y + (TOOL_ROW_HEIGHT - btn) * 0.5,
         width: grip_w,
         height: btn,
     };
@@ -479,7 +517,7 @@ fn compute_layout(state: &HudStateC, screen: (u32, u32), sel: HudRectF) -> Layou
             }
             None if wrapped && row_y == grip.y => {
                 cursor = bounds.x + pad_x;
-                row_y += 36.0;
+                row_y += TOOL_ROW_HEIGHT;
             }
             None => {
                 dividers.push(cursor + div_w * 0.5);
@@ -501,41 +539,43 @@ fn compute_layout(state: &HudStateC, screen: (u32, u32), sel: HudRectF) -> Layou
         shapes_anchor,
         effects_anchor,
         top_colors,
-        wrapped,
+        colors_below,
+        main_height,
     }
 }
 
 fn slider_rect(layout: &Layout, strength: bool) -> HudRectF {
     let b = layout.bounds;
-    if strength {
-        HudRectF {
-            x: b.x + 56.0,
-            y: layout.params_y() + 37.0,
-            width: (b.width - 118.0).max(40.0),
-            height: 24.0,
-        }
+    let height = 24.0;
+    let (x, y, width) = if strength {
+        let x = 56.0;
+        let available = b.width - x - NUMBER_GAP - NUMBER_WIDTH - 12.0;
+        let bottom = layout.params_y() + PARAM_ROW_HEIGHT + STRENGTH_ROW_HEIGHT;
+        (x, bottom - height - 5.0, available.max(40.0))
     } else {
-        let sx = if layout.top_colors {
-            b.x + 118.0
+        let x = if layout.top_colors {
+            118.0
         } else {
-            b.x + 42.0
+            COMPACT_SLIDER_X
         };
-        HudRectF {
-            x: sx,
-            y: layout.params_y() + 5.0,
-            width: 120.0,
-            height: 24.0,
-        }
+        let y = layout.params_y() + (PARAM_ROW_HEIGHT - height) * 0.5;
+        (x, y, SLIDER_WIDTH)
+    };
+    HudRectF {
+        x: b.x + x,
+        y,
+        width,
+        height,
     }
 }
 
 fn number_rect(layout: &Layout, strength: bool) -> HudRectF {
     let s = slider_rect(layout, strength);
     HudRectF {
-        x: s.x + s.width + 8.0,
+        x: s.x + s.width + NUMBER_GAP,
         y: s.y,
-        width: 42.0,
-        height: 24.0,
+        width: NUMBER_WIDTH,
+        height: s.height,
     }
 }
 
@@ -646,6 +686,7 @@ fn effect_shape_box(b: HudRectF, i: usize) -> HudRectF {
 }
 
 fn menu_box_impl(state: &HudStateC, screen: (u32, u32), sel: HudRectF, menu: u8) -> HudRectF {
+    const GAP: f32 = 2.0;
     let layout = compute_layout(state, screen, sel);
     let bar = layout.bounds;
     let (ax, w, h) = match menu {
@@ -653,19 +694,36 @@ fn menu_box_impl(state: &HudStateC, screen: (u32, u32), sel: HudRectF, menu: u8)
         HUD_MENU_EFFECTS => (layout.effects_anchor, 158.0, 186.0),
         HUD_MENU_COLORS => {
             let anchor = layout.color_box(QUICK_COLORS.len());
-            (anchor.x + anchor.width * 0.5 - 149.0, 298.0, 248.0)
+            let width = 298.0;
+            (anchor.x + (anchor.width - width) * 0.5, width, 248.0)
         }
         _ => return HudRectF::default(),
     };
-    let above = bar.y - h - 2.0;
-    let y = if above >= 4.0 {
-        above
+    let above = bar.y - h - GAP;
+    let below = bar.y + bar.height + GAP;
+    let max_y = (screen.1 as f32 - h - SCREEN_MARGIN).max(SCREEN_MARGIN);
+    let y = if above >= SCREEN_MARGIN {
+        snap(above, state.grid)
+    } else if menu != HUD_MENU_COLORS || below <= max_y {
+        snap(below.min(max_y), state.grid)
     } else {
-        (bar.y + bar.height + 2.0).min((screen.1 as f32 - h - 4.0).max(4.0))
+        // 上下都放不下时，优先保留再次点击调色板按钮的空间，再尽量少遮挡工具栏。
+        // 两个候选位置的横向范围相同，只需比较对齐网格后的纵向重叠。
+        let anchor = layout.color_box(QUICK_COLORS.len());
+        let overlap = |y: f32, r: HudRectF| ((y + h).min(r.y + r.height) - y.max(r.y)).max(0.0);
+        let score = |y| (overlap(y, anchor), overlap(y, bar));
+        let top = snap(SCREEN_MARGIN, state.grid);
+        let bottom = snap(max_y, state.grid);
+        if score(top) <= score(bottom) {
+            top
+        } else {
+            bottom
+        }
     };
+    let max_x = (screen.0 as f32 - w - SCREEN_MARGIN).max(SCREEN_MARGIN);
     HudRectF {
-        x: snap(ax.clamp(4.0, (screen.0 as f32 - w - 4.0).max(4.0)), state.grid),
-        y: snap(y, state.grid),
+        x: snap(ax.clamp(SCREEN_MARGIN, max_x), state.grid),
+        y,
         width: w,
         height: h,
     }
@@ -1818,7 +1876,7 @@ extern "C" fn s_draw_toolbar(
     }
 
     if st.tool != 0 {
-        let py = layout.params_y();
+        let slider = slider_rect(&layout, false);
         let range = value_range(st);
         let val = current_value(st);
         let shape_mode = is_effect_shape_mode(st);
@@ -1853,14 +1911,14 @@ extern "C" fn s_draw_toolbar(
                     "粗细"
                 },
                 b.x + 10.0,
-                py + 10.0,
+                slider.y + 5.0,
                 11.5,
                 pal.muted,
             );
         }
         draw_slider(
             &mut p,
-            slider_rect(&layout, false),
+            slider,
             val as f32,
             range.min as f32,
             range.max as f32,
@@ -2497,8 +2555,7 @@ mod tests {
         assert!(buf[corner + 2] > buf[corner]);
     }
 
-    #[test]
-    fn snipaste_effects_menu_and_shape_strength_controls() {
+    fn toolbar_state(tool: u8) -> HudStateC {
         let range = HudToolRangeC {
             min: 1,
             max: 64,
@@ -2509,13 +2566,13 @@ mod tests {
             max: 32,
             default_val: 8,
         };
-        let make_state = |effect: u8, menu: u8| HudStateC {
+        HudStateC {
             editing: true,
             dark: false,
-            tool: 8,
+            tool,
             shape: 2,
-            effect,
-            menu,
+            effect: 0,
+            menu: HUD_MENU_NONE,
             ocr_enabled: false,
             ocr_busy: false,
             longshot: false,
@@ -2541,6 +2598,15 @@ mod tests {
             picker_recent_ptr: core::ptr::null(),
             picker_recent_len: 0,
             picker_hsv: HudHsv::default(),
+        }
+    }
+
+    #[test]
+    fn snipaste_effects_menu_and_shape_strength_controls() {
+        let make_state = |effect, menu| HudStateC {
+            effect,
+            menu,
+            ..toolbar_state(8)
         };
         let screen = (1280, 720);
         let sel = HudRectF {
@@ -2650,5 +2716,185 @@ mod tests {
             .kind,
             HUD_ACTION_STRENGTH_NUMBER
         );
+    }
+
+    #[test]
+    fn compact_colors_wrap_only_when_the_full_row_does_not_fit() {
+        for width in [320, 360, 386, 400, 409, 410, 420, 640] {
+            let screen = (width, 640);
+            let sel = HudRectF {
+                width: width as f32,
+                height: 640.0,
+                ..HudRectF::default()
+            };
+            for ocr_enabled in [false, true] {
+                let st = HudStateC {
+                    ocr_enabled,
+                    ..toolbar_state(1)
+                };
+                let layout = compute_layout(&st, screen, sel);
+                let b = layout.bounds;
+                let first = layout.color_box(0);
+                let more = layout.color_box(QUICK_COLORS.len());
+                let number = number_rect(&layout, false);
+                assert_eq!((more.width, more.height), (25.0, 28.0));
+                for (i, c) in QUICK_COLORS.into_iter().enumerate() {
+                    let r = layout.color_box(i);
+                    let p = (f64::from(r.x + 0.5), f64::from(r.y + 0.5));
+                    assert_eq!(hit_impl(&st, screen, sel, p), Some(action_color(c)));
+                }
+                let edge = (
+                    f64::from(more.x + more.width - 0.5),
+                    f64::from(more.y + 0.5),
+                );
+                assert_eq!(
+                    hit_impl(&st, screen, sel, edge),
+                    Some(action_open(HUD_MENU_COLORS))
+                );
+                if width < 410 {
+                    assert_eq!(b.height, 140.0);
+                    assert_eq!(first.x - b.x, b.x + b.width - more.x - more.width);
+                    assert!(first.y >= number.y + number.height);
+                } else {
+                    assert!(first.x >= number.x + number.width);
+                    assert!(
+                        first.y <= number.y && first.y + first.height >= number.y + number.height
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_controls_do_not_overlap_or_lose_their_edges() {
+        for width in [320, 360, 409, 410, 480, 640, 687, 1440] {
+            let screen = (width, 640);
+            let sel = HudRectF::default();
+            for tool in [1, 8, 10] {
+                let st = HudStateC {
+                    ocr_enabled: true,
+                    ..toolbar_state(tool)
+                };
+                let layout = compute_layout(&st, screen, sel);
+                let controls = controls_from(&st, &layout);
+                for (i, &(r, action)) in controls.iter().enumerate() {
+                    for &(other, _) in &controls[..i] {
+                        assert!(
+                            r.x + r.width <= other.x
+                                || other.x + other.width <= r.x
+                                || r.y + r.height <= other.y
+                                || other.y + other.height <= r.y,
+                            "width={width}, tool={tool}, {r:?} overlaps {other:?}"
+                        );
+                    }
+                    // 四角都要命中，避免漏掉 409 px 屏幕上最右侧 1 px 被裁切的情况。
+                    for x in [r.x + 0.5, r.x + r.width - 0.5] {
+                        for y in [r.y + 0.5, r.y + r.height - 0.5] {
+                            assert_eq!(
+                                hit_impl(&st, screen, sel, (f64::from(x), f64::from(y))),
+                                Some(action),
+                                "width={width}, tool={tool}, {r:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_colors_follow_effect_controls_even_at_the_screen_edge() {
+        let screen = (360, 640);
+        let sel = HudRectF::default();
+        for blur in [false, true] {
+            for shape in [HUD_EFFECT_SHAPE_BRUSH, HUD_EFFECT_SHAPE_RECT] {
+                let st = HudStateC {
+                    effect: hud_effect_pack(blur, shape),
+                    has_toolbar_position: true,
+                    toolbar_position: HudPointF { x: 360.0, y: 640.0 },
+                    grid: 4.0,
+                    ..toolbar_state(8)
+                };
+                let layout = compute_layout(&st, screen, sel);
+                let brush = shape == HUD_EFFECT_SHAPE_BRUSH;
+                let slider = slider_rect(&layout, brush);
+                let number = number_rect(&layout, brush);
+                let colors = layout.color_box(0);
+                assert!(colors.y >= number.y + number.height);
+                assert!(colors.y + colors.height <= layout.bounds.y + layout.bounds.height);
+                assert!(layout.bounds.y + layout.bounds.height <= 640.0);
+                for (r, kind) in [
+                    (slider, HUD_ACTION_STRENGTH),
+                    (number, HUD_ACTION_STRENGTH_NUMBER),
+                ] {
+                    let p = (f64::from(r.x + 1.0), f64::from(r.y + 1.0));
+                    assert_eq!(hit_impl(&st, screen, sel, p), Some(action_simple(kind)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_palette_opens_from_the_bottom_row_and_keeps_the_eyedropper_reachable() {
+        let screen = (360, 640);
+        let sel = HudRectF::default();
+        let mut st = toolbar_state(0);
+        let idle = compute_layout(&st, screen, sel);
+        assert_eq!(idle.bounds.height, 72.0);
+        st.tool = 1;
+        let bar = compute_layout(&st, screen, sel).bounds;
+        // 360 px 屏幕居中放置 6 个 25 px 的入口，白色和调色板位于最后两格。
+        let y = f64::from(bar.y + bar.height - 17.0);
+        assert_eq!(
+            hit_impl(&st, screen, sel, (217.5, y)),
+            Some(action_color(WHITE))
+        );
+        assert_eq!(
+            hit_impl(&st, screen, sel, (242.5, y)),
+            Some(action_open(HUD_MENU_COLORS))
+        );
+        st.menu = HUD_MENU_COLORS;
+        let menu = menu_box_impl(&st, screen, sel, st.menu);
+        assert!(menu.x >= 0.0 && menu.x + menu.width <= 360.0);
+        assert!(menu.y >= bar.y + bar.height && menu.y + menu.height <= 640.0);
+        let p = (f64::from(menu.x + 275.0), f64::from(menu.y + 23.0));
+        let hit = hit_impl(&st, screen, sel, p).unwrap();
+        assert_eq!(
+            (hit.kind, hit.subkind),
+            (HUD_ACTION_PICKER, HUD_PICK_SAMPLE)
+        );
+    }
+
+    #[test]
+    fn palette_keeps_its_button_clickable_when_neither_side_fits() {
+        for (screen, tool, y, above) in [
+            ((360, 640), 8, 240.0, true),
+            ((400, 390), 1, 244.0, true),
+            // 下方只压住边框时仍可向下弹出，压到颜色按钮时改为向上。
+            ((360, 640), 8, 217.0, false),
+            ((360, 640), 8, 222.0, true),
+        ] {
+            let sel = HudRectF::default();
+            let mut st = HudStateC {
+                has_toolbar_position: true,
+                toolbar_position: HudPointF { x: 4.0, y },
+                ..toolbar_state(tool)
+            };
+            let layout = compute_layout(&st, screen, sel);
+            let more = layout.color_box(QUICK_COLORS.len());
+            let open = action_open(HUD_MENU_COLORS);
+            let p = (
+                f64::from(more.x + more.width * 0.5),
+                f64::from(more.y + more.height * 0.5),
+            );
+            assert_eq!(hit_impl(&st, screen, sel, p), Some(open));
+            st.menu = HUD_MENU_COLORS;
+            let menu = menu_box_impl(&st, screen, sel, st.menu);
+            // 再点原位置应关闭调色板，不能命中面板内的透明度滑块。
+            assert_eq!(hit_impl(&st, screen, sel, p), Some(open));
+            assert_eq!(menu.y < layout.bounds.y, above);
+            assert!(menu.y + menu.height <= more.y || menu.y >= more.y + more.height);
+            assert!(menu.y >= 0.0 && menu.y + menu.height <= screen.1 as f32);
+        }
     }
 }
