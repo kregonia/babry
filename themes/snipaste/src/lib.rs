@@ -859,16 +859,43 @@ struct Painter<'a> {
     transform: Transform,
 }
 
-struct GlyphCtx<'a, 'b> {
-    painter: &'a mut Painter<'b>,
-    paint: Paint<'static>,
+struct GlyphCtx<'a> {
+    emit: &'a mut dyn FnMut(Path),
+}
+
+// 普通文字可直接绘制每个字形，居中的提示要先收齐整行路径。两者共用相同的解析逻辑。
+fn for_each_glyph(
+    fonts: Option<&HudFontApiC>,
+    s: &str,
+    x: f32,
+    y: f32,
+    size: f32,
+    mut emit: impl FnMut(Path),
+) {
+    let Some(api) = fonts else { return };
+    if s.is_empty() {
+        return;
+    }
+    let mut ctx = GlyphCtx { emit: &mut emit };
+    (api.outline)(
+        api.ctx,
+        HudStrC::from_str(s),
+        x,
+        y,
+        size,
+        f32::INFINITY,
+        glyph_sink,
+        core::ptr::from_mut(&mut ctx).cast(),
+    );
 }
 
 extern "C" fn glyph_sink(user_data: *mut c_void, verbs: *const HudPathVerbC, len: usize) {
     if user_data.is_null() || verbs.is_null() || len == 0 {
         return;
     }
-    let ctx = unsafe { &mut *(user_data as *mut GlyphCtx<'_, '_>) };
+    // outline 同步调用此函数，栈上的 GlyphCtx 在回调期间有效。
+    // 宿主会为下一个字形复用 verbs 缓冲区，因此要在返回前构造独立的 Path。
+    let ctx = unsafe { &mut *user_data.cast::<GlyphCtx<'_>>() };
     let list = unsafe { core::slice::from_raw_parts(verbs, len) };
     let mut b = PathBuilder::new();
     for v in list {
@@ -883,9 +910,7 @@ extern "C" fn glyph_sink(user_data: *mut c_void, verbs: *const HudPathVerbC, len
         }
     }
     if let Some(path) = b.finish() {
-        ctx.painter
-            .pm
-            .fill_path(&path, &ctx.paint, FillRule::Winding, ctx.painter.transform, None);
+        (ctx.emit)(path);
     }
 }
 
@@ -992,25 +1017,62 @@ impl Painter<'_> {
         }
     }
 
-    fn text(&mut self, fonts: Option<&HudFontApiC>, s: &str, x: f32, y: f32, size: f32, c: ColorValue) {
-        let Some(api) = fonts else { return };
-        if s.is_empty() || c[3] == 0 {
+    fn text(
+        &mut self,
+        fonts: Option<&HudFontApiC>,
+        s: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        c: ColorValue,
+    ) {
+        if c[3] == 0 {
             return;
         }
-        let mut ctx = GlyphCtx {
-            painter: self,
-            paint: paint(c),
-        };
-        (api.outline)(
-            api.ctx,
-            HudStrC::from_str(s),
-            x,
-            y,
-            size,
-            f32::INFINITY,
-            glyph_sink,
-            (&mut ctx as *mut GlyphCtx<'_, '_>).cast(),
-        );
+        let fill = paint(c);
+        for_each_glyph(fonts, s, x, y, size, |path| {
+            self.pm
+                .fill_path(&path, &fill, FillRule::Winding, self.transform, None);
+        });
+    }
+
+    fn text_centered_y(
+        &mut self,
+        fonts: Option<&HudFontApiC>,
+        s: &str,
+        x: f32,
+        center_y: f32,
+        size: f32,
+        c: ColorValue,
+    ) {
+        if c[3] == 0 {
+            return;
+        }
+        // 同一字号下，各字体的行内留白也有差异。按整行轮廓居中，保留中文与快捷键的相对位置。
+        let mut glyphs = Vec::new();
+        let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
+        for_each_glyph(fonts, s, x, 0.0, size, |path| {
+            // 贝塞尔控制点可能落在笔画之外，取曲线的实际极值来确定上下边界。
+            if let Some(bounds) = path.compute_tight_bounds()
+                && bounds.width() > 0.0
+                && bounds.height() > 0.0
+            {
+                top = top.min(bounds.top());
+                bottom = bottom.max(bounds.bottom());
+                glyphs.push(path);
+            }
+        });
+        if glyphs.is_empty() {
+            return;
+        }
+        let dy = center_y - (top + bottom) * 0.5;
+        // dy 的单位是逻辑像素，先平移再应用画布缩放。
+        let transform = self.transform.pre_translate(0.0, dy);
+        let fill = paint(c);
+        for path in &glyphs {
+            self.pm
+                .fill_path(path, &fill, FillRule::Winding, transform, None);
+        }
     }
 
     fn icon(&mut self, name: &str, b: HudRectF, c: ColorValue) {
@@ -1467,11 +1529,11 @@ extern "C" fn s_draw_tooltip(
     let pal = Palette::for_mode(dark);
     p.rect(b, pal.badge_bg);
     p.border(b, [72, 78, 88, 220], 1.0);
-    p.text(
+    p.text_centered_y(
         unsafe { fonts.as_ref() },
         unsafe { label.as_str() },
         b.x + 7.0,
-        b.y + 5.5,
+        b.y + b.height * 0.5,
         11.5,
         pal.badge_ink,
     );
@@ -2246,6 +2308,157 @@ extern "C" fn atan2f(y: f32, x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use babry_hud_protocol::{HudGlyphSinkFn, HudTextMetricsC};
+    use tiny_skia::Pixmap;
+
+    fn with_test_fonts<T>(draw: impl FnOnce(&HudFontApiC) -> T) -> (T, u32) {
+        extern "C" fn measure(_: *mut c_void, _: HudStrC, _: f32, _: f32) -> HudTextMetricsC {
+            HudTextMetricsC::default()
+        }
+
+        extern "C" fn outline(
+            ctx: *mut c_void,
+            text: HudStrC,
+            x: f32,
+            y: f32,
+            _: f32,
+            _: f32,
+            sink: HudGlyphSinkFn,
+            data: *mut c_void,
+        ) -> HudSizeF {
+            // ctx 指向 with_test_fonts 在同步绘制期间持有的计数器。
+            unsafe { *ctx.cast::<u32>() += 1 };
+            let verb = |verb, points| HudPathVerbC {
+                verb,
+                points,
+                _pad: [0; 3],
+            };
+            for (i, ch) in unsafe { text.as_str() }.chars().enumerate() {
+                let x = x + 12.0 * i as f32;
+                // 两个字形的实际纵向范围分别为 4..10 和 8..14，控制点在轮廓之外。
+                let (start, curve) = match ch {
+                    '形' => (
+                        y + 10.0,
+                        verb(
+                            HUD_VERB_QUAD_TO,
+                            [x + 4.0, y - 2.0, x + 8.0, y + 10.0, 0.0, 0.0],
+                        ),
+                    ),
+                    'g' => (
+                        y + 8.0,
+                        verb(
+                            HUD_VERB_CUBIC_TO,
+                            [x, y + 16.0, x + 8.0, y + 16.0, x + 8.0, y + 8.0],
+                        ),
+                    ),
+                    _ => continue,
+                };
+                let path = [
+                    verb(HUD_VERB_MOVE_TO, [x, start, 0.0, 0.0, 0.0, 0.0]),
+                    curve,
+                    verb(HUD_VERB_CLOSE, [0.0; 6]),
+                ];
+                sink(data, path.as_ptr(), path.len());
+            }
+            HudSizeF::default()
+        }
+
+        let mut calls = 0u32;
+        let fonts = HudFontApiC {
+            ctx: core::ptr::from_mut(&mut calls).cast(),
+            measure,
+            outline,
+        };
+        (draw(&fonts), calls)
+    }
+
+    fn tooltip_pixels(
+        fonts: *const HudFontApiC,
+        text: &str,
+        height: f32,
+        scale: f32,
+        dark: bool,
+    ) -> Pixmap {
+        let b = HudRectF {
+            x: 40.0,
+            y: 80.0,
+            width: 32.0,
+            height,
+        };
+        let mut image = Pixmap::new(64, 60).unwrap();
+        let mut canvas = HudCanvasC {
+            len: image.data().len(),
+            width: image.width(),
+            height: image.height(),
+            data: image.data_mut().as_mut_ptr(),
+            sx: scale,
+            sy: scale,
+            kx: 0.0,
+            ky: 0.0,
+            tx: -b.x * scale,
+            ty: -b.y * scale,
+        };
+        assert!(s_draw_tooltip(
+            &mut canvas,
+            b,
+            HudStrC::from_str(text),
+            fonts,
+            core::ptr::null(),
+            dark,
+        ));
+        image
+    }
+
+    fn ink_rows(image: &Pixmap, column: u32) -> std::ops::Range<u32> {
+        // 同一行的左侧内边距作为背景，排除边框，避免依赖主题配色。
+        let mut rows = (0..image.height()).filter(|&y| image.pixel(column, y) != image.pixel(3, y));
+        let top = rows.next().expect("未绘制字形");
+        let bottom = rows.next_back().unwrap_or(top);
+        top..bottom + 1
+    }
+
+    #[test]
+    fn tooltip_centers_the_whole_line_and_preserves_glyph_offsets() {
+        let (single, _) = with_test_fonts(|fonts| tooltip_pixels(fonts, "形", 22.0, 1.0, false));
+        assert_eq!(ink_rows(&single, 11), 8..14);
+        // 两个字形合起来覆盖 4..14，在 22 px 框内应一起下移 2 px，分别覆盖 6..12 和 10..16。
+        // 加上 7 px 左边距后，沿两个字形的中线 x = 11 和 x = 23 检查实际着色的像素行。
+        for (height, scale, first, second) in [
+            (22.0, 1.0, 6..12, 10..16),
+            (22.0, 1.25, 7..15, 12..20),
+            (30.0, 1.5, 15..24, 21..30),
+            (30.0, 2.0, 20..32, 28..40),
+        ] {
+            for dark in [false, true] {
+                let (image, calls) =
+                    with_test_fonts(|fonts| tooltip_pixels(fonts, "形g", height, scale, dark));
+                assert_eq!(calls, 1);
+                assert_eq!(ink_rows(&image, (11.0 * scale) as u32), first);
+                assert_eq!(ink_rows(&image, (23.0 * scale) as u32), second);
+            }
+        }
+    }
+
+    #[test]
+    fn tooltip_without_outlines_keeps_its_background() {
+        let blank = tooltip_pixels(core::ptr::null(), "形", 22.0, 1.0, false);
+        assert_ne!(blank.pixel(11, 11).unwrap().alpha(), 0);
+        with_test_fonts(|fonts| {
+            assert_eq!(tooltip_pixels(fonts, "", 22.0, 1.0, false), blank);
+            assert_eq!(tooltip_pixels(fonts, " ", 22.0, 1.0, false), blank);
+        });
+    }
+
+    #[test]
+    fn ordinary_text_keeps_its_explicit_origin() {
+        let mut image = Pixmap::new(32, 22).unwrap();
+        let mut p = Painter {
+            pm: image.as_mut(),
+            transform: Transform::identity(),
+        };
+        with_test_fonts(|fonts| p.text(Some(fonts), "形", 7.0, 2.0, 11.5, WHITE));
+        assert_eq!(ink_rows(&image, 11), 6..12);
+    }
 
     #[test]
     fn snipaste_hud_properties_and_sharp_handle_pixels() {
