@@ -1,8 +1,8 @@
 //! 工作台使用固定侧栏和一个可滚动的内容区。业务状态不依赖主题、窗口尺寸或页面布局。
 mod font;
 mod ocr;
+mod preview;
 use crate::{
-    artwork,
     design::*,
     icons::Icon,
     settings::{self, Appearance, ImageFormat, NAMES, Settings},
@@ -13,14 +13,10 @@ use babry::{
     theme::{self, ThemeInfo},
 };
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, KeyBinding, MouseButton, PathPromptOptions, Pixels,
-    Stateful, Window, actions, canvas, div, fill, point, prelude::*, px, rgb, size,
+    App, Context, Div, FocusHandle, KeyBinding, MouseButton, PathPromptOptions, Window, actions,
+    div, prelude::*, px, rgb,
 };
-use std::{
-    cell::{Cell, RefCell},
-    ffi::OsString,
-    rc::Rc,
-};
+use std::{cell::RefCell, ffi::OsString, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -90,8 +86,7 @@ pub struct Center {
     status: String,
     error: bool,
     tool: usize,
-    slider_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    sliding: bool,
+    preview: preview::Preview,
     daemon: (String, bool),
 }
 actions!(babry_center, [Next, Prev, Close, Save, Preferences]);
@@ -122,6 +117,13 @@ impl Center {
     pub fn new(page: Page, launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
+        cx.observe_window_activation(window, |s, w, cx| {
+            if !w.is_window_active() {
+                s.preview.clear();
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             page,
             launch,
@@ -135,8 +137,7 @@ impl Center {
             status: String::new(),
             error: false,
             tool: 0,
-            slider_bounds: Rc::default(),
-            sliding: false,
+            preview: preview::Preview::default(),
             daemon: daemon_state(),
         }
     }
@@ -170,7 +171,7 @@ impl Center {
         if page == Page::Ocr {
             self.watch_worker(cx);
         }
-        self.sliding = false;
+        self.preview.clear();
         if page == Page::Home {
             self.daemon = daemon_state();
         }
@@ -852,11 +853,19 @@ impl Center {
             ),
         )
     }
-    fn adjust(&mut self, field: Field, step: i32, cx: &mut Context<Self>) {
+    fn adjust(
+        &mut self,
+        field: Field,
+        step: i32,
+        source: preview::Adjustment,
+        cx: &mut Context<Self>,
+    ) {
         let key = NAMES[self.tool].0;
         if let Ok(p) = &mut self.model {
+            let r = settings::range(&mut p.draft.tools, key);
+            let old_default = r.default;
             field.apply(
-                settings::range(&mut p.draft.tools, key),
+                r,
                 step,
                 if matches!(key, "blur_strength" | "mosaic_strength") {
                     64
@@ -864,74 +873,11 @@ impl Center {
                     1024
                 },
             );
-        }
-        self.changed(cx);
-    }
-    fn slide(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        if let (Some(b), Ok(p)) = (self.slider_bounds.get(), &mut self.model) {
-            let r = settings::range(&mut p.draft.tools, NAMES[self.tool].0);
-            let f = ((f32::from(x - b.left()) - 8.) / (f32::from(b.size.width) - 16.).max(1.))
-                .clamp(0., 1.);
-            let n = r.min + ((r.max - r.min) as f32 * f).round() as u32;
-            if n != r.default {
-                r.default = n;
-                self.changed(cx);
+            if matches!(field, Field::Default) || r.default != old_default {
+                self.preview.adjust(source, cx);
             }
         }
-    }
-    fn slider(&self, r: ToolSizeConfig, t: Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let bounds = self.slider_bounds.clone();
-        let f = (r.default - r.min) as f32 / (r.max - r.min).max(1) as f32;
-        let track = canvas(
-            move |b, _, _| bounds.set(Some(b)),
-            move |b, _, w, _| {
-                let width = (f32::from(b.size.width) - 16.).max(1.);
-                let y = b.center().y;
-                let start = b.left() + px(8.);
-                let rect = |x, y, w, h| Bounds::new(point(x, y), size(px(w), px(h)));
-                w.paint_quad(
-                    fill(rect(start, y - px(1.5), width, 3.), rgb(t.control))
-                        .corner_radii(rad(2.)),
-                );
-                if f > 0. {
-                    w.paint_quad(
-                        fill(rect(start, y - px(1.5), width * f, 3.), rgb(t.accent))
-                            .corner_radii(rad(2.)),
-                    );
-                }
-                w.paint_quad(
-                    fill(
-                        rect(start + px(width * f - 5.5), y - px(5.5), 11., 11.),
-                        rgb(t.surface),
-                    )
-                    .corner_radii(rad(6.))
-                    .border_widths(px(2.))
-                    .border_color(rgb(t.accent)),
-                );
-            },
-        )
-        .size_full();
-        hot("default-slider", t)
-            .h(px(22.))
-            .w_full()
-            .rounded(rad(5.))
-            .child(track)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, e: &gpui::MouseDownEvent, _, cx| {
-                    s.sliding = true;
-                    s.slide(e.position.x, cx);
-                }),
-            )
-            .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
-                let step = match e.keystroke.key.as_str() {
-                    "left" | "down" => -1,
-                    "right" | "up" => 1,
-                    _ => return,
-                };
-                s.adjust(Field::Default, step, cx);
-                cx.stop_propagation();
-            }))
+        self.changed(cx);
     }
     fn stepper(
         &self,
@@ -951,7 +897,13 @@ impl Center {
                 .rounded(rad(4.))
                 .hover(move |s| s.bg(rgb(t.hover)))
                 .child(icon.draw(12., t.ink))
-                .on_click(cx.listener(move |s, _, _, cx| s.adjust(field, d, cx)))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let source = match field {
+                        Field::Default => preview::Adjustment::Stepper,
+                        Field::Min | Field::Max => preview::Adjustment::Range,
+                    };
+                    s.adjust(field, d, source, cx)
+                }))
         };
         cluster(t)
             .child(part(-1, Icon::Minus))
@@ -1026,6 +978,7 @@ impl Center {
                                         .whitespace_nowrap(),
                                     )
                                     .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.preview.clear();
                                         s.tool = i;
                                         s.changed(cx);
                                     }))
@@ -1051,13 +1004,7 @@ impl Center {
                 t,
                 cx,
             )))
-            .child(
-                col()
-                    .px(px(11.))
-                    .gap(px(3.))
-                    .child(self.slider(r, t, cx))
-                    .child(artwork::tool_sample(key, r.default, t)),
-            );
+            .child(col().px(px(11.)).pb(px(5.)).child(self.slider(r, t, cx)));
         col()
             .gap(px(9.))
             .child(card("选择工具", self.picker(t, cx), t))
@@ -1128,6 +1075,7 @@ impl Center {
                     if s.manager.busy {
                         return;
                     }
+                    s.preview.clear();
                     s.manager.confirm = None;
                     s.manager.picker = None;
                     s.theme_dropdown_open = false;
@@ -1248,18 +1196,9 @@ impl Render for Center {
                 }
             }))
             .on_action(cx.listener(|s, _: &Save, w, cx| s.save(w, cx)))
-            .on_mouse_move(cx.listener(|s, e: &gpui::MouseMoveEvent, _, cx| {
-                if s.sliding {
-                    if e.pressed_button == Some(MouseButton::Left) {
-                        s.slide(e.position.x, cx);
-                    } else {
-                        s.sliding = false;
-                    }
-                }
-            }))
-            .capture_any_mouse_up(cx.listener(|s, _, _, _| s.sliding = false))
             .child(self.sidebar(l, t, cx))
             .child(content)
+            .children(self.preview_layer(w, t))
     }
 }
 

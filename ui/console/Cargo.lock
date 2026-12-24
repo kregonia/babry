@@ -441,6 +441,7 @@ version = "0.8.1"
 dependencies = [
  "babry",
  "gpui",
+ "image",
  "smol",
  "tempfile",
  "toml_edit 0.22.27",

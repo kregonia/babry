@@ -12,6 +12,7 @@ snipaste = []
 [dependencies]
 babry = { path = "../.." }
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"] }
+image = { version = "0.25", default-features = false }
 smol = "2"
 toml_edit = "0.22"
 tempfile = "3"

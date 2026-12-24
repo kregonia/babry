@@ -1,5 +1,6 @@
 //! Babry 截图工作台：GPUI 只在前台存在；关闭最后一个窗口即退出进程。
 mod artwork;
+mod bubble;
 mod design;
 mod icons;
 mod installer;
