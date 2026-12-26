@@ -14,16 +14,16 @@
 
 ### 1. 安装 Babry
 
-**Linux x86-64 完整版（含工作台）**：从 [v0.8.1 Release](https://github.com/kregonia/babry/releases/tag/v0.8.1) 下载 `babry-amd64-linux-v0.8.1.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
+**Linux x86-64 完整版（含工作台）**：从 [v0.8.2 Release](https://github.com/kregonia/babry/releases/tag/v0.8.2) 下载 `babry-amd64-linux-v0.8.2.tar.gz` 和 `SHA256SUMS`，在下载目录运行：
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.8.1.tar.gz &&
-./babry-amd64-linux-v0.8.1/install.sh
+tar -xzf babry-amd64-linux-v0.8.2.tar.gz &&
+./babry-amd64-linux-v0.8.2/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.8.1/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
+安装器使用 Python 3、systemd 用户会话和 cgroup v2，桌面菜单与 `~/.local/bin/babry` 默认启用内存限额。也可不安装，解压后直接运行 `./babry-amd64-linux-v0.8.2/bin/babry --gui`（不施加硬限额）。只用截图和 CLI 可下载无扩展名的单文件，它**不含** GUI。升级前如有常驻后台，请用旧入口执行 `babry --stop-daemon`，安装后再用新入口启动。
 
 NixOS 用户可以通过现有 flake 直接运行原生版（不含 GPUI 工作台）：
 

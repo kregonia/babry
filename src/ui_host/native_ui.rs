@@ -359,6 +359,11 @@ impl EditorUi {
         }
     }
 
+    pub fn set_tool_value(&mut self, slot: ToolSlot, value: u32) {
+        let range = slot.range(&self.tools);
+        self.tool_values[slot as usize] = range.clamp(value);
+    }
+
     pub fn effect_is_blur(&self) -> bool {
         babry_hud_protocol::hud_effect_is_blur(self.effect)
     }

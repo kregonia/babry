@@ -686,6 +686,7 @@ impl Editor {
         let mut regions = Vec::new();
         let damage = damage.filter(|&r| contains_rect(RectPx::new(0, 0, size.0, size.1), r));
         let caret = self.core.caret_rect();
+        let preedit_span = self.core.insert_preedit_for_draw();
         let core = &mut self.core;
         let overlay = core.push_overlay();
         let started = (core.trace_strokes && overlay.pending).then(Instant::now);
@@ -738,6 +739,7 @@ impl Editor {
         };
         core.marks = marks;
         core.pop_overlay(overlay);
+        core.remove_preedit_after_draw(preedit_span);
         if let Err(error) = result {
             self.cache.invalidate();
             self.core.dirty = false;

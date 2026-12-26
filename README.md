@@ -29,7 +29,7 @@
 | 你的桌面 | 安装方式 |
 | --- | --- |
 | **Arch Linux** | 用 `yay -S babry-bin` 或 `paru -S babry-bin` 安装 [AUR 完整版](https://aur.archlinux.org/packages/babry-bin) |
-| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.8.1/babry-amd64-linux-v0.8.1.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.8.1/SHA256SUMS)，按下方步骤安装 |
+| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.8.2/babry-amd64-linux-v0.8.2.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.8.2/SHA256SUMS)，按下方步骤安装 |
 | **NixOS** | `nix run github:kregonia/babry` 直接截图，或 [启用 NixOS 模块](docs/guide.md#快速开始)。Flake 仅提供原生版 |
 | **自行编译** | [构建工作台与编辑器](docs/guide.md#快速开始)，或在仓库根目录运行 `cargo build --release --locked` 只构建原生版 |
 
@@ -40,12 +40,12 @@
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.8.1.tar.gz &&
-./babry-amd64-linux-v0.8.1/install.sh
+tar -xzf babry-amd64-linux-v0.8.2.tar.gz &&
+./babry-amd64-linux-v0.8.2/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.8.1/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.8.1) 仅含原生编辑器和命令行。
+安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.8.2/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.8.2) 仅含原生编辑器和命令行。
 
 </details>
 
@@ -59,7 +59,7 @@ tar -xzf babry-amd64-linux-v0.8.1.tar.gz &&
 | --- | --- |
 | 截一张卡片 | 悬停后向上滚到整张卡片，向下滚回内部控件。单击或按 <kbd>Enter</kbd> 确认 |
 | 微调选区 | 用方向键移动 1 像素，按住 <kbd>Ctrl</kbd> 向外扩展对应边，加按 <kbd>Shift</kbd> 向内收回。[选区快捷键](docs/guide.md#按像素微调) |
-| 标出操作顺序 | 选序号工具连续点击，或用箭头指向目标。文字工具在画布上直接输入，<kbd>Ctrl</kbd> + <kbd>Enter</kbd> 确认 |
+| 标出操作顺序 | 选序号工具连续点击，或用箭头指向目标。框图可直接拖边框移动/缩放/旋转，已输入文字可单击或双击二次编辑，<kbd>Ctrl</kbd> + <kbd>Enter</kbd> 确认 |
 | 隐私打码 | 点「马赛克/模糊 ▾」顶部切换马赛克或高斯模糊，下方可选画笔、矩形、方形、圆形与椭圆，独立调节块大小/模糊度；形状打码支持选中移动、缩放与旋转 |
 | 截完整页面 | 选中一个滚动区域，点长截图，向下滚动时在侧边实时预览。拖动上下手柄[边截边裁](docs/guide.md#长截图预览与裁剪)，停止后仍可调整或重置 |
 | 留一份对照 | 点图钉把截图置顶。滚轮缩放，<kbd>0</kbd> 还原，<kbd>E</kbd> 重新编辑，<kbd>Esc</kbd> 关闭 |

@@ -19,6 +19,7 @@ use crate::{
 };
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use std::{
+    borrow::Cow,
     os::{
         fd::{AsRawFd, RawFd},
         unix::net::UnixStream,
@@ -29,7 +30,7 @@ use std::{
         Arc,
         mpsc::{Receiver, TryRecvError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// 先发布结果再关闭通知端。即使任务完成早于 poll，文件描述符也保持就绪。
@@ -218,9 +219,16 @@ pub enum PointerDrag {
         edge: u8,
     },
     Mark,
-    /// 无工具时拖动已有标注；`moved` 为累计位移（物理像素）。
+    /// 无工具或绘图工具下拖动已有标注；`moved` 为累计位移（物理像素）。
     MoveMark {
         index: usize,
+        last: (f32, f32),
+        moved: (f32, f32),
+        edit_on_click: bool,
+    },
+    /// 正在编辑文字时按下文字区域：拖动平移，单击移动光标。
+    MoveEditingText {
+        start: (f64, f64),
         last: (f32, f32),
         moved: (f32, f32),
     },
@@ -298,6 +306,11 @@ pub struct Core {
     pub edits: Vec<Edit>,
     pub redo: Vec<Redo>,
     pub text_editing: bool,
+    /// 正在二次编辑的已提交文字索引与编辑前快照。
+    pub editing_mark: Option<(usize, Box<Mark>)>,
+    /// 文字编辑光标的 UTF-8 字节偏移。
+    pub text_cursor: usize,
+    last_click: Option<(Instant, usize, (f64, f64))>,
     pub preedit: String,
     pub pointer_drag: Option<PointerDrag>,
     pub ctrl: bool,
@@ -388,6 +401,9 @@ impl Core {
             edits: Vec::new(),
             redo: Vec::new(),
             text_editing: false,
+            editing_mark: None,
+            text_cursor: 0,
+            last_click: None,
             preedit: String::new(),
             pointer_drag: None,
             ctrl: false,
@@ -821,19 +837,147 @@ impl Core {
         )
     }
 
+    fn is_brush_tool(&self) -> bool {
+        matches!(
+            self.ui.tool,
+            marks::PEN | marks::HIGHLIGHTER | marks::ERASER
+        ) || (self.ui.tool == 8
+            && self.ui.effect_shape() == babry_hud_protocol::HUD_EFFECT_SHAPE_BRUSH)
+    }
+
+    fn allow_mark_interaction(&self) -> bool {
+        self.ui.editing && !self.capturing && !self.is_brush_tool()
+    }
+
+    pub fn active_text_mark(&self) -> Option<&Mark> {
+        if let Some((index, _)) = self.editing_mark.as_ref() {
+            self.marks.get(*index)
+        } else {
+            self.pending.as_ref()
+        }
+    }
+
+    fn clamp_text_cursor(text: &str, cursor: usize) -> usize {
+        let mut c = cursor.min(text.len());
+        while c > 0 && !text.is_char_boundary(c) {
+            c -= 1;
+        }
+        c
+    }
+
+    fn text_cursor_at(&mut self, mark: &Mark, physical: (f32, f32)) -> usize {
+        let (rx, ry) = if mark.angle == 0.0 {
+            physical
+        } else {
+            marks::rotate_point(physical, -mark.angle, mark.center())
+        };
+        let (mut best_idx, mut best_dist) = (0usize, f32::MAX);
+        for idx in mark
+            .text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(mark.text.len()))
+        {
+            let (_, _, cx, cy) =
+                self.fonts
+                    .measure(&mark.text[..idx], mark.font_size, mark.text_width);
+            let dist = (ry - (mark.y1 + cy + mark.font_size * 0.6)).abs() * 4.0
+                + (rx - (mark.x1 + cx)).abs();
+            if dist < best_dist {
+                best_dist = dist;
+                best_idx = idx;
+            }
+        }
+        best_idx
+    }
+
+    /// 在当前文字光标位置插入文本并刷新排版与脏区。
+    pub fn insert_text(&mut self, text: &str) {
+        if !self.text_editing || text.is_empty() {
+            return;
+        }
+        let cursor = self.text_cursor;
+        let mut inserted_len = 0;
+        self.refresh_text(|mark| {
+            let at = Self::clamp_text_cursor(&mark.text, cursor);
+            mark.text.insert_str(at, text);
+            inserted_len = at + text.len();
+        });
+        self.text_cursor = inserted_len;
+    }
+
+    /// 绘制前将输入法预编辑文字临时插入光标处，返回 `(offset, len)` 供绘制后还原。
+    pub fn insert_preedit_for_draw(&mut self) -> Option<(usize, usize)> {
+        if !self.text_editing || self.preedit.is_empty() {
+            return None;
+        }
+        let preedit = self.preedit.clone();
+        let cursor = self.text_cursor;
+        let mark = if let Some((index, _)) = self.editing_mark.as_ref() {
+            self.marks.get_mut(*index)?
+        } else {
+            self.pending.as_mut()?
+        };
+        let at = Self::clamp_text_cursor(&mark.text, cursor);
+        mark.text.insert_str(at, &preedit);
+        Some((at, preedit.len()))
+    }
+
+    /// 绘制后移除临时插入的预编辑文字，保持标注历史纯净。
+    pub fn remove_preedit_after_draw(&mut self, inserted: Option<(usize, usize)>) {
+        let Some((at, len)) = inserted else {
+            return;
+        };
+        let mark = if let Some((index, _)) = self.editing_mark.as_ref() {
+            self.marks.get_mut(*index)
+        } else {
+            self.pending.as_mut()
+        };
+        if let Some(mark) = mark
+            && at + len <= mark.text.len()
+            && mark.text.is_char_boundary(at)
+            && mark.text.is_char_boundary(at + len)
+        {
+            mark.text.replace_range(at..at + len, "");
+        }
+    }
+
     pub fn caret_rect(&mut self) -> Option<RectPx> {
         if !self.text_editing {
             return None;
         }
-        let mark = self.pending.as_ref()?;
-        let (_, _, x, y) = self
-            .fonts
-            .measure(&mark.text, mark.font_size, mark.text_width);
+        let cursor = self.text_cursor;
+        let (x1, y1, font_size, text_width, angle, center, prefix) = {
+            let mark = self.active_text_mark()?;
+            let at = Self::clamp_text_cursor(&mark.text, cursor);
+            let prefix: Cow<'_, str> = if self.preedit.is_empty() {
+                Cow::Owned(mark.text[..at].to_owned())
+            } else {
+                let mut s = String::with_capacity(at + self.preedit.len());
+                s.push_str(&mark.text[..at]);
+                s.push_str(&self.preedit);
+                Cow::Owned(s)
+            };
+            (
+                mark.x1,
+                mark.y1,
+                mark.font_size,
+                mark.text_width,
+                mark.angle,
+                mark.center(),
+                prefix.into_owned(),
+            )
+        };
+        let (_, _, cx, cy) = self.fonts.measure(&prefix, font_size, text_width);
+        let (mut px, mut py) = (x1 + cx, y1 + cy);
+        if angle != 0.0 {
+            (px, py) = marks::rotate_point((px, py), angle, center);
+        }
         Some(RectPx::new(
-            (mark.x1 + x).round() as i32,
-            (mark.y1 + y).round() as i32,
+            px.round() as i32,
+            py.round() as i32,
             2,
-            (mark.font_size * 1.25).ceil() as u32,
+            (font_size * 1.25).ceil() as u32,
         ))
     }
 
@@ -848,8 +992,39 @@ impl Core {
 
     /// 提交正在编辑的文字或尚未松开的标注；空文字和零尺寸图形直接丢弃。
     pub fn commit_pending(&mut self) {
+        if let Some((index, before)) = self.editing_mark.take() {
+            self.text_editing = false;
+            self.preedit.clear();
+            self.text_cursor = 0;
+            let Some(current) = self.marks.get_mut(index) else {
+                return;
+            };
+            let old = before.bounds();
+            if current.text.trim().is_empty() {
+                current.text.clear();
+                current.extent = (0.0, 0.0);
+            }
+            let after = current.bounds();
+            let changed = *current != *before;
+            let can_pick = current.movable() && self.allow_mark_interaction();
+            let damage = match (old, after) {
+                (Some(a), Some(b)) => Some(marks::union(Some(a), b)),
+                (a, b) => a.or(b),
+            };
+            self.damage_history(index, damage);
+            if changed {
+                self.edits.push(Edit::Transform { index, before });
+                self.redo.clear();
+            }
+            if can_pick {
+                self.pick(Some(index));
+            }
+            self.dirty = true;
+            return;
+        }
         self.text_editing = false;
         self.preedit.clear();
+        self.text_cursor = 0;
         let Some(mark) = self.pending.take() else {
             return;
         };
@@ -875,10 +1050,16 @@ impl Core {
         if !matches!(mark.kind, marks::ERASER) && !marks::is_effect(mark.kind) {
             self.ui.picker.remember(mark.color);
         }
+        let auto_pick =
+            mark.movable() && !marks::is_brush(mark.kind) && self.allow_mark_interaction();
         self.marks.push(mark);
+        let idx = self.marks.len() - 1;
         self.edits.push(Edit::Add);
         self.redo.clear();
         self.update_next_number();
+        if auto_pick {
+            self.pick(Some(idx));
+        }
         self.dirty = true;
     }
 
@@ -913,9 +1094,9 @@ impl Core {
         self.damage(damage);
     }
 
-    /// 选中框（仅显示用的 `FRAME` 标注）：只在无工具、已选中标注时出现。
+    /// 选中框（仅显示用的 `FRAME` 标注）：非画笔工具下选中标注时出现。
     pub fn frame_mark(&self) -> Option<Mark> {
-        if self.ui.tool != 0 || !self.ui.editing || self.capturing {
+        if !self.allow_mark_interaction() || self.text_editing {
             return None;
         }
         let mark = self.marks.get(self.picked?)?;
@@ -1028,6 +1209,31 @@ impl Core {
         self.marks
             .iter()
             .rposition(|mark| mark.hit(x, y, tolerance))
+    }
+
+    /// 根据当前工具选择命中的已有标注：
+    /// 无工具时沿用 `mark_at`；文字工具优先命中文字本体，其次命中边框；
+    /// 其他非画笔工具只命中图形边框，避免影响在框内继续绘制。
+    pub fn mark_at_for_tool(&self, position: (f64, f64)) -> Option<usize> {
+        if !self.allow_mark_interaction() {
+            return None;
+        }
+        if self.ui.tool == 0 {
+            return self.mark_at(position);
+        }
+        let (x, y) = self.to_physical(position);
+        let tolerance = 6.0 * self.scale();
+        if self.ui.tool == marks::TEXT
+            && let Some(i) = self
+                .marks
+                .iter()
+                .rposition(|m| m.kind == marks::TEXT && m.hit(x, y, tolerance))
+        {
+            return Some(i);
+        }
+        self.marks
+            .iter()
+            .rposition(|mark| mark.hit_border(x, y, tolerance))
     }
 
     pub fn undo(&mut self) {
@@ -1214,13 +1420,56 @@ impl Core {
 
     pub fn begin_text(&mut self, x: f32, y: f32) {
         self.commit_pending();
+        self.pick(None);
         let scale = self.scale();
         let mut mark = Mark::new(marks::TEXT, x, y, self.ui.color, 1);
         mark.font_size = self.ui.tool_value(ToolSlot::Text) as f32 * scale;
         mark.text_width = (self.selection.right() as f32 - x).max(mark.font_size);
         self.pending = Some(mark);
+        self.editing_mark = None;
+        self.text_cursor = 0;
         self.text_editing = true;
         self.refresh_text(|_| {});
+    }
+
+    /// 进入已提交文字标注的二次编辑模式。
+    pub fn edit_existing_text(&mut self, index: usize, click_pos: Option<(f64, f64)>) {
+        if !self
+            .marks
+            .get(index)
+            .is_some_and(|m| m.kind == marks::TEXT && m.movable())
+        {
+            return;
+        }
+        self.commit_pending();
+        self.pick(None);
+        let Some(before) = self.marks.get(index).cloned() else {
+            return;
+        };
+        let scale = self.scale().max(0.01);
+        self.ui.tool = marks::TEXT;
+        self.ui.color = before.color;
+        self.ui.set_tool_value(
+            ToolSlot::Text,
+            (before.font_size / scale).round().max(1.0) as u32,
+        );
+        let mut mark_snapshot = before.clone();
+        if let Some(mark) = self.marks.get_mut(index)
+            && mark.text_width.is_finite()
+        {
+            mark.text_width = mark
+                .text_width
+                .max((self.selection.right() as f32 - mark.x1).max(mark.font_size));
+            mark_snapshot = mark.clone();
+        }
+        self.editing_mark = Some((index, Box::new(before)));
+        self.text_editing = true;
+        self.preedit.clear();
+        self.text_cursor = match click_pos {
+            Some(pos) => self.text_cursor_at(&mark_snapshot, self.to_physical(pos)),
+            None => mark_snapshot.text.len(),
+        };
+        self.dirty = true;
     }
 
     /// 修改正在编辑的文字并重新测量，重绘新旧排版范围。
@@ -1228,12 +1477,48 @@ impl Core {
         if !self.text_editing {
             return;
         }
+        let cursor = self.text_cursor;
+        if let Some((index, _)) = self.editing_mark.as_ref().map(|(i, _)| (*i, ())) {
+            let Some(mark) = self.marks.get_mut(index) else {
+                return;
+            };
+            let before = mark.bounds();
+            edit(mark);
+            let at = Self::clamp_text_cursor(&mark.text, cursor);
+            let shown = if self.preedit.is_empty() {
+                Cow::Borrowed(mark.text.as_str())
+            } else {
+                let mut s = String::with_capacity(mark.text.len() + self.preedit.len());
+                s.push_str(&mark.text[..at]);
+                s.push_str(&self.preedit);
+                s.push_str(&mark.text[at..]);
+                Cow::Owned(s)
+            };
+            let (w, h, _, _) = self.fonts.measure(&shown, mark.font_size, mark.text_width);
+            mark.extent = (w, h);
+            let after = mark.bounds();
+            let damage = match (before, after) {
+                (Some(a), Some(b)) => Some(marks::union(Some(a), b)),
+                (a, b) => a.or(b),
+            };
+            self.damage_history(index, damage);
+            return;
+        }
         let Some(mark) = self.pending.as_mut() else {
             return;
         };
         let before = mark.bounds();
         edit(mark);
-        let shown = format!("{}{}", mark.text, self.preedit);
+        let at = Self::clamp_text_cursor(&mark.text, cursor);
+        let shown = if self.preedit.is_empty() {
+            Cow::Borrowed(mark.text.as_str())
+        } else {
+            let mut s = String::with_capacity(mark.text.len() + self.preedit.len());
+            s.push_str(&mark.text[..at]);
+            s.push_str(&self.preedit);
+            s.push_str(&mark.text[at..]);
+            Cow::Owned(s)
+        };
         let (w, h, _, _) = self.fonts.measure(&shown, mark.font_size, mark.text_width);
         mark.extent = (w, h);
         let after = mark.bounds();
@@ -1400,14 +1685,53 @@ impl Core {
                 self.selection = RectPx::new(l, t, (r - l) as u32, (b - t) as u32);
             }
             PointerDrag::Mark => self.update_mark(position),
-            PointerDrag::MoveMark { index, last, moved } => {
+            PointerDrag::MoveMark {
+                index,
+                last,
+                moved,
+                edit_on_click,
+            } => {
                 let (dx, dy) = (physical.0 - last.0, physical.1 - last.1);
+                if edit_on_click
+                    && moved == (0.0, 0.0)
+                    && dx.hypot(dy) < 3.0 * self.scale()
+                {
+                    return;
+                }
                 if dx != 0.0 || dy != 0.0 {
                     self.damage_frame();
                     self.shift_mark(index, dx, dy);
                     self.damage_frame();
                     self.pointer_drag = Some(PointerDrag::MoveMark {
                         index,
+                        last: physical,
+                        moved: (moved.0 + dx, moved.1 + dy),
+                        edit_on_click,
+                    });
+                }
+            }
+            PointerDrag::MoveEditingText { start, last, moved } => {
+                if moved == (0.0, 0.0)
+                    && (position.0 - start.0).hypot(position.1 - start.1) < 3.0
+                {
+                    return;
+                }
+                let (dx, dy) = (physical.0 - last.0, physical.1 - last.1);
+                if dx != 0.0 || dy != 0.0 {
+                    if let Some((index, _)) = self.editing_mark.as_ref().map(|(i, _)| (*i, ())) {
+                        self.shift_mark(index, dx, dy);
+                    } else if let Some(mark) = self.pending.as_mut() {
+                        let before = mark.bounds();
+                        mark.translate(dx, dy);
+                        let after = mark.bounds();
+                        let damage = match (before, after) {
+                            (Some(a), Some(b)) => Some(marks::union(Some(a), b)),
+                            (a, b) => a.or(b),
+                        };
+                        self.damage(damage);
+                    }
+                    self.pointer_drag = Some(PointerDrag::MoveEditingText {
+                        start,
                         last: physical,
                         moved: (moved.0 + dx, moved.1 + dy),
                     });
@@ -1708,9 +2032,12 @@ impl Core {
             | Action::Strength
             | Action::StrengthNumber => {}
         }
-        // 切换工具时提交正在输入的文字，与旧版行为一致。
+        // 切换工具时提交正在输入的文字并清除旧选中框。
         if self.ui.tool != tool_before && self.text_editing {
             self.commit_pending();
+        }
+        if self.ui.tool != tool_before || matches!(action, Action::Tool(_)) {
+            self.pick(None);
         }
         self.dirty = true;
     }
@@ -1756,6 +2083,13 @@ impl Core {
         if let Some(PointerDrag::Move { .. } | PointerDrag::MoveMark { .. }) = self.pointer_drag {
             return Cursor::Grabbing;
         }
+        if let Some(PointerDrag::MoveEditingText { moved, .. }) = self.pointer_drag {
+            return if moved != (0.0, 0.0) {
+                Cursor::Grabbing
+            } else {
+                Cursor::Text
+            };
+        }
         let handle = match self.pointer_drag {
             Some(PointerDrag::TransformMark { handle, .. }) => Some(handle),
             Some(_) => None,
@@ -1788,14 +2122,34 @@ impl Core {
             2 => Cursor::Resize(2),
             3 => Cursor::Resize(3),
             4 => Cursor::Resize(4),
-            _ if selected.contains(position) => match self.ui.tool {
-                0 if self.mark_at(position).is_some() => Cursor::Grab,
-                0 => Cursor::Move,
-                10 => Cursor::Text,
-                _ => self
-                    .brush_diameter()
-                    .map_or(Cursor::Crosshair, Cursor::Brush),
-            },
+            _ if selected.contains(position) => {
+                if self.text_editing
+                    && self.active_text_mark().is_some_and(|m| {
+                        let (x, y) = self.to_physical(position);
+                        m.hit(x, y, 6.0 * self.scale())
+                    })
+                {
+                    Cursor::Text
+                } else {
+                    match self.ui.tool {
+                        0 if self.mark_at(position).is_some() => Cursor::Grab,
+                        0 => Cursor::Move,
+                        marks::TEXT => match self.mark_at_for_tool(position) {
+                            Some(i) if self.marks[i].kind == marks::TEXT => Cursor::Text,
+                            Some(_) => Cursor::Grab,
+                            None => Cursor::Text,
+                        },
+                        _ if self.allow_mark_interaction()
+                            && self.mark_at_for_tool(position).is_some() =>
+                        {
+                            Cursor::Grab
+                        }
+                        _ => self
+                            .brush_diameter()
+                            .map_or(Cursor::Crosshair, Cursor::Brush),
+                    }
+                }
+            }
             _ => Cursor::Default,
         }
     }
@@ -2078,7 +2432,38 @@ impl Core {
         } else {
             selection_edge(selected, position)
         };
-        let handle = (self.ui.tool == 0)
+        if self.text_editing {
+            let (px, py) = self.to_physical(position);
+            let tol = 6.0 * self.scale();
+            if self
+                .active_text_mark()
+                .is_some_and(|m| m.hit(px, py, tol))
+            {
+                self.pointer_drag = Some(PointerDrag::MoveEditingText {
+                    start: position,
+                    last: (px, py),
+                    moved: (0.0, 0.0),
+                });
+                self.dirty = true;
+                return;
+            }
+            let was_nonempty_or_existing = self.editing_mark.is_some()
+                || self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|m| !m.text.trim().is_empty());
+            self.commit_pending();
+            if was_nonempty_or_existing
+                && selected.contains(position)
+                && edge == 0
+                && self.handle_at(position).is_none()
+                && self.mark_at_for_tool(position).is_none()
+            {
+                self.dirty = true;
+                return;
+            }
+        }
+        let handle = (self.allow_mark_interaction() && !self.text_editing)
             .then(|| self.handle_at(position))
             .flatten();
         if let Some((index, handle)) = handle {
@@ -2110,20 +2495,30 @@ impl Core {
                 edge,
             });
         } else if selected.contains(position)
-            && self.ui.tool == 0
-            && let Some(index) = {
-                self.commit_pending();
-                self.mark_at(position)
-            }
+            && let Some(index) = self.mark_at_for_tool(position)
         {
-            // 无工具时先命中已有标注：选中并拖动；空白处仍然移动选区。
+            let is_text = self.marks[index].kind == marks::TEXT;
+            let double_click = is_text
+                && self.last_click.is_some_and(|(at, last_idx, last_pos)| {
+                    last_idx == index
+                        && at.elapsed() <= Duration::from_millis(400)
+                        && (last_pos.0 - position.0).hypot(last_pos.1 - position.1) <= 6.0
+                });
+            if double_click {
+                self.last_click = None;
+                self.edit_existing_text(index, Some(position));
+                return;
+            }
+            self.last_click = is_text.then_some((Instant::now(), index, position));
             self.pick(Some(index));
             self.pointer_drag = Some(PointerDrag::MoveMark {
                 index,
                 last: self.to_physical(position),
                 moved: (0.0, 0.0),
+                edit_on_click: self.ui.tool == marks::TEXT && is_text,
             });
         } else if selected.contains(position) && self.ui.tool == 0 && !self.canvas {
+            self.last_click = None;
             self.commit_pending();
             self.pick(None);
             self.pointer_drag = Some(PointerDrag::Move {
@@ -2131,12 +2526,16 @@ impl Core {
                 origin: self.selection,
             });
         } else if selected.contains(position) {
+            self.last_click = None;
             if !(self.text_editing && self.ui.tool == marks::TEXT) {
                 self.commit_pending();
             }
+            self.pick(None);
             self.begin_mark(position);
         } else {
+            self.last_click = None;
             self.commit_pending();
+            self.pick(None);
         }
         self.dirty = true;
     }
@@ -2184,15 +2583,32 @@ impl Core {
             }
         } else if matches!(drag, Some(PointerDrag::Mark)) {
             self.commit_pending();
-        } else if let Some(PointerDrag::MoveMark { index, moved, .. }) = drag
-            && (moved.0 != 0.0 || moved.1 != 0.0)
+        } else if let Some(PointerDrag::MoveMark {
+            index,
+            moved,
+            edit_on_click,
+            ..
+        }) = drag
         {
-            self.edits.push(Edit::Move {
-                index,
-                dx: moved.0,
-                dy: moved.1,
-            });
-            self.redo.clear();
+            if moved.0 != 0.0 || moved.1 != 0.0 {
+                self.edits.push(Edit::Move {
+                    index,
+                    dx: moved.0,
+                    dy: moved.1,
+                });
+                self.redo.clear();
+            } else if edit_on_click {
+                self.last_click = None;
+                self.edit_existing_text(index, Some(position));
+            }
+        } else if let Some(PointerDrag::MoveEditingText { moved, .. }) = drag {
+            if moved.0 == 0.0
+                && moved.1 == 0.0
+                && let Some(mark) = self.active_text_mark().cloned()
+            {
+                self.text_cursor = self.text_cursor_at(&mark, self.to_physical(position));
+                self.dirty = true;
+            }
         } else if let Some(PointerDrag::TransformMark { index, .. }) = drag {
             if let Some(before) = self.transform_origin.take()
                 && self.marks.get(index).is_some_and(|after| *after != before)
@@ -2391,42 +2807,125 @@ impl Core {
                 ))
         {
             match key {
-                // Esc 放弃正在输入的文字；Ctrl+Enter、切换工具或点击别处提交。
+                // Esc 放弃正在输入的文字或还原二次编辑；Ctrl+Enter、切换工具或点击别处提交。
                 Keysym::Escape => {
                     self.text_editing = false;
                     self.preedit.clear();
-                    let bounds = self.pending.take().and_then(|mark| mark.bounds());
-                    self.damage(bounds);
+                    self.text_cursor = 0;
+                    if let Some((index, before)) = self.editing_mark.take() {
+                        self.replace_mark(index, *before);
+                        self.pick(Some(index));
+                    } else {
+                        let bounds = self.pending.take().and_then(|mark| mark.bounds());
+                        self.damage(bounds);
+                    }
                 }
                 Keysym::Return | Keysym::KP_Enter if ctrl => self.commit_pending(),
-                Keysym::Return | Keysym::KP_Enter => self.refresh_text(|mark| mark.text.push('\n')),
-                Keysym::BackSpace => self.refresh_text(|mark| {
-                    mark.text.pop();
-                }),
+                Keysym::Return | Keysym::KP_Enter => self.insert_text("\n"),
+                Keysym::Left => {
+                    if let Some(mark) = self.active_text_mark() {
+                        let at = Self::clamp_text_cursor(&mark.text, self.text_cursor);
+                        self.text_cursor = mark.text[..at]
+                            .char_indices()
+                            .next_back()
+                            .map_or(0, |(i, _)| i);
+                    }
+                }
+                Keysym::Right => {
+                    if let Some(mark) = self.active_text_mark() {
+                        let at = Self::clamp_text_cursor(&mark.text, self.text_cursor);
+                        if let Some(ch) = mark.text[at..].chars().next() {
+                            self.text_cursor = at + ch.len_utf8();
+                        }
+                    }
+                }
+                Keysym::Home => {
+                    if let Some(mark) = self.active_text_mark() {
+                        let at = Self::clamp_text_cursor(&mark.text, self.text_cursor);
+                        self.text_cursor =
+                            mark.text[..at].rfind('\n').map_or(0, |i| i + 1);
+                    }
+                }
+                Keysym::End => {
+                    if let Some(mark) = self.active_text_mark() {
+                        let at = Self::clamp_text_cursor(&mark.text, self.text_cursor);
+                        self.text_cursor = mark.text[at..]
+                            .find('\n')
+                            .map_or(mark.text.len(), |i| at + i);
+                    }
+                }
+                Keysym::BackSpace => {
+                    let cursor = self.text_cursor;
+                    let mut next_cursor = cursor;
+                    self.refresh_text(|mark| {
+                        let at = Self::clamp_text_cursor(&mark.text, cursor);
+                        if let Some((prev, _)) = mark.text[..at].char_indices().next_back() {
+                            mark.text.replace_range(prev..at, "");
+                            next_cursor = prev;
+                        } else {
+                            next_cursor = at;
+                        }
+                    });
+                    self.text_cursor = next_cursor;
+                }
+                Keysym::Delete => {
+                    let cursor = self.text_cursor;
+                    self.refresh_text(|mark| {
+                        let at = Self::clamp_text_cursor(&mark.text, cursor);
+                        if let Some(ch) = mark.text[at..].chars().next() {
+                            mark.text.replace_range(at..at + ch.len_utf8(), "");
+                        }
+                    });
+                }
                 _ => {
                     if let Some(text) = utf8
                         && !ctrl
                         && !text.chars().any(char::is_control)
                     {
-                        let text = text.to_owned();
-                        self.refresh_text(|mark| mark.text.push_str(&text));
+                        self.insert_text(text);
                     }
                 }
             }
+            return;
+        }
+        if self.ui.editing
+            && let Some(index) = self.picked
+            && !ctrl
+            && self.ui.menu.is_none()
+            && self.pointer_drag.is_none()
+            && matches!(
+                key,
+                Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down
+            )
+        {
+            let step = if shift { 10.0 } else { 1.0 };
+            let (dx, dy) = match key {
+                Keysym::Left => (-step, 0.0),
+                Keysym::Right => (step, 0.0),
+                Keysym::Up => (0.0, -step),
+                Keysym::Down => (0.0, step),
+                _ => unreachable!(),
+            };
+            self.damage_frame();
+            self.shift_mark(index, dx, dy);
+            self.damage_frame();
+            self.edits.push(Edit::Move { index, dx, dy });
+            self.redo.clear();
             return;
         }
         match key {
             Keysym::Escape => {
                 if self.ui.menu.is_some() {
                     self.ui.menu = None;
-                } else if self.picked.is_some() && self.ui.tool == 0 {
-                    self.pick(None);
                 } else if self.pending.is_some() {
                     let bounds = self.pending.take().and_then(|mark| mark.bounds());
                     self.pointer_drag = None;
                     self.damage(bounds);
                 } else if self.ui.tool != 0 {
+                    self.pick(None);
                     self.ui.tool = 0;
+                } else if self.picked.is_some() {
+                    self.pick(None);
                 } else {
                     self.exit = true;
                 }
@@ -2449,6 +2948,16 @@ impl Core {
             Keysym::Return | Keysym::KP_Enter if !self.ui.editing => {
                 self.nudge_anchor = None;
                 self.ui.editing = true;
+            }
+            Keysym::Return | Keysym::KP_Enter if self.ui.editing => {
+                if let Some(index) = self.picked
+                    && self
+                        .marks
+                        .get(index)
+                        .is_some_and(|m| m.kind == marks::TEXT && m.movable())
+                {
+                    self.edit_existing_text(index, None);
+                }
             }
             _ => {}
         }
@@ -3050,5 +3559,145 @@ mod tests {
             .unwrap();
         assert_eq!(pending.ready.read(&mut [0]).unwrap(), 0);
         assert_eq!(pending.result.try_recv().unwrap(), windows());
+    }
+
+    #[test]
+    fn shape_tool_drags_border_auto_picks_and_draws_inside_hollow_area() {
+        let (mut core, _, _) = setup();
+        core.ui.editing = true;
+        core.selection = core.bounds();
+        core.ui.tool = marks::RECTANGLE;
+
+        // 画一个矩形，松手后自动选中（无需按 Esc）。
+        core.handle_press((80., 80.));
+        core.pointer_motion((240., 200.));
+        core.handle_release((240., 200.));
+        assert_eq!(core.marks.len(), 1);
+        assert_eq!(core.picked, Some(0));
+        assert!(core.frame_mark().is_some());
+
+        // 直接拖动已有矩形的边框移动位置。
+        let before = core.marks[0].geometry();
+        core.handle_press((80., 140.));
+        core.pointer_motion((100., 156.));
+        core.handle_release((100., 156.));
+        let after = core.marks[0].geometry();
+        assert!((after.0 - before.0 - 25.0).abs() < 1.0);
+        assert!((after.1 - before.1 - 20.0).abs() < 1.0);
+        assert_eq!(core.marks.len(), 1);
+
+        // 在矩形空心内部继续画第二个矩形。
+        core.handle_press((160., 140.));
+        core.pointer_motion((200., 170.));
+        core.handle_release((200., 170.));
+        assert_eq!(core.marks.len(), 2);
+        assert_eq!(core.picked, Some(1));
+
+        // 按一次 Esc 退回无工具并取消选中。
+        core.key(Keysym::Escape, None);
+        assert_eq!(core.ui.tool, 0);
+        assert_eq!(core.picked, None);
+    }
+
+    #[test]
+    fn text_reedit_cursor_drag_escape_undo_and_preedit() {
+        let (mut core, _, _) = setup();
+        core.ui.editing = true;
+        core.selection = core.bounds();
+        core.ui.tool = marks::TEXT;
+        core.ui.color = [255, 0, 0, 255];
+
+        // 新建文字并输入。
+        core.handle_press((100., 100.));
+        assert!(core.text_editing);
+        core.insert_text("abcd");
+        assert_eq!(core.text_cursor, 4);
+        core.commit_pending();
+        assert_eq!(core.marks.len(), 1);
+        assert_eq!(core.picked, Some(0));
+
+        // 文字工具下单击已有文字进入二次编辑。
+        let text_center = {
+            let (l, t, r, b) = core.marks[0].geometry();
+            let s = f64::from(core.scale());
+            (f64::from((l + r) * 0.5) / s, f64::from((t + b) * 0.5) / s)
+        };
+        core.handle_press(text_center);
+        core.handle_release(text_center);
+        assert!(core.text_editing);
+        assert_eq!(core.editing_mark.as_ref().map(|(i, _)| *i), Some(0));
+
+        // 方向键/Home/End/BackSpace/Delete/中间插入。
+        core.key(Keysym::End, None);
+        core.key(Keysym::Left, None);
+        core.key(Keysym::Left, None);
+        core.insert_text("XY");
+        assert_eq!(core.marks[0].text, "abXYcd");
+        core.key(Keysym::BackSpace, None);
+        assert_eq!(core.marks[0].text, "abXcd");
+        core.key(Keysym::Delete, None);
+        assert_eq!(core.marks[0].text, "abXd");
+
+        // 预编辑文字临时插入光标处并正确还原。
+        core.preedit = "拼".into();
+        let caret = core.caret_rect();
+        assert!(caret.is_some());
+        let span = core.insert_preedit_for_draw();
+        assert_eq!(core.marks[0].text, "abX拼d");
+        core.remove_preedit_after_draw(span);
+        assert_eq!(core.marks[0].text, "abXd");
+        core.preedit.clear();
+
+        // 按 Esc 放弃二次编辑并完整还原。
+        core.key(Keysym::Escape, None);
+        assert!(!core.text_editing);
+        assert_eq!(core.marks[0].text, "abcd");
+        assert_eq!(core.picked, Some(0));
+
+        // 切到无工具后双击已有文字进入二次编辑，修改样式并提交。
+        core.ui.tool = 0;
+        core.handle_press(text_center);
+        core.handle_release(text_center);
+        core.handle_press(text_center);
+        core.handle_release(text_center);
+        assert!(core.text_editing);
+        core.key(Keysym::End, None);
+        core.insert_text("!");
+        core.ui.color = [0, 0, 255, 255];
+        core.apply_text_style();
+        core.commit_pending();
+        assert_eq!(core.marks[0].text, "abcd!");
+        assert_eq!(core.marks[0].color, [0, 0, 255, 255]);
+
+        // 撤销和重做。
+        core.undo();
+        assert_eq!(core.marks[0].text, "abcd");
+        assert_eq!(core.marks[0].color, [255, 0, 0, 255]);
+        core.redo();
+        assert_eq!(core.marks[0].text, "abcd!");
+
+        // 选中状态下方向键微调位置并支持撤销。
+        let x0 = core.marks[0].x1;
+        core.key(Keysym::Right, None);
+        core.shift = true;
+        core.key(Keysym::Down, None);
+        core.shift = false;
+        assert!((core.marks[0].x1 - (x0 + 1.0)).abs() < 0.01);
+        core.undo();
+        assert!((core.marks[0].x1 - (x0 + 1.0)).abs() < 0.01);
+        core.undo();
+        assert!((core.marks[0].x1 - x0).abs() < 0.01);
+
+        // 清空文字后提交不可再命中，撤销可恢复。
+        core.edit_existing_text(0, None);
+        core.key(Keysym::Home, None);
+        for _ in 0..5 {
+            core.key(Keysym::Delete, None);
+        }
+        core.commit_pending();
+        assert!(!core.marks[0].movable());
+        core.undo();
+        assert!(core.marks[0].movable());
+        assert_eq!(core.marks[0].text, "abcd!");
     }
 }

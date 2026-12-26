@@ -226,6 +226,7 @@ impl Mark {
     /// 橡皮擦与马赛克/模糊依赖下方像素，移动后语义不清，不参与选择。
     pub fn movable(&self) -> bool {
         !matches!(self.kind, ERASER | MOSAIC | BLUR | FRAME)
+            && !(self.kind == TEXT && self.text.trim().is_empty())
     }
 
     /// 整体平移标注，保留内容与样式。
@@ -380,6 +381,53 @@ impl Mark {
                     && x <= b.right() as f32 + t
                     && y <= b.bottom() as f32 + t
             }),
+        }
+    }
+
+    /// 绘图工具下的命中测试：空心图形（矩形/方形/圆形）只命中边框，
+    /// 便于在框内继续绘制新图形；其余标注与 `hit` 相同。
+    pub fn hit_border(&self, x: f32, y: f32, tolerance: f32) -> bool {
+        if !self.movable() {
+            return false;
+        }
+        let (x, y) = if self.angle == 0.0 {
+            (x, y)
+        } else {
+            rotate_point((x, y), -self.angle, self.center())
+        };
+        match self.kind {
+            RECTANGLE | SQUARE => {
+                let (l, t, r, b) = self.geometry();
+                let w = self.width.max(1) as f32;
+                if x < l - tolerance
+                    || x > r + tolerance
+                    || y < t - tolerance
+                    || y > b + tolerance
+                {
+                    return false;
+                }
+                let (il, ir) = (l + w + tolerance, r - w - tolerance);
+                let (it, ib) = (t + w + tolerance, b - w - tolerance);
+                !(il < ir && it < ib && x > il && x < ir && y > it && y < ib)
+            }
+            CIRCLE => {
+                let (l, t, r, b) = self.geometry();
+                let (cx, cy) = ((l + r) * 0.5, (t + b) * 0.5);
+                let (rx, ry) = ((r - l) * 0.5, (b - t) * 0.5);
+                let w = self.width.max(1) as f32;
+                let (orx, ory) = (rx + tolerance, ry + tolerance);
+                if orx <= 0.0
+                    || ory <= 0.0
+                    || ((x - cx) / orx).powi(2) + ((y - cy) / ory).powi(2) > 1.0
+                {
+                    return false;
+                }
+                let (irx, iry) = (rx - w - tolerance, ry - w - tolerance);
+                !(irx > 0.0
+                    && iry > 0.0
+                    && ((x - cx) / irx).powi(2) + ((y - cy) / iry).powi(2) < 1.0)
+            }
+            _ => self.hit(x, y, tolerance),
         }
     }
 }
@@ -1709,5 +1757,47 @@ mod tests {
         render_layer(&mut pm2.as_mut(), (0, 0), &[rblur], &src, &mut fonts).unwrap();
         assert!(pm2.data()[(28 * 80 + 40) * 4 + 3] > 0);
         assert_eq!(pm2.data()[(2 * 80 + 2) * 4 + 3], 0);
+    }
+
+    #[test]
+    fn hit_border_matches_hollow_edges_and_rejects_empty_text() {
+        let mut rect = Mark::new(RECTANGLE, 10.0, 10.0, [255, 0, 0, 255], 4);
+        rect.update(110.0, 70.0);
+        assert!(rect.hit_border(10.0, 40.0, 4.0));
+        assert!(rect.hit_border(60.0, 12.0, 4.0));
+        assert!(!rect.hit_border(60.0, 40.0, 4.0));
+        assert!(!rect.hit_border(2.0, 40.0, 4.0));
+
+        // 旋转 90° 后按旋转后的边框命中。
+        rect.angle = std::f32::consts::FRAC_PI_2;
+        let (cx, cy) = rect.center();
+        assert!(rect.hit_border(cx + 30.0, cy, 4.0));
+        assert!(!rect.hit_border(cx, cy, 4.0));
+
+        let mut square = Mark::new(SQUARE, 20.0, 20.0, [0; 4], 4);
+        square.update(120.0, 80.0);
+        assert!(square.hit_border(22.0, 50.0, 4.0));
+        assert!(!square.hit_border(50.0, 50.0, 4.0));
+
+        // 窄小实心框内部也命中边框。
+        let mut tiny = Mark::new(RECTANGLE, 10.0, 10.0, [0; 4], 8);
+        tiny.update(20.0, 20.0);
+        assert!(tiny.hit_border(15.0, 15.0, 2.0));
+
+        let mut circle = Mark::new(CIRCLE, 0.0, 0.0, [0; 4], 4);
+        circle.update(100.0, 100.0);
+        assert!(circle.hit_border(50.0, 2.0, 4.0));
+        assert!(!circle.hit_border(50.0, 50.0, 4.0));
+        assert!(!circle.hit_border(2.0, 2.0, 2.0));
+
+        let mut text = Mark::new(TEXT, 10.0, 10.0, [0; 4], 1);
+        assert!(!text.movable());
+        assert!(!text.hit(10.0, 10.0, 6.0));
+        text.text = "  ".into();
+        assert!(!text.movable());
+        text.text = "hello".into();
+        text.extent = (40.0, 20.0);
+        assert!(text.movable());
+        assert!(text.hit_border(20.0, 20.0, 2.0));
     }
 }

@@ -359,26 +359,18 @@ impl NativeEditor {
             return Ok(());
         }
         // 预编辑文字只用于显示，不进入标注历史。
-        let committed_len = match self.core.pending.as_mut() {
-            Some(mark) if self.core.text_editing && !self.core.preedit.is_empty() => {
-                let len = mark.text.len();
-                mark.text.push_str(&self.core.preedit);
-                Some(len)
-            }
-            _ => None,
-        };
         let caret = self.core.caret_rect();
+        let preedit_span = self.core.insert_preedit_for_draw();
         // 输入法光标使用屏幕坐标；长图画布需要减去视图偏移。
         let view = self.core.view;
         self.sync_ime(caret.map(|c| RectPx::new(c.x - view.0, c.y - view.1, c.width, c.height)));
         if self.soft.is_some() {
             let result = self.draw_soft(caret, qh);
-            if let (Some(len), Some(mark)) = (committed_len, self.core.pending.as_mut()) {
-                mark.text.truncate(len);
-            }
+            self.core.remove_preedit_after_draw(preedit_span);
             return result;
         }
         let Some(scene) = self.scene.as_mut() else {
+            self.core.remove_preedit_after_draw(preedit_span);
             return Ok(());
         };
         for rect in self.core.damaged.drain(..) {
@@ -404,9 +396,7 @@ impl NativeEditor {
             qh,
         );
         core.pop_overlay(overlay);
-        if let (Some(len), Some(mark)) = (committed_len, self.core.pending.as_mut()) {
-            mark.text.truncate(len);
-        }
+        core.remove_preedit_after_draw(preedit_span);
         let (changed, complete, preview_error) = result?;
         let banner_changed = preview_error.is_some_and(|error| {
             if self.core.ui.error.as_ref() == Some(&error) {
@@ -1128,7 +1118,11 @@ impl Dispatch<ZwpTextInputV3, ()> for NativeEditor {
                 let (commit, preedit) = std::mem::take(&mut state.ime_pending);
                 state.core.preedit = preedit.unwrap_or_default();
                 let commit = commit.unwrap_or_default();
-                state.core.refresh_text(|mark| mark.text.push_str(&commit));
+                if commit.is_empty() {
+                    state.core.refresh_text(|_| {});
+                } else {
+                    state.core.insert_text(&commit);
+                }
             }
             _ => {}
         }
