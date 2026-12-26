@@ -10,28 +10,35 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 
 /// 列表与截图端的工具一一对应；不把继承得到的值误写成显式覆盖。
 macro_rules! tools {
-    ($(($field:ident, $title:literal)),+ $(,)?) => {
+    ($(($field:ident, $title:literal, $mark:ident)),+ $(,)?) => {
         pub const NAMES: &[(&str, &str)] = &[$((stringify!($field), $title)),+];
+        // 关联参数和对应的原生样张。强度用固定区域展示，避免被当前笔径限制。
+        pub fn preview(tools: &ToolsConfig, key: &str) -> (u8, u32) {
+            match key {
+                $(stringify!($field) => (babry::marks::$mark, tools.$field.default),)+
+                _ => unreachable!("内部工具名"),
+            }
+        }
         pub fn range<'a>(tools: &'a mut ToolsConfig, key: &str) -> &'a mut ToolSizeConfig {
             match key { $(stringify!($field) => &mut tools.$field,)+ _ => unreachable!("内部工具名") }
         }
     };
 }
 tools!(
-    (pen, "画笔"),
-    (highlighter, "荧光笔"),
-    (rectangle, "矩形"),
-    (square, "方形"),
-    (circle, "圆形"),
-    (line, "直线"),
-    (arrow, "箭头"),
-    (text, "文字"),
-    (number, "序号"),
-    (mosaic, "马赛克"),
-    (mosaic_strength, "马赛克块"),
-    (blur, "模糊"),
-    (blur_strength, "模糊度"),
-    (eraser, "橡皮擦")
+    (pen, "画笔", PEN),
+    (highlighter, "荧光笔", HIGHLIGHTER),
+    (rectangle, "矩形", RECTANGLE),
+    (square, "方形", SQUARE),
+    (circle, "圆形", CIRCLE),
+    (line, "直线", LINE),
+    (arrow, "箭头", ARROW),
+    (text, "文字", TEXT),
+    (number, "序号", NUMBER),
+    (mosaic, "马赛克", MOSAIC),
+    (mosaic_strength, "马赛克块", MOSAIC_RECT),
+    (blur, "模糊", BLUR),
+    (blur_strength, "模糊度", BLUR_RECT),
+    (eraser, "橡皮擦", ERASER)
 );
 
 /// 读取 `[gui].appearance` 配置；缺失时默认为跟随系统。

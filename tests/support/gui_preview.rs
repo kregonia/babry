@@ -157,12 +157,17 @@ fn preview_geometry(image: &ShmImage) -> (f64, f64, f64, f64, f64) {
 }
 
 /// 从未选中轨道的连续像素和左侧已选轨道找拖动端点，不依赖标题文字折行。
-fn preview_slider(image: &ShmImage, area: RectPx) -> (u32, u32, u32) {
+fn preview_slider(
+    image: &ShmImage,
+    area: RectPx,
+    control: [u8; 3],
+    accent: [u8; 3],
+) -> (u32, u32, u32) {
     let mut best = (0, 0, 0);
     for y in area.y as u32..area.bottom() as u32 {
         let mut run = 0;
         for x in area.x as u32..area.right() as u32 {
-            if image.rgba(x, y)[..3] == [37, 48, 66] {
+            if image.rgba(x, y)[..3] == control {
                 run += 1;
                 if run > best.0 {
                     best = (run, x, y);
@@ -172,12 +177,150 @@ fn preview_slider(image: &ShmImage, area: RectPx) -> (u32, u32, u32) {
             }
         }
     }
-    assert!(best.0 > area.width / 2, "没有找到深色模式的滑轨");
+    assert!(best.0 > area.width / 2, "没有找到滑轨");
     let (_, r, y) = best;
     let l = (area.x as u32..r)
-        .find(|&x| image.rgba(x, y)[..3] == [140, 200, 255])
+        .find(|&x| image.rgba(x, y)[..3] == accent)
         .expect("没有找到滑轨起点");
     (l, r, y)
+}
+
+#[test]
+#[ignore = "GPUI release binaries and dedicated interactive KDE/niri/X11 test desktop required"]
+fn gpui_preview_bubbles() {
+    let (temp, dir) = directory("gpui-bubbles");
+    let file = temp.path().join("babry/config.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let source = "[gui]\nappearance = 'light'\ntheme = 'default'\n[ocr]\nautostart = false\n";
+    std::fs::write(&file, source).unwrap();
+    let desk = PreviewDesk::new();
+    let native = std::fs::canonicalize(binary()).unwrap();
+    assert!(
+        native.with_file_name("babry-gui").is_file(),
+        "请先运行 ui/console/build.sh"
+    );
+    let mut gui = Editor(
+        Command::new(&native)
+            .arg("--settings")
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env("BABRY_THEME_DIR", native.parent().unwrap().join("themes"))
+            .env("BABRY_NO_DESKTOP_INSTALL", "1")
+            .stderr(File::create(dir.join("settings.log")).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    pause(950);
+    assert!(
+        gui.0.try_wait().unwrap().is_none(),
+        "工作台启动失败或已存在"
+    );
+    let (x0, y0, scale, w, h) = preview_geometry(&desk.frame());
+    let output = f64::from(desk.output.scale);
+    let ui = |x: f64, y: f64| ((x0 + x * scale) / output, (y0 + y * scale) / output);
+    let (rail, inset) = if w < 610. { (122., 14.) } else { (148., 20.) };
+    desk.click(ui(rail / 2., 154.));
+    pause(150);
+    // X11 的窗口 DPI 可独立于截图分辨率变化。用窗口比例定位控件，
+    // 用输出比例核对原生笔宽，不能拿预览自身的缩放作为期望值。
+    let px = |n: f64| (n * scale).round() as u32;
+    let stroke = |n: u32| (f64::from(n) * output).round().max(1.) as u32;
+    let area = RectPx::new(
+        (x0 + rail * scale) as i32,
+        (y0 + 230. * scale) as i32,
+        px(w - rail),
+        px(h.min(400.) - 230.),
+    );
+    let accent = [43, 130, 217];
+    let idle = desk.shot(&dir.join("idle.png"));
+    let (l, r, y) = preview_slider(&idle, area, [232, 240, 249], accent);
+    let at = |n: u32| {
+        let x = f64::from(l) + f64::from(r - l + 1) * f64::from(n - 1) / 63.;
+        ((x / output).round(), (f64::from(y) / output).round())
+    };
+
+    // 气泡在窗口边缘会偏离手柄，甚至延伸到侧栏。通过气泡底色找样张中轴。
+    let measure = |image: &ShmImage| {
+        let (mut left, mut right) = (image.width(), 0);
+        let bottom = y.saturating_sub(px(23.));
+        for x in x0 as u32..x0 as u32 + px(w) {
+            if image.rgba(x, bottom)[..3] == [229, 241, 255] {
+                left = left.min(x);
+                right = right.max(x);
+            }
+        }
+        if left > right {
+            return None;
+        }
+        let top = bottom.saturating_sub(px(26.));
+        let mut widths = Vec::new();
+        let mut run = 0;
+        for row in top.saturating_sub(px(100.))..=top {
+            if image.rgba(left.midpoint(right), row)[..3] == accent {
+                run += 1;
+            } else {
+                if run >= stroke(3) {
+                    widths.push(run);
+                }
+                run = 0;
+            }
+        }
+        Some(widths)
+    };
+    // 在 300 ms 悬停延迟两侧分别取帧，给合成器留出呈现时间。
+    desk.move_to(at(4));
+    pause(100);
+    assert_eq!(measure(&desk.frame()), None, "悬停不应立即弹出");
+    pause(350);
+    assert_eq!(
+        measure(&desk.shot(&dir.join("hover.png"))),
+        Some(vec![stroke(4)])
+    );
+
+    // 在松手前逐档截取，尤其检查旧样张停止变粗的 12 → 13 px 边界。
+    desk.button(true);
+    pause(40);
+    let samples = [12, 13, 32, 64].map(|n| {
+        desk.move_to(at(n));
+        pause(120);
+        (n, measure(&desk.shot(&dir.join(format!("pen-{n}.png")))))
+    });
+    desk.button(false);
+    for (n, sample) in samples {
+        assert_eq!(sample, Some(vec![stroke(n)]), "画笔 {n} px");
+    }
+    pause(400);
+    let released = desk.shot(&dir.join("released.png"));
+    assert_eq!(measure(&released), None, "松手后不应重新悬停");
+    // 小窗口中轨道下方可能是页脚分隔线。与获取焦点前的同一位置比对，
+    // 保证焦点提示仅在手柄上，不给轨道中段增加整行描边。
+    let mid = l.midpoint(r);
+    for row in y - px(13.)..=y + px(13.) {
+        if row.abs_diff(y) > px(5.) {
+            assert_eq!(released.rgba(mid, row), idle.rgba(mid, row), "滑块仍有外框");
+        }
+    }
+
+    // 移开鼠标，确保接下来的短显仅来自键盘，并在 1200 ms 后消失。
+    desk.move_to(ui(10., 10.));
+    desk.key(105, "Left", false);
+    pause(600);
+    assert_eq!(
+        measure(&desk.shot(&dir.join("left.png"))),
+        Some(vec![stroke(63)])
+    );
+    desk.move_to(ui(30., 30.));
+    pause(700);
+    assert_eq!(measure(&desk.frame()), None, "移动鼠标不应延长微调预览");
+
+    desk.click(ui(rail + inset + 64., 130.));
+    desk.move_to(at(4));
+    pause(450);
+    assert_eq!(
+        measure(&desk.shot(&dir.join("rectangle.png"))),
+        Some(vec![stroke(4), stroke(4)]),
+        "矩形预览中轴应穿过上下两条边框"
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), source);
 }
 
 #[test]
@@ -335,6 +478,8 @@ fn gpui_settings_capture_and_memory() {
             ((w - rail - 2. * inset) * origin.2) as u32,
             ((h.min(355.) - 35. - 234.) * origin.2) as u32,
         ),
+        [37, 48, 66],
+        [140, 200, 255],
     );
     let at = |v: f64| {
         (

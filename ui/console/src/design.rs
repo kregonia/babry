@@ -5,12 +5,16 @@ use gpui::{
     prelude::*, px, rgb,
 };
 
-#[derive(Clone, Copy)]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub dark: bool,
     pub rail: u32,
     pub paper: u32,
     pub surface: u32,
+    pub preview_surface: u32,
+    pub preview_outline: u32,
     pub ink: u32,
     pub muted: u32,
     pub line: u32,
@@ -29,7 +33,27 @@ pub struct Theme {
     pub on_green_tint: u32,
     pub warn: u32,
 }
-use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 气泡沿用工作台配色。皮肤只提供样式，滑块、样张和定位规则由各主题共用。
+#[derive(Clone, Copy)]
+pub struct PreviewStyle {
+    pub surface: u32,
+    pub outline: u32,
+    pub label: u32,
+    pub radius: gpui::Pixels,
+    pub shadow: gpui::Hsla,
+}
+impl Theme {
+    pub fn preview(self) -> PreviewStyle {
+        PreviewStyle {
+            surface: self.preview_surface,
+            outline: self.preview_outline,
+            label: self.on_tint,
+            radius: rad(12.),
+            shadow: gpui::rgba(self.hue(0x19375f20, 0x050b1640)).into(),
+        }
+    }
+}
 
 static SNIPASTE_SKIN: AtomicBool = AtomicBool::new(cfg!(feature = "snipaste"));
 
@@ -55,6 +79,8 @@ impl Theme {
         rail: 0xedf4fc,
         paper: 0xf7faff,
         surface: 0xffffff,
+        preview_surface: 0xe5f1ff,
+        preview_outline: 0x94b9df,
         ink: 0x1b2432,
         muted: 0x5a687c,
         line: 0xd8e4f0,
@@ -78,6 +104,8 @@ impl Theme {
         rail: 0x181f2a,
         paper: 0x11161f,
         surface: 0x1c2432,
+        preview_surface: 0x293d56,
+        preview_outline: 0x527698,
         ink: 0xe6eef9,
         muted: 0x9ba9bf,
         line: 0x2d394c,
@@ -101,6 +129,8 @@ impl Theme {
         rail: 0xf2f4f7,
         paper: 0xf8f9fa,
         surface: 0xffffff,
+        preview_surface: 0xe5effb,
+        preview_outline: 0x86a8cc,
         ink: 0x242830,
         muted: 0x646e7d,
         line: 0xc8cdd4,
@@ -124,6 +154,8 @@ impl Theme {
         rail: 0x1e2024,
         paper: 0x222428,
         surface: 0x2a2d33,
+        preview_surface: 0x2c4057,
+        preview_outline: 0x51769a,
         ink: 0xeceff4,
         muted: 0x9aa0ab,
         line: 0x424750,
