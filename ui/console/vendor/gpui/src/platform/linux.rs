@@ -22,6 +22,11 @@ pub(crate) use platform::*;
 pub(crate) use text_system::*;
 #[cfg(feature = "wayland")]
 pub(crate) use wayland::*;
+#[cfg(feature = "wayland")]
+pub use wayland::{
+    set_wayland_software_pixel_limit, wayland_software_effective_pixels,
+    wayland_software_output_pixels,
+};
 #[cfg(feature = "x11")]
 pub(crate) use x11::*;
 

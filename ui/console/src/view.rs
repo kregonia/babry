@@ -2,10 +2,14 @@
 mod font;
 mod ocr;
 mod preview;
+mod translate;
 use crate::{
     design::*,
     icons::Icon,
-    settings::{self, Appearance, ImageFormat, NAMES, Settings},
+    settings::{
+        self, Appearance, ImageFormat, MAX_RENDER_PIXELS, MIN_RENDER_PIXELS, NAMES, RenderPixels,
+        Settings,
+    },
 };
 use babry::{
     config::{self, NiriBorderWidth, OcrAfterCopy, ToolSizeConfig},
@@ -24,6 +28,7 @@ pub enum Page {
     General,
     Brushes,
     Ocr,
+    Translate,
 }
 impl Page {
     fn title(self) -> &'static str {
@@ -32,6 +37,7 @@ impl Page {
             Self::General => "常规设置",
             Self::Brushes => "标注工具",
             Self::Ocr => "OCR 识别",
+            Self::Translate => "翻译识别",
         }
     }
     fn icon(self) -> Icon {
@@ -40,6 +46,7 @@ impl Page {
             Self::General => Icon::Settings,
             Self::Brushes => Icon::Pencil,
             Self::Ocr => Icon::Ocr,
+            Self::Translate => Icon::Translate,
         }
     }
     fn id(self) -> &'static str {
@@ -48,6 +55,7 @@ impl Page {
             Self::General => "nav-general",
             Self::Brushes => "nav-tools",
             Self::Ocr => "nav-ocr",
+            Self::Translate => "nav-translate",
         }
     }
 }
@@ -79,6 +87,7 @@ pub struct Center {
     themes: Vec<ThemeInfo>,
     theme_dropdown_open: bool,
     manager: ocr::Manager,
+    translate_mgr: translate::TranslateManager,
     font: font::FontPicker,
     system_en_font: Option<String>,
     focus: FocusHandle,
@@ -132,6 +141,7 @@ impl Center {
             themes: theme::list_themes(),
             theme_dropdown_open: false,
             manager: ocr::Manager::default(),
+            translate_mgr: translate::TranslateManager::default(),
             font: font::FontPicker::default(),
             system_en_font: babry::font::default_en_family(),
             status: String::new(),
@@ -142,8 +152,8 @@ impl Center {
         }
     }
     pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.manager.busy {
-            self.status = "请等待 OCR 操作完成".into();
+        if self.manager.busy || self.translate_mgr.busy {
+            self.status = "请等待后台操作完成".into();
             cx.notify();
             return false;
         }
@@ -162,6 +172,7 @@ impl Center {
     pub fn switch(&mut self, page: Page, cx: &mut Context<Self>) {
         self.manager.confirm = None;
         self.manager.picker = None;
+        self.translate_mgr.confirm = None;
         self.theme_dropdown_open = false;
         self.font.close();
         self.page = page;
@@ -170,6 +181,9 @@ impl Center {
         }
         if page == Page::Ocr {
             self.watch_worker(cx);
+        }
+        if page == Page::Translate {
+            self.watch_translate_worker(cx);
         }
         self.preview.clear();
         if page == Page::Home {
@@ -183,10 +197,15 @@ impl Center {
         cx.notify();
     }
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.manager.busy {
+        if self.manager.busy || self.translate_mgr.busy {
             return;
         }
         let old = self.model.as_ref().ok().and_then(Settings::active_worker);
+        let old_tr = self
+            .model
+            .as_ref()
+            .ok()
+            .and_then(Settings::active_translate_worker);
         let old_theme = self
             .model
             .as_ref()
@@ -201,6 +220,7 @@ impl Center {
         if !self.error {
             self.theme_dropdown_open = false;
             self.sync_worker(old, false, cx);
+            self.sync_translate_worker(old_tr, false, cx);
             if let Some(theme_id) = old_theme {
                 if self.console_needs_handoff(&theme_id) {
                     self.launch.replace(Some(vec!["--settings".into()]));
@@ -362,6 +382,7 @@ impl Center {
             .child(nav(Page::General))
             .child(nav(Page::Brushes))
             .child(nav(Page::Ocr))
+            .child(nav(Page::Translate))
             .child(div().flex_1())
             .child(div().h(px(1.)).bg(rgb(t.line)))
             .child(
@@ -414,6 +435,7 @@ impl Center {
                             Page::General => "管理界面外观、字体、保存位置和截图选项",
                             Page::Brushes => "配置工具的默认值与可用范围",
                             Page::Ocr => "安装、切换和管理本地识别引擎",
+                            Page::Translate => "安装、切换和管理本地或联网翻译引擎",
                         },
                         12.,
                         t.muted,
@@ -753,6 +775,8 @@ impl Center {
                 g.child(divider(t)).child(self.theme_row(p, t, cx))
             })
             .child(divider(t))
+            .child(self.render_pixels_row(p, t, cx))
+            .child(divider(t))
             .child(folder)
             .child(divider(t))
             .child(save_format);
@@ -772,6 +796,100 @@ impl Center {
                     .child(self.ocr_rows(p, t, cx)),
                 t,
             ))
+            .child(section(
+                "翻译识别",
+                group(t)
+                    .child(self.translate_autostart_row(p, t, cx))
+                    .child(divider(t))
+                    .child(self.translate_rows(p, t, cx)),
+                t,
+            ))
+    }
+    fn render_pixels_row(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
+        const STEP: u64 = 500_000;
+        let current = p.draft.render_pixels;
+        let is_auto = matches!(current, RenderPixels::Auto);
+        let effective = gpui::wayland_software_effective_pixels();
+        let format_px = |n: u64| {
+            if n.is_multiple_of(10_000) {
+                format!("{} 万", n / 10_000)
+            } else {
+                format!("{:.1} 万", n as f64 / 10_000.0)
+            }
+        };
+        let hint = match current {
+            RenderPixels::Auto => {
+                if babry::clipboard::x11_session() {
+                    "仅 Wayland 生效；当前自动适配".to_owned()
+                } else {
+                    format!(
+                        "自动适配当前显示器（当前约 {} 像素）",
+                        format_px(effective)
+                    )
+                }
+            }
+            RenderPixels::Manual(n) => {
+                let mb = (n as f64 * 8.0 / (1024.0 * 1024.0)).round() as u64;
+                format!("手动上限（双缓冲约 {mb} MB），调高更清晰、调低更省 CPU")
+            }
+        };
+        let set_pixels = |s: &mut Self, v: RenderPixels, cx: &mut Context<Self>| {
+            if let Ok(p) = &mut s.model {
+                p.draft.render_pixels = v;
+            }
+            gpui::set_wayland_software_pixel_limit(v.manual_option());
+            s.changed(cx);
+        };
+        let manual_val = match current {
+            RenderPixels::Manual(n) => n,
+            RenderPixels::Auto => effective,
+        };
+        let initial_manual = ((effective.saturating_add(STEP / 2) / STEP) * STEP)
+            .clamp(MIN_RENDER_PIXELS, MAX_RENDER_PIXELS)
+            .max(2_500_000);
+        list_row()
+            .child(tile(Icon::Display, t))
+            .child(desc("渲染像素上限", hint, t))
+            .when(!is_auto, |r| {
+                r.child(icon_button(
+                    "rp-less",
+                    Icon::Minus,
+                    t,
+                    cx.listener(move |s, _, _, cx| {
+                        let next = manual_val.saturating_sub(STEP).max(MIN_RENDER_PIXELS);
+                        set_pixels(s, RenderPixels::Manual(next), cx);
+                    }),
+                ))
+                .child(text(format_px(manual_val), 12., t.ink))
+                .child(icon_button(
+                    "rp-more",
+                    Icon::Plus,
+                    t,
+                    cx.listener(move |s, _, _, cx| {
+                        let next = manual_val.saturating_add(STEP).min(MAX_RENDER_PIXELS);
+                        set_pixels(s, RenderPixels::Manual(next), cx);
+                    }),
+                ))
+            })
+            .child(
+                cluster(t)
+                    .child(segment(
+                        "rp-auto",
+                        "自动",
+                        is_auto,
+                        t,
+                        cx.listener(move |s, _, _, cx| set_pixels(s, RenderPixels::Auto, cx)),
+                    ))
+                    .child(segment(
+                        "rp-manual",
+                        "手动",
+                        !is_auto,
+                        t,
+                        cx.listener(move |s, _, _, cx| {
+                            set_pixels(s, RenderPixels::Manual(initial_manual), cx)
+                        }),
+                    )),
+            )
     }
     fn ocr_autostart_row(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let hint = match p.draft.catalog.selected() {
@@ -818,7 +936,11 @@ impl Center {
                         t,
                         cx.listener(|s, _, _, cx| {
                             if let Ok(p) = &mut s.model {
-                                p.draft.ocr_enabled = Some(!p.draft.ocr_enabled.unwrap_or(true));
+                                let next = !p.draft.ocr_enabled.unwrap_or(true);
+                                p.draft.ocr_enabled = Some(next);
+                                if !next && p.draft.translate_catalog.active.is_some() {
+                                    p.draft.translate_enabled = Some(false);
+                                }
                             }
                             s.changed(cx);
                         }),
@@ -1072,12 +1194,13 @@ impl Center {
                 false,
                 t,
                 cx.listener(|s, _, w, cx| {
-                    if s.manager.busy {
+                    if s.manager.busy || s.translate_mgr.busy {
                         return;
                     }
                     s.preview.clear();
                     s.manager.confirm = None;
                     s.manager.picker = None;
+                    s.translate_mgr.confirm = None;
                     s.theme_dropdown_open = false;
                     s.font.close();
                     s.themes = theme::list_themes();
@@ -1085,9 +1208,17 @@ impl Center {
                         && p.dirty()
                     {
                         p.revert();
+                        gpui::set_wayland_software_pixel_limit(
+                            p.draft.render_pixels.manual_option(),
+                        );
                         s.status = "已撤销更改".into();
                     } else {
                         s.model = load();
+                        if let Ok(p) = &s.model {
+                            gpui::set_wayland_software_pixel_limit(
+                                p.draft.render_pixels.manual_option(),
+                            );
+                        }
                         s.status.clear();
                     }
                     s.error = false;
@@ -1128,6 +1259,7 @@ impl Render for Center {
             (Page::General, Ok(p)) => self.general(p, t, cx),
             (Page::Brushes, Ok(p)) => self.brushes(p, t, cx),
             (Page::Ocr, Ok(p)) => self.ocr(p, t, cx),
+            (Page::Translate, Ok(p)) => self.translate_page(p, t, cx),
             (_, Err(e)) => group(t)
                 .p(px(11.))
                 .gap_1()
@@ -1147,6 +1279,7 @@ impl Render for Center {
                         Page::General => "general-body",
                         Page::Brushes => "tools-body",
                         Page::Ocr => "ocr-body",
+                        Page::Translate => "translate-body",
                     })
                     .flex_1()
                     .min_h_0()

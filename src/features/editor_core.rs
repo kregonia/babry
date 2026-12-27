@@ -5,17 +5,18 @@
 //! 指针使用输出逻辑坐标；`view` 是屏幕物理原点对应的图像坐标（长图滚动时变化）。
 use crate::{
     clipboard,
-    config::{self, OcrAfterCopy, OcrConfig},
+    config::{self, OcrAfterCopy, OcrConfig, TranslateConfig},
     core::RectPx,
     export,
     font::Fonts,
     marks::{self, Mark},
-    native_ui::reading::{Hit as ReadingHit, Panel as ReadingPanel},
+    native_ui::reading::{Hit as ReadingHit, LangMenuKind, Panel as ReadingPanel},
     native_ui::{self, Action, BoxF, Menu, NoticeKind, Pick, ToolSlot, Track, picker},
     nudge::{Direction, Nudge, Operation},
     ocr,
     shm_image::ShmImage,
     smart_select,
+    translate::{self, TranslateRequest, TranslateResult},
 };
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use std::{
@@ -124,6 +125,7 @@ impl Snapshot {
     fn recognize(
         mut self,
         config: OcrConfig,
+        translate_config: TranslateConfig,
         screen: (u32, u32),
         selection: BoxF,
         toolbar: BoxF,
@@ -134,8 +136,11 @@ impl Snapshot {
         })?;
         let reading = crate::ocr_text::Reading::from(result);
         Ok((!reading.text.trim().is_empty()).then(|| {
-            Box::new(ReadingPanel::new(
+            let translate_opt =
+                (config.is_available() && translate_config.is_available()).then_some(&translate_config);
+            Box::new(ReadingPanel::new_with_translate(
                 reading,
+                translate_opt,
                 &mut self.fonts,
                 screen,
                 selection,
@@ -318,9 +323,12 @@ pub struct Core {
     pub save_dir: PathBuf,
     pub output_name: Option<String>,
     pub ocr_config: OcrConfig,
+    pub translate_config: TranslateConfig,
     save_format: config::ImageFormat,
     compression: png::Compression,
     ocr_pending: Option<Job<Option<Box<ReadingPanel>>>>,
+    translate_pending: Option<Job<(u64, Result<TranslateResult, String>)>>,
+    translate_gen: u64,
     export_pending: Option<Job<()>>,
     pub exit: bool,
     /// 工具栏长截图按钮发出的请求，由前端处理。
@@ -411,9 +419,12 @@ impl Core {
             save_dir: init.save_dir,
             output_name: init.output,
             ocr_config: init.settings.ocr,
+            translate_config: init.settings.translate,
             save_format: init.settings.save_format,
             compression: init.settings.compression,
             ocr_pending: None,
+            translate_pending: None,
+            translate_gen: 0,
             export_pending: None,
             exit: false,
             longshot: None,
@@ -697,7 +708,7 @@ impl Core {
         }
         if let Some(panel) = &mut self.ui.ocr_result {
             if panel.bounds.contains(position) || panel.dragging {
-                panel.scroll(steps.saturating_mul(3));
+                panel.scroll_at(position, steps.saturating_mul(3));
                 if panel.dragging {
                     panel.drag(position);
                 }
@@ -1553,11 +1564,23 @@ impl Core {
         }
     }
 
+    pub fn has_animation(&self) -> bool {
+        self.ui
+            .ocr_result
+            .as_ref()
+            .is_some_and(|panel| panel.has_animation())
+    }
+
     pub fn job_fd(&self) -> Option<RawFd> {
         self.export_pending
             .as_ref()
             .map(|j| j.ready.as_raw_fd())
             .or_else(|| self.ocr_pending.as_ref().map(|j| j.ready.as_raw_fd()))
+            .or_else(|| {
+                self.translate_pending
+                    .as_ref()
+                    .map(|j| j.ready.as_raw_fd())
+            })
     }
 
     fn start_export(&mut self, dest: Destination) -> Result<(), String> {
@@ -2059,7 +2082,8 @@ impl Core {
             return Cursor::Crosshair;
         }
         if let Some(panel) = &self.ui.ocr_result {
-            if panel.dragging || panel.hit(position) == Some(ReadingHit::Body) {
+            let hit = panel.hit(position);
+            if panel.dragging || matches!(hit, Some(ReadingHit::Body | ReadingHit::TransBody)) {
                 return Cursor::Text;
             }
             if panel.bounds.contains(position) {
@@ -2156,18 +2180,16 @@ impl Core {
 
     fn clear_ocr(&mut self) {
         let pending = self.ocr_pending.take().is_some();
-        if self.ui.ocr_result.take().is_some() || pending {
+        let trans_pending = self.translate_pending.take().is_some();
+        self.translate_gen = self.translate_gen.wrapping_add(1);
+        if self.ui.ocr_result.take().is_some() || pending || trans_pending {
             self.ui.ocr_busy = false;
             self.ui.notice = None;
             self.dirty = true;
         }
     }
 
-    fn copy_reading(&mut self) {
-        let Some(panel) = &self.ui.ocr_result else {
-            return;
-        };
-        let text = panel.copy_text();
+    fn copy_text_with_policy(&mut self, text: &str, allow_close: bool) {
         match clipboard::copy_text(text) {
             Ok(()) => {
                 let count = text.chars().count();
@@ -2177,13 +2199,80 @@ impl Core {
                     NoticeKind::Success,
                     Some(Duration::from_secs(2)),
                 );
-                if self.ocr_config.after_copy == OcrAfterCopy::Close {
+                if allow_close && self.ocr_config.after_copy == OcrAfterCopy::Close {
                     self.exit = true;
                 }
             }
             Err(error) => {
                 self.ui.notice = None;
                 self.ui.error = Some(error);
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn copy_reading(&mut self) {
+        let Some(text) = self.ui.ocr_result.as_ref().map(|p| p.copy_text().to_owned()) else {
+            return;
+        };
+        self.copy_text_with_policy(&text, true);
+    }
+
+    fn copy_left_reading(&mut self, allow_close: bool) {
+        let Some(text) = self
+            .ui
+            .ocr_result
+            .as_ref()
+            .map(|p| p.copy_left_text().to_owned())
+        else {
+            return;
+        };
+        self.copy_text_with_policy(&text, allow_close);
+    }
+
+    fn copy_right_reading(&mut self) {
+        let Some(text) = self
+            .ui
+            .ocr_result
+            .as_ref()
+            .map(|p| p.copy_right_text().to_owned())
+        else {
+            return;
+        };
+        self.copy_text_with_policy(&text, true);
+    }
+
+    pub fn translate_available(&self) -> bool {
+        self.ocr_config.is_available() && self.translate_config.is_available()
+    }
+
+    pub fn start_translate(&mut self) {
+        if !self.translate_available() {
+            return;
+        }
+        let Some(panel) = self.ui.ocr_result.as_mut() else {
+            return;
+        };
+        let request = TranslateRequest {
+            text: panel.source_text().to_owned(),
+            source_lang: panel.source_lang().to_owned(),
+            target_lang: panel.target_lang().to_owned(),
+        };
+        if request.text.trim().is_empty() {
+            return;
+        }
+        panel.set_translate_loading();
+        self.translate_gen = self.translate_gen.wrapping_add(1);
+        let epoch = self.translate_gen;
+        let cfg = self.translate_config.clone();
+        match Job::spawn("babry-translate", move || {
+            Ok((epoch, translate::run(&request, &cfg)))
+        }) {
+            Ok(job) => self.translate_pending = Some(job),
+            Err(error) => {
+                if let Some(panel) = self.ui.ocr_result.as_mut() {
+                    panel.set_translate_error(error);
+                }
             }
         }
         self.dirty = true;
@@ -2196,11 +2285,12 @@ impl Core {
         self.clear_ocr();
         let snapshot = self.snapshot();
         let cfg = self.ocr_config.clone();
+        let tcfg = self.translate_config.clone();
         let screen = self.logical;
         let selection = self.ui_selection();
         let toolbar = self.ui.toolbar(screen, selection);
         match Job::spawn("babry-ocr", move || {
-            snapshot.recognize(cfg, screen, selection, toolbar)
+            snapshot.recognize(cfg, tcfg, screen, selection, toolbar)
         }) {
             Ok(job) => self.ocr_pending = Some(job),
             Err(error) => return self.report(Err(error)),
@@ -2212,7 +2302,7 @@ impl Core {
     }
 
     pub fn poll_jobs(&mut self) {
-        if self.ui.tick_notice() {
+        if self.ui.tick_notice() || self.has_animation() {
             self.dirty = true;
         }
         if let Some(result) = Job::poll(&mut self.export_pending) {
@@ -2223,25 +2313,44 @@ impl Core {
             self.report(result);
             return;
         }
-        let Some(result) = Job::poll(&mut self.ocr_pending) else {
-            return;
-        };
-        self.ui.ocr_busy = false;
-        self.dirty = true;
-        match result {
-            Ok(None) => self.ui.set_notice(
-                "未识别到文字",
-                NoticeKind::Info,
-                Some(Duration::from_secs(3)),
-            ),
-            Ok(Some(panel)) => {
-                self.ui.ocr_result = Some(panel);
-                self.copy_reading();
+        if let Some(result) = Job::poll(&mut self.ocr_pending) {
+            self.ui.ocr_busy = false;
+            self.dirty = true;
+            match result {
+                Ok(None) => self.ui.set_notice(
+                    "未识别到文字",
+                    NoticeKind::Info,
+                    Some(Duration::from_secs(3)),
+                ),
+                Ok(Some(panel)) => {
+                    let auto_translate =
+                        self.translate_available() && self.translate_config.auto_translate;
+                    self.ui.ocr_result = Some(panel);
+                    // 开启了自动翻译时保留浮层等待译文，不因 OCR 自动复制而提前关闭。
+                    self.copy_left_reading(!auto_translate);
+                    if auto_translate {
+                        self.start_translate();
+                    }
+                }
+                Err(error) => {
+                    self.ui.notice = None;
+                    self.ui.error = Some(error);
+                }
             }
-            Err(error) => {
-                self.ui.notice = None;
-                self.ui.error = Some(error);
+        }
+        if let Some(Ok((epoch, outcome))) = Job::poll(&mut self.translate_pending)
+            && epoch == self.translate_gen
+            && let Some(panel) = self.ui.ocr_result.as_mut()
+        {
+            match outcome {
+                Ok(res) => {
+                    panel.set_translate_result(res.text, res.detected_source_lang, &mut self.fonts);
+                }
+                Err(err) => {
+                    panel.set_translate_error(err);
+                }
             }
+            self.dirty = true;
         }
     }
 
@@ -2330,11 +2439,16 @@ impl Core {
         self.ui.error = None;
         if let Some(panel) = &mut self.ui.ocr_result {
             if let Some(hit) = panel.hit(position) {
-                if hit == ReadingHit::Body {
+                if matches!(hit, ReadingHit::Body | ReadingHit::TransBody) {
+                    panel.close_lang_menu();
                     panel.begin(position, self.shift);
                 } else {
                     panel.pressed = Some(hit);
                 }
+                self.dirty = true;
+                return;
+            }
+            if panel.close_lang_menu() {
                 self.dirty = true;
                 return;
             }
@@ -2555,10 +2669,39 @@ impl Core {
                 if panel.hit(position) == Some(action) {
                     match action {
                         ReadingHit::Close => self.clear_ocr(),
-                        ReadingHit::Copy => self.copy_reading(),
+                        ReadingHit::Copy => self.copy_left_reading(true),
+                        ReadingHit::TransCopy => self.copy_right_reading(),
                         ReadingHit::Toggle => {
+                            let expanded = panel.translate_expanded();
                             panel.toggle();
                             self.ui.notice = None;
+                            if expanded {
+                                self.start_translate();
+                            }
+                        }
+                        ReadingHit::TranslateTrigger | ReadingHit::TransRetry => {
+                            panel.close_lang_menu();
+                            self.start_translate();
+                        }
+                        ReadingHit::TransClose => {
+                            panel.collapse_translate();
+                            self.translate_pending = None;
+                            self.translate_gen = self.translate_gen.wrapping_add(1);
+                        }
+                        ReadingHit::SourceLang => panel.toggle_lang_menu(LangMenuKind::Source),
+                        ReadingHit::TargetLang => panel.toggle_lang_menu(LangMenuKind::Target),
+                        ReadingHit::LangOption(idx) => {
+                            if let Some(is_target) = panel.pick_lang_option(idx) {
+                                if is_target {
+                                    let lang = panel.target_lang().to_owned();
+                                    self.translate_config.target_lang = lang.clone();
+                                    let _ = config::persist_translate_target_lang(&lang);
+                                } else {
+                                    self.translate_config.source_lang =
+                                        panel.source_lang().to_owned();
+                                }
+                                self.start_translate();
+                            }
                         }
                         _ => {}
                     }
@@ -2737,7 +2880,11 @@ impl Core {
         self.dirty = true;
         if let Some(panel) = &mut self.ui.ocr_result {
             match key {
-                Keysym::Escape => self.clear_ocr(),
+                Keysym::Escape => {
+                    if !panel.close_lang_menu() {
+                        self.clear_ocr();
+                    }
+                }
                 Keysym::a | Keysym::A if ctrl => panel.select_all(),
                 Keysym::c | Keysym::C if ctrl => self.copy_reading(),
                 Keysym::Page_Up => panel.page(-1),
@@ -3699,5 +3846,23 @@ mod tests {
         core.undo();
         assert!(core.marks[0].movable());
         assert_eq!(core.marks[0].text, "abcd!");
+    }
+
+    #[test]
+    fn translate_requires_ocr_to_be_available() {
+        let (mut core, _, _) = setup();
+        core.ocr_config = OcrConfig::default();
+        core.translate_config = TranslateConfig {
+            enabled: Some(true),
+            command: Some(crate::config::OcrCommand::Shell("cat".into())),
+            ..TranslateConfig::default()
+        };
+        assert!(core.translate_config.is_available());
+        assert!(!core.ocr_config.is_available());
+        assert!(!core.translate_available());
+
+        core.ocr_config.enabled = Some(true);
+        core.ocr_config.command = Some(crate::config::OcrCommand::Shell("cat".into()));
+        assert!(core.translate_available());
     }
 }

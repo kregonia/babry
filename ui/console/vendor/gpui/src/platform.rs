@@ -68,6 +68,14 @@ pub use keystroke::*;
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(crate) use linux::*;
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    feature = "wayland"
+))]
+pub use linux::{
+    set_wayland_software_pixel_limit, wayland_software_effective_pixels,
+    wayland_software_output_pixels,
+};
 #[cfg(target_os = "macos")]
 pub(crate) use mac::*;
 pub use semantic_version::SemanticVersion;

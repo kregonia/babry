@@ -84,6 +84,14 @@ Babry 核心**不规定圆角、颜色、间距、阴影或材质**。插件通�
 - **`HudStateC::blur_strength_range` 与 `HudStateC::strength`**：按当前活跃效果动态承载马赛克块大小范围/值（`[tools.mosaic_strength]`）或高斯模糊强度范围/值（`[tools.blur_strength]`）。
 - **`HUD_ACTION_STRENGTH` / `HUD_ACTION_STRENGTH_NUMBER` / `HUD_ACTION_PRESET`**：画笔模式可同时提供粗细与强度滑块；形状模式下参数行直接绑定强度滑块与预设（`number_input_active == 2`）。
 
+### 二级浮层（OCR + 翻译双栏浮层）复用约定
+
+宿主绘制的左侧 OCR 原文面板、中间连接箭头、右侧翻译面板以及语言选择下拉菜单均复用 `BabryHudV1::draw_panel` 绘制，在不改动 ABI v1 结构体与函数签名的前提下自动适配主题风格：
+
+- `!needs_backdrop()`（如 Snipaste 经典主题）自动启用 `0px` 锐利直角、不透明灰蓝灰控件背景与 `1px` 钢灰边框，加载指示器同步切换为直角方块。
+- 强调色复用 `selection_border(dark)`。
+- 翻译执行与语言协议详见 [翻译插件协议（`babry-translate/v1`）](translate-protocol.md)。
+
 ---
 
 ## 3. 外部控制工作台进程协议
@@ -98,7 +106,7 @@ Babry 核心**不规定圆角、颜色、间距、阴影或材质**。插件通�
 2. **数据与命令交互**：
    - 读取/查询可用主题列表：`"$BABRY_EXE" --list-themes`（输出 JSON 数组，包含 `id`、`name`、`description`、`hud_lib`、`console_bin`、`builtin`）。
    - 执行截图/贴图/编辑：`"$BABRY_EXE" --region`、`--screen`、`--pin-clipboard`、`--edit <path>` 等（建议附带 `BABRY_PANEL_HANDOFF=1` 并在释放面板锁后 `exec`）。
-   - 读写配置：编辑 `$XDG_CONFIG_HOME/babry/config.toml`（或 `~/.config/babry/config.toml`）中的 `[gui]`、`[font]`、`[niri]`、`[ocr]`、`[tools]`，切勿破坏未知键或已有配置结构。
+   - 读写配置：编辑 `$XDG_CONFIG_HOME/babry/config.toml`（或 `~/.config/babry/config.toml`）中的 `[gui]`、`[gui.ocr]`、`[gui.translate]`、`[font]`、`[niri]`、`[ocr]`、`[translate]`、`[tools]`，切勿破坏未知键或已有配置结构。翻译识别须受 `[ocr]` 启用状态门控（参见 [翻译插件协议](translate-protocol.md)）。
    - 前台互斥与切页协议：遵循 `src/ipc/presentation.rs` 定义的 `presentation.lock` 与 `gui.sock` 单字节指令（`'H'` 首页、`'S'` 设置页、`'Y'` 让位给截图，回复 `'+'` / `'-'`）。
 
 > 官方内置主题（`default` 与 `snipaste`）通过软链接共享同一个 `babry-gui` 二进制（`themes/<id>/console -> ../../babry-gui`），并按 `BABRY_THEME_ID` 在运行时动态切换圆角/配色皮肤以节省约 16 MB 体积；第三方主题仍可自由提供任意语言/框架编写的独立控制台可执行文件。

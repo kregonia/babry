@@ -155,6 +155,80 @@ pub(super) fn parse_theme_config(table: &toml::Table) -> Result<String, String> 
     validate_theme_id(raw)
 }
 
+/// Wayland 工作台软件渲染单帧像素上限允许的手动范围。
+pub const MIN_RENDER_PIXELS: u64 = 500_000;
+pub const MAX_RENDER_PIXELS: u64 = 16_777_216;
+
+/// Wayland 工作台软件渲染单帧像素上限。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderPixels {
+    #[default]
+    Auto,
+    Manual(u64),
+}
+
+impl RenderPixels {
+    pub fn manual_option(self) -> Option<u64> {
+        match self {
+            Self::Auto => None,
+            Self::Manual(n) => Some(n),
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Result<Self, String> {
+        if value.trim().eq_ignore_ascii_case("auto") {
+            Ok(Self::Auto)
+        } else {
+            Err("gui.render_pixels 必须为 \"auto\" 或 500000..=16777216 之间的整数".into())
+        }
+    }
+
+    pub fn from_u64(value: u64) -> Result<Self, String> {
+        if (MIN_RENDER_PIXELS..=MAX_RENDER_PIXELS).contains(&value) {
+            Ok(Self::Manual(value))
+        } else {
+            Err(format!(
+                "gui.render_pixels 必须在 {MIN_RENDER_PIXELS}..={MAX_RENDER_PIXELS} 之间"
+            ))
+        }
+    }
+}
+
+/// 读取 `[gui].render_pixels` 配置；缺失时默认为 `Auto`。
+pub fn resolve_render_pixels() -> Result<RenderPixels, String> {
+    read_render_pixels(default_config_path().as_deref())
+}
+
+fn read_render_pixels(path: Option<&Path>) -> Result<RenderPixels, String> {
+    let Some(table) = read_config_table(path)? else {
+        return Ok(RenderPixels::default());
+    };
+    parse_render_pixels(&table)
+}
+
+pub(super) fn parse_render_pixels(table: &toml::Table) -> Result<RenderPixels, String> {
+    let Some(gui_value) = table.get("gui") else {
+        return Ok(RenderPixels::Auto);
+    };
+    let gui_table = gui_value.as_table().ok_or("[gui] 必须是配置表")?;
+    let Some(value) = gui_table.get("render_pixels") else {
+        return Ok(RenderPixels::Auto);
+    };
+    if let Some(s) = value.as_str() {
+        RenderPixels::parse_str(s)
+    } else if let Some(n) = value.as_integer() {
+        if n < 0 {
+            Err(format!(
+                "gui.render_pixels 必须在 {MIN_RENDER_PIXELS}..={MAX_RENDER_PIXELS} 之间"
+            ))
+        } else {
+            RenderPixels::from_u64(n as u64)
+        }
+    } else {
+        Err("gui.render_pixels 必须为 \"auto\" 或 500000..=16777216 之间的整数".into())
+    }
+}
+
 /// 保存到磁盘的图片格式；复制、贴图内部临时文件和 OCR 仍固定使用 PNG。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -497,6 +571,52 @@ mod tests {
             assert!(
                 read_theme_id(Some(&config_path)).is_err(),
                 "accepted invalid theme config: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_pixels_parses_auto_and_validates_bounds() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.toml");
+
+        assert_eq!(
+            read_render_pixels(Some(&config_path)).unwrap(),
+            RenderPixels::Auto
+        );
+        fs::write(&config_path, "[gui]\nrender_pixels = 'auto'\n").unwrap();
+        assert_eq!(
+            read_render_pixels(Some(&config_path)).unwrap(),
+            RenderPixels::Auto
+        );
+        fs::write(&config_path, "[gui]\nrender_pixels = 'AUTO'\n").unwrap();
+        assert_eq!(
+            read_render_pixels(Some(&config_path)).unwrap(),
+            RenderPixels::Auto
+        );
+
+        fs::write(&config_path, "[gui]\nrender_pixels = 500000\n").unwrap();
+        assert_eq!(
+            read_render_pixels(Some(&config_path)).unwrap(),
+            RenderPixels::Manual(500_000)
+        );
+        fs::write(&config_path, "[gui]\nrender_pixels = 16777216\n").unwrap();
+        assert_eq!(
+            read_render_pixels(Some(&config_path)).unwrap(),
+            RenderPixels::Manual(16_777_216)
+        );
+
+        for invalid in [
+            "[gui]\nrender_pixels = 499999\n",
+            "[gui]\nrender_pixels = 16777217\n",
+            "[gui]\nrender_pixels = -1\n",
+            "[gui]\nrender_pixels = 'high'\n",
+            "[gui]\nrender_pixels = true\n",
+        ] {
+            fs::write(&config_path, invalid).unwrap();
+            assert!(
+                read_render_pixels(Some(&config_path)).is_err(),
+                "accepted invalid render_pixels: {invalid}"
             );
         }
     }

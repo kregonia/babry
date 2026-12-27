@@ -7,6 +7,10 @@ mod software_surface;
 mod window;
 
 pub(crate) use client::*;
+pub use software_surface::{
+    set_wayland_software_pixel_limit, wayland_software_effective_pixels,
+    wayland_software_output_pixels,
+};
 
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 

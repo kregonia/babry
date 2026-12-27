@@ -986,12 +986,26 @@ impl PlatformWindow for WaylandWindow {
         let mut state = self.borrow_mut();
         let state = &mut *state;
         let size = state.bounds.size.to_device_pixels(state.scale);
+        let output_pixels = state
+            .display
+            .as_ref()
+            .map(|(_, o)| o)
+            .or_else(|| {
+                state.outputs.values().max_by_key(|o| {
+                    (o.bounds.size.width.0.max(0) as u64)
+                        * (o.bounds.size.height.0.max(0) as u64)
+                })
+            })
+            .map(|o| {
+                (o.bounds.size.width.0.max(0) as u64) * (o.bounds.size.height.0.max(0) as u64)
+            });
         match state.software.draw(
             scene,
             size,
             &state.surface,
             &state.globals,
             state.viewport.is_some(),
+            output_pixels,
         ) {
             Ok(submitted) => state.pending_present = !submitted,
             Err(error) => {

@@ -6,6 +6,8 @@ mod icons;
 mod installer;
 mod profiles;
 mod settings;
+mod translate_installer;
+mod translate_profiles;
 mod view;
 use babry::presentation;
 use gpui::{App, Application, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
@@ -99,8 +101,14 @@ fn run() -> Result<(), String> {
     let Some((_lease, listener)) = presentation::open_panel(settings)? else {
         return Ok(());
     };
+    translate_installer::sync_installed_scripts();
     if let Ok(ocr) = babry::config::resolve_ocr_config() {
         babry::ocr_worker::launch(&ocr);
+        if ocr.is_available()
+            && let Ok(tr) = babry::config::resolve_translate_config()
+        {
+            babry::translate_worker::launch(&tr);
+        }
     }
     let theme_id = std::env::var("BABRY_THEME_ID")
         .ok()
@@ -108,6 +116,8 @@ fn run() -> Result<(), String> {
         .or_else(|| babry::config::resolve_theme_id().ok())
         .unwrap_or_else(|| "default".into());
     design::set_sharp(cfg!(feature = "snipaste") || theme_id == "snipaste");
+    let render_pixels = babry::config::resolve_render_pixels().unwrap_or_default();
+    gpui::set_wayland_software_pixel_limit(render_pixels.manual_option());
     let listener = UnixListener::try_from(listener).map_err(|e| e.to_string())?;
     let launch = Rc::new(RefCell::new(None::<Vec<OsString>>));
     let error = Rc::new(RefCell::new(None));

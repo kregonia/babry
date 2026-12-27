@@ -79,7 +79,17 @@ pub mod reading;
 #[derive(Clone, PartialEq, Eq)]
 pub enum Popup {
     Hint(String),
-    Reading(Instant, usize, usize, usize, Option<reading::Hit>),
+    Reading(
+        Instant,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        u64,
+        Option<reading::Hit>,
+    ),
 }
 
 pub use picker::{Pick, Picker, SWATCHES, Track};

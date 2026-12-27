@@ -238,50 +238,100 @@ impl Painter<'_, '_> {
             clip_mask,
         );
     }
+    fn fill_rect(&mut self, rect: Rect, paint: &Paint<'_>, clip: IntRect) {
+        let Some(path_rect) = rect.round_out() else {
+            return;
+        };
+        if path_rect.intersect(&clip).is_none() {
+            return;
+        }
+        let clip_mask = if path_rect.intersect(&clip) == path_rect.intersect(&self.target_rect) {
+            None
+        } else {
+            let (w, h) = (self.target.width(), self.target.height());
+            let resized = self
+                .mask
+                .as_ref()
+                .is_none_or(|m| m.width() != w || m.height() != h);
+            if resized {
+                *self.mask = Mask::new(w, h);
+            }
+            let Some(mask) = self.mask.as_mut() else {
+                return;
+            };
+            if resized || self.masked != Some(clip) {
+                mask.clear();
+                for y in clip.top() as usize..clip.bottom() as usize {
+                    let x = y * w as usize + clip.left() as usize;
+                    mask.data_mut()[x..x + clip.width() as usize].fill(255);
+                }
+                self.masked = Some(clip);
+            }
+            Some(&*mask)
+        };
+        self.target
+            .fill_rect(rect, paint, Transform::identity(), clip_mask);
+    }
     fn solid(&mut self, b: Rect, r: [f32; 4], ink: sk::Color, clip: IntRect) {
         if ink.alpha() == 0. {
+            return;
+        }
+        let mut p = Paint::default();
+        p.set_color(ink);
+        if r.iter().all(|&v| v <= 0.) {
+            self.fill_rect(b, &p, clip);
             return;
         }
         let mut path = PathBuilder::new();
         rounded(&mut path, b, r, false);
         if let Some(path) = path.finish() {
-            let mut p = Paint::default();
-            p.set_color(ink);
             self.fill(&path, &p, clip);
         }
     }
     fn quad(&mut self, q: &Quad, clip: IntRect) {
         let Some(b) = self.rect(q.bounds) else { return };
         let r = self.corners(q.corner_radii);
-        let mut shape = PathBuilder::new();
-        rounded(&mut shape, b, r, false);
-        let Some(shape) = shape.finish() else { return };
         let mut p = Paint::default();
         p.set_color(color(q.background.solid, 1.));
-        if q.background.tag == BackgroundTag::LinearGradient {
-            let a = q.background.gradient_angle_or_pattern_height.to_radians();
-            let (dx, dy) = (a.sin(), -a.cos());
-            let span = (dx.abs() * b.width() + dy.abs() * b.height()) / 2.;
-            let (x, y) = ((b.left() + b.right()) / 2., (b.top() + b.bottom()) / 2.);
-            if let Some(shader) = sk::LinearGradient::new(
-                sk::Point::from_xy(x - dx * span, y - dy * span),
-                sk::Point::from_xy(x + dx * span, y + dy * span),
-                q.background
-                    .colors
-                    .iter()
-                    .map(|s| sk::GradientStop::new(s.percentage, color(s.color, 1.)))
-                    .collect(),
-                sk::SpreadMode::Pad,
-                Transform::identity(),
-            ) {
-                p.shader = shader;
+        let sharp = r.iter().all(|&v| v <= 0.);
+        let e = q.border_widths;
+        let has_border =
+            q.border_color.a > 0. && [e.top, e.right, e.bottom, e.left].iter().any(|x| x.0 > 0.);
+        if q.background.tag == BackgroundTag::Solid && sharp {
+            if !q.background.is_transparent() {
+                self.fill_rect(b, &p, clip);
+            }
+            if !has_border {
+                return;
+            }
+        } else {
+            let mut shape = PathBuilder::new();
+            rounded(&mut shape, b, r, false);
+            let Some(shape) = shape.finish() else { return };
+            if q.background.tag == BackgroundTag::LinearGradient {
+                let a = q.background.gradient_angle_or_pattern_height.to_radians();
+                let (dx, dy) = (a.sin(), -a.cos());
+                let span = (dx.abs() * b.width() + dy.abs() * b.height()) / 2.;
+                let (x, y) = ((b.left() + b.right()) / 2., (b.top() + b.bottom()) / 2.);
+                if let Some(shader) = sk::LinearGradient::new(
+                    sk::Point::from_xy(x - dx * span, y - dy * span),
+                    sk::Point::from_xy(x + dx * span, y + dy * span),
+                    q.background
+                        .colors
+                        .iter()
+                        .map(|s| sk::GradientStop::new(s.percentage, color(s.color, 1.)))
+                        .collect(),
+                    sk::SpreadMode::Pad,
+                    Transform::identity(),
+                ) {
+                    p.shader = shader;
+                }
+            }
+            if !q.background.is_transparent() {
+                self.fill(&shape, &p, clip);
             }
         }
-        if !q.background.is_transparent() {
-            self.fill(&shape, &p, clip);
-        }
-        let e = q.border_widths;
-        if q.border_color.a > 0. && [e.top, e.right, e.bottom, e.left].iter().any(|x| x.0 > 0.) {
+        if has_border {
             let [t, right, bot, l] =
                 [e.top.0, e.right.0, e.bottom.0, e.left.0].map(|d| d * self.scale);
             let mut border = PathBuilder::new();

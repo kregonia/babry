@@ -309,6 +309,8 @@ impl NativeEditor {
         while !editor.core.exit {
             let deadline = if editor.capture.is_some() {
                 Some(Instant::now() + Duration::from_millis(100))
+            } else if editor.core.has_animation() {
+                Some(Instant::now() + Duration::from_millis(16))
             } else if editor
                 .core
                 .ui

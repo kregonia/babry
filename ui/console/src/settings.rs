@@ -1,5 +1,8 @@
 //! 只写 UI 实际改动的键。用编辑型 TOML 保留注释、未知配置及图形工具的继承规则。
-pub use babry::config::{Appearance, FontConfig, ImageFormat, OcrMirrors};
+pub use babry::config::{
+    Appearance, FontConfig, ImageFormat, MAX_RENDER_PIXELS, MIN_RENDER_PIXELS, OcrMirrors,
+    RenderPixels,
+};
 use babry::config::{self, NiriConfig, OcrAfterCopy, ToolSizeConfig, ToolsConfig};
 use std::{
     fs,
@@ -53,6 +56,32 @@ fn read_appearance(doc: &DocumentMut) -> Result<Appearance, String> {
             .as_str()
             .ok_or_else(|| "gui.appearance 必须为 system、light 或 dark".to_string())
             .and_then(Appearance::parse),
+    }
+}
+
+/// 读取 `[gui].render_pixels` 配置；缺失时默认为 `Auto`。
+fn read_render_pixels(doc: &DocumentMut) -> Result<RenderPixels, String> {
+    let Some(gui) = doc.get("gui") else {
+        return Ok(RenderPixels::Auto);
+    };
+    let table = gui.as_table_like().ok_or("[gui] 必须是配置表")?;
+    match table.get("render_pixels") {
+        None => Ok(RenderPixels::Auto),
+        Some(item) => {
+            if let Some(s) = item.as_str() {
+                RenderPixels::parse_str(s)
+            } else if let Some(n) = item.as_integer() {
+                if n < 0 {
+                    Err(format!(
+                        "gui.render_pixels 必须在 {MIN_RENDER_PIXELS}..={MAX_RENDER_PIXELS} 之间"
+                    ))
+                } else {
+                    RenderPixels::from_u64(n as u64)
+                }
+            } else {
+                Err("gui.render_pixels 必须为 \"auto\" 或 500000..=16777216 之间的整数".into())
+            }
+        }
     }
 }
 
@@ -115,6 +144,7 @@ fn read_save_format(doc: &DocumentMut) -> Result<ImageFormat, String> {
 pub struct Values {
     pub appearance: Appearance,
     pub theme: String,
+    pub render_pixels: RenderPixels,
     pub font: FontConfig,
     pub save_format: ImageFormat,
     pub dir: Option<String>,
@@ -126,14 +156,31 @@ pub struct Values {
     pub ocr_enabled: Option<bool>,
     pub after_copy: OcrAfterCopy,
     pub mirrors: OcrMirrors,
+    pub translate_catalog: crate::translate_profiles::TranslateCatalog,
+    pub translate_enabled: Option<bool>,
+    pub translate_auto: bool,
+    pub translate_autostart: bool,
+    pub translate_timeout_ms: u64,
+    pub translate_target_lang: String,
+    pub translate_mirrors: OcrMirrors,
 }
 
 impl Values {
     pub fn remove_ocr(&mut self, index: usize) {
         if self.catalog.active == Some(index) {
             self.ocr_enabled = Some(false);
+            if self.translate_catalog.active.is_some() {
+                self.translate_enabled = Some(false);
+            }
         }
         self.catalog.remove(index);
+    }
+
+    pub fn remove_translate(&mut self, index: usize) {
+        if self.translate_catalog.active == Some(index) {
+            self.translate_enabled = Some(false);
+        }
+        self.translate_catalog.remove(index);
     }
 }
 
@@ -142,6 +189,7 @@ pub struct Settings {
     source: Option<String>,
     original: Values,
     pub worker: Option<babry::ocr_worker::Worker>,
+    pub translate_worker: Option<babry::translate_worker::Worker>,
     pub draft: Values,
 }
 
@@ -161,10 +209,12 @@ impl Settings {
             .unwrap_or("")
             .parse::<DocumentMut>()
             .map_err(|e| e.to_string())?;
-        let (niri, tools, ocr) = config::validate_file(&path)?;
+        let (niri, tools, ocr, translate) = config::validate_file_with_translate(&path)?;
+        let translate_catalog = crate::translate_profiles::TranslateCatalog::read(&doc)?;
         let original = Values {
             appearance: read_appearance(&doc)?,
             theme: read_theme(&doc)?,
+            render_pixels: read_render_pixels(&doc)?,
             font: read_font(&doc)?,
             save_format: read_save_format(&doc)?,
             dir: doc
@@ -179,18 +229,41 @@ impl Settings {
             ocr_enabled: ocr.enabled,
             after_copy: ocr.after_copy,
             mirrors: ocr.mirrors.clone(),
+            translate_catalog,
+            translate_enabled: translate.enabled,
+            translate_auto: translate.auto_translate,
+            translate_autostart: translate.autostart,
+            translate_timeout_ms: translate.timeout_ms,
+            translate_target_lang: translate.target_lang.clone(),
+            translate_mirrors: translate.mirrors.clone(),
         };
+        let tr_worker = babry::translate_worker::Worker::configured(&translate)
+            .filter(babry::translate_worker::Worker::supports_daemon);
         Ok(Self {
             path,
             source,
             draft: original.clone(),
             original,
             worker: babry::ocr_worker::Worker::configured(&ocr),
+            translate_worker: tr_worker,
         })
     }
     pub fn active_worker(&self) -> Option<babry::ocr_worker::Worker> {
         self.worker.clone().filter(|_| {
             self.original.ocr_enabled != Some(false) && self.original.catalog.active.is_some()
+        })
+    }
+    pub fn ocr_enabled_in_draft(&self) -> bool {
+        self.draft.catalog.active.is_some() && self.draft.ocr_enabled != Some(false)
+    }
+    pub fn ocr_enabled_saved(&self) -> bool {
+        self.original.catalog.active.is_some() && self.original.ocr_enabled != Some(false)
+    }
+    pub fn active_translate_worker(&self) -> Option<babry::translate_worker::Worker> {
+        self.translate_worker.clone().filter(|_| {
+            self.ocr_enabled_saved()
+                && self.original.translate_enabled != Some(false)
+                && self.original.translate_catalog.active.is_some()
         })
     }
     pub fn dirty(&self) -> bool {
@@ -203,9 +276,16 @@ impl Settings {
         self.original.catalog.selected() != self.draft.catalog.selected()
             || self.original.ocr_enabled != self.draft.ocr_enabled
     }
-
+    pub fn translate_worker_pending(&self) -> bool {
+        self.original.translate_catalog.selected() != self.draft.translate_catalog.selected()
+            || self.original.translate_enabled != self.draft.translate_enabled
+            || self.ocr_enabled_saved() != self.ocr_enabled_in_draft()
+    }
     pub fn autostart(&self) -> bool {
         self.original.autostart
+    }
+    pub fn translate_autostart(&self) -> bool {
+        self.original.translate_autostart
     }
     pub fn save(&mut self) -> Result<(), String> {
         if !self.dirty() {
@@ -240,6 +320,17 @@ impl Settings {
         }
         if b.theme != a.theme {
             set(&mut doc, &["gui"], "theme", Value::from(b.theme.as_str()))?;
+        }
+        if b.render_pixels != a.render_pixels {
+            set(
+                &mut doc,
+                &["gui"],
+                "render_pixels",
+                match b.render_pixels {
+                    RenderPixels::Auto => Value::from("auto"),
+                    RenderPixels::Manual(n) => Value::from(n as i64),
+                },
+            )?;
         }
         for (key, before, after) in [
             ("en", &a.font.en, &b.font.en),
@@ -292,6 +383,66 @@ impl Settings {
         }
         if b.catalog != a.catalog {
             b.catalog.patch(&a.catalog, &mut doc)?;
+        }
+        if b.translate_catalog != a.translate_catalog {
+            b.translate_catalog.patch(&a.translate_catalog, &mut doc)?;
+        }
+        if b.translate_enabled != a.translate_enabled
+            && let Some(on) = b.translate_enabled
+        {
+            set(&mut doc, &["translate"], "enabled", Value::from(on))?;
+        }
+        if b.translate_auto != a.translate_auto {
+            set(
+                &mut doc,
+                &["translate"],
+                "auto_translate",
+                Value::from(b.translate_auto),
+            )?;
+        }
+        if b.translate_autostart != a.translate_autostart {
+            set(
+                &mut doc,
+                &["translate"],
+                "autostart",
+                Value::from(b.translate_autostart),
+            )?;
+        }
+        if b.translate_timeout_ms != a.translate_timeout_ms {
+            set(
+                &mut doc,
+                &["translate"],
+                "timeout_ms",
+                Value::from(b.translate_timeout_ms as i64),
+            )?;
+        }
+        if b.translate_target_lang != a.translate_target_lang {
+            set(
+                &mut doc,
+                &["translate"],
+                "target_lang",
+                Value::from(b.translate_target_lang.as_str()),
+            )?;
+        }
+        for (key, before, after) in [
+            ("pip_mirror", &a.translate_mirrors.pip, &b.translate_mirrors.pip),
+            ("hf_mirror", &a.translate_mirrors.hf, &b.translate_mirrors.hf),
+        ] {
+            if after != before {
+                match after {
+                    Some(url) => set(&mut doc, &["translate"], key, Value::from(url.as_str()))?,
+                    None => {
+                        if let Some(table) =
+                            doc.get_mut("translate").and_then(Item::as_table_like_mut)
+                        {
+                            table.remove(key);
+                            if table.is_empty() {
+                                doc.remove("translate");
+                            }
+                        }
+                    }
+                }
+            }
         }
         if b.autostart != a.autostart {
             set(&mut doc, &["ocr"], "autostart", Value::from(b.autostart))?;
@@ -361,13 +512,15 @@ impl Settings {
         tmp.write_all(text.as_bytes())
             .and_then(|()| tmp.as_file().sync_all())
             .map_err(|e| e.to_string())?;
-        let (_, _, ocr) = config::validate_file(tmp.path())?;
+        let (_, _, ocr, translate) = config::validate_file_with_translate(tmp.path())?;
         if read(target)? != self.source {
             return Err("配置已被其他程序修改；请重新载入再编辑，未覆盖磁盘内容".into());
         }
         tmp.persist(target)
             .map_err(|e| format!("无法保存配置: {}", e.error))?;
         self.worker = babry::ocr_worker::Worker::configured(&ocr);
+        self.translate_worker = babry::translate_worker::Worker::configured(&translate)
+            .filter(babry::translate_worker::Worker::supports_daemon);
         self.source = Some(text);
         self.original = self.draft.clone();
         Ok(())
@@ -771,5 +924,92 @@ status_command = "systemctl --user is-active --quiet example-ocr"
 
         fs::write(&path, "save_format = 'webp'\n").unwrap();
         assert!(Settings::load(path).is_err());
+    }
+
+    #[test]
+    fn render_pixels_round_trips_and_preserves_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "# 保留注释\n[gui]\nappearance = 'light'\n").unwrap();
+
+        let mut s = Settings::load(path.clone()).unwrap();
+        assert_eq!(s.draft.render_pixels, RenderPixels::Auto);
+        assert!(!s.dirty());
+
+        s.draft.render_pixels = RenderPixels::Manual(4_000_000);
+        s.save().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# 保留注释"), "{text}");
+        assert!(text.contains("render_pixels = 4000000"), "{text}");
+
+        let mut reloaded = Settings::load(path.clone()).unwrap();
+        assert_eq!(
+            reloaded.draft.render_pixels,
+            RenderPixels::Manual(4_000_000)
+        );
+        reloaded.draft.render_pixels = RenderPixels::Auto;
+        reloaded.save().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("render_pixels = \"auto\""), "{text}");
+    }
+
+    #[test]
+    fn translate_timeout_mirrors_and_ocr_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut s = Settings::load(path.clone()).unwrap();
+        assert_eq!(s.draft.translate_timeout_ms, 10_000);
+        assert!(!s.ocr_enabled_in_draft());
+
+        // 配置翻译超时与镜像，再清空镜像应移除空键。
+        s.draft.translate_timeout_ms = 30_000;
+        s.draft.translate_mirrors.pip = Some("https://pypi.tuna.tsinghua.edu.cn/simple".into());
+        s.draft.translate_mirrors.hf = Some("https://hf-mirror.com".into());
+        s.save().unwrap();
+
+        let mut reloaded = Settings::load(path.clone()).unwrap();
+        assert_eq!(reloaded.draft.translate_timeout_ms, 30_000);
+        assert_eq!(
+            reloaded.draft.translate_mirrors.pip.as_deref(),
+            Some("https://pypi.tuna.tsinghua.edu.cn/simple")
+        );
+        assert_eq!(
+            reloaded.draft.translate_mirrors.hf.as_deref(),
+            Some("https://hf-mirror.com")
+        );
+        reloaded.draft.translate_mirrors.pip = None;
+        reloaded.draft.translate_mirrors.hf = None;
+        reloaded.save().unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("pip_mirror"), "{raw}");
+        assert!(!raw.contains("hf_mirror"), "{raw}");
+
+        // 同时配置 OCR 和翻译自定义命令后，关闭 OCR 应连带关闭 translate_enabled 并门控 active_translate_worker。
+        fs::write(
+            &path,
+            r#"[ocr]
+command = "echo ocr"
+enabled = true
+
+[translate]
+command = "cat"
+enabled = true
+start_command = "true"
+kill_command = "true"
+"#,
+        )
+        .unwrap();
+        let mut both = Settings::load(path.clone()).unwrap();
+        assert!(both.ocr_enabled_saved());
+        assert!(both.active_translate_worker().is_some());
+
+        let ocr_idx = both.draft.catalog.active.unwrap();
+        both.draft.remove_ocr(ocr_idx);
+        assert!(!both.ocr_enabled_in_draft());
+        assert_eq!(both.draft.translate_enabled, Some(false));
+        assert!(both.translate_worker_pending());
+        both.save().unwrap();
+        assert!(!both.ocr_enabled_saved());
+        assert!(both.active_translate_worker().is_none());
     }
 }

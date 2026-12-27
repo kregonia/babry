@@ -48,6 +48,10 @@ pub mod ocr;
 mod ocr_text;
 #[path = "features/ocr_worker.rs"]
 pub mod ocr_worker;
+#[path = "features/translate.rs"]
+pub mod translate;
+#[path = "features/translate_worker.rs"]
+pub mod translate_worker;
 #[path = "features/smart_select.rs"]
 pub mod smart_select;
 #[path = "features/stitch.rs"]

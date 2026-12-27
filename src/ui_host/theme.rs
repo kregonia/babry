@@ -78,7 +78,7 @@ pub fn find_theme_in(dirs: &[PathBuf], id: &str) -> Option<ThemeInfo> {
     if found.is_some() {
         return found;
     }
-    (id == DEFAULT_THEME_ID).then(|| default_builtin_theme())
+    (id == DEFAULT_THEME_ID).then(default_builtin_theme)
 }
 
 fn default_builtin_theme() -> ThemeInfo {

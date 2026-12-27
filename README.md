@@ -18,6 +18,7 @@
     <a href="#截图工作台">工作台</a> ·
     <a href="docs/guide.md">使用指南</a> ·
     <a href="docs/theme-protocol.md">主题协议</a> ·
+    <a href="docs/translate-protocol.md">翻译协议</a> ·
     <a href="docs/development.md">开发指南</a>
   </p>
   <img src="docs/images/selection-editor.png" width="100%" alt="Babry 深色编辑器实拍，在日落山景的选区里用白色箭头和文字标出山顶">
@@ -29,7 +30,7 @@
 | 你的桌面 | 安装方式 |
 | --- | --- |
 | **Arch Linux** | 用 `yay -S babry-bin` 或 `paru -S babry-bin` 安装 [AUR 完整版](https://aur.archlinux.org/packages/babry-bin) |
-| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.8.2/babry-amd64-linux-v0.8.2.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.8.2/SHA256SUMS)，按下方步骤安装 |
+| **其他 Linux x86-64** | 下载 [工作台与编辑器](https://github.com/kregonia/babry/releases/download/v0.9.1/babry-amd64-linux-v0.9.1.tar.gz) 和 [SHA256SUMS](https://github.com/kregonia/babry/releases/download/v0.9.1/SHA256SUMS)，按下方步骤安装 |
 | **NixOS** | `nix run github:kregonia/babry` 直接截图，或 [启用 NixOS 模块](docs/guide.md#快速开始)。Flake 仅提供原生版 |
 | **自行编译** | [构建工作台与编辑器](docs/guide.md#快速开始)，或在仓库根目录运行 `cargo build --release --locked` 只构建原生版 |
 
@@ -40,12 +41,12 @@
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS &&
-tar -xzf babry-amd64-linux-v0.8.2.tar.gz &&
-./babry-amd64-linux-v0.8.2/install.sh
+tar -xzf babry-amd64-linux-v0.9.1.tar.gz &&
+./babry-amd64-linux-v0.9.1/install.sh
 ~/.local/bin/babry --gui
 ```
 
-安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.8.2/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.8.2) 仅含原生编辑器和命令行。
+安装器需要 Python 3、systemd 用户会话和 cgroup v2。也可解压后直接运行 `./babry-amd64-linux-v0.9.1/bin/babry --gui` 试用。直接运行不会启用安装器配置的内存上限。[单文件下载](https://github.com/kregonia/babry/releases/tag/v0.9.1) 仅含原生编辑器和命令行。
 
 </details>
 
@@ -100,6 +101,10 @@ tar -xzf babry-amd64-linux-v0.8.2.tar.gz &&
 
 模型按需下载，识别在本机执行。Paddle 预设支持按设备检测 CUDA、ROCm 和 XPU，加速不可用时尝试回退 CPU。[安装条件、设备选择与后台配置](ui/console/README.md#ocr-引擎)
 
+### OCR 翻译插件（`babry-translate/v1`）
+
+开启 OCR 后，可在 `babry --settings` 的「翻译识别」页安装并启用翻译引擎。OCR 弹出时右侧联动展开译文框（带连接箭头、加载/展开平滑动画与源/目标语言切换），支持 **NLLB-200 本地离线模型**、**Ollama / OpenAI 兼容端点**、**Bing（联网）**、**Google（联网）** 及自定义命令 / Unix Socket，同样支持 PyPI / HuggingFace 镜像与 `uv` / `venv` / `pip3` 依赖回退。详见 [翻译协议](docs/translate-protocol.md) 与 [工作台说明](ui/console/README.md#翻译识别babry-translatev1)。
+
 ## 截图工作台
 
 从应用菜单打开 **Babry 截图**，或运行 `babry --gui`。工作台可以打开已有图片、粘贴剪贴板内容、管理常用工具。直接运行 `babry` 会跳过工作台。
@@ -125,7 +130,7 @@ babry --screen              # 全屏截图并编辑
 babry --nudge shrink down 20 # 从当前选区或长图底部裁掉 20 像素
 babry --edit image.png      # 标注已有图片
 babry --pin-clipboard       # 把剪贴板里的图片或文字贴到桌面
-babry --settings            # 管理主题、保存位置、工具与 OCR
+babry --settings            # 管理主题、保存位置、工具、OCR 与翻译
 babry --list-outputs        # 列出显示器
 babry --list-themes         # 列出已安装的主题包（JSON）
 babry --output DP-1 --screen

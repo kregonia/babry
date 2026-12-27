@@ -12,7 +12,7 @@
 
 ## 使用
 
-1. 在常规设置中更改外观（跟随系统 / 浅色 / 深色）、保存位置或 niri 边框。主题与原生截图编辑工具栏同步生效；OCR 通过外部命令或 Unix Socket 提供，没有后端时不会显示不可用的识别按钮。
+1. 在常规设置中更改外观（跟随系统 / 浅色 / 深色）、渲染像素上限（默认自动按显示器分辨率适配，避免 Wayland 最大化发糊；也可手动调节）、保存位置或 niri 边框。主题与原生截图编辑工具栏同步生效；OCR 通过外部命令或 Unix Socket 提供，没有后端时不会显示不可用的识别按钮。
 2. 在「标注工具」页选择工具。将鼠标停在滑块手柄上可查看当前样张，按住拖动时气泡跟随手柄并实时更新，松手后消失。用方向键或默认值旁的加减按钮微调时，气泡会短暂显示。
 3. 点击「保存更改」或 `Ctrl+S` 写入 `$XDG_CONFIG_HOME/babry/config.toml`（通常为 `~/.config/babry/config.toml`）。未保存时可撤销；退出保护会避免丢失草稿。
 4. 在「截图」页启动区域或全屏截图。工作台会先退出，原生底栏保留拖动把手和独立子菜单；宽屏时快捷色与工具同排，窄屏回到参数行。
@@ -65,6 +65,22 @@ status_command = "systemctl --user is-active --quiet my-ocr.service"
 「自定义 OCR」与「改名」使用 zenity。仅添加信任的 Shell 命令，例如 `my-ocr {image}`。Babry 将未加引号的 `{image}` 替换为带引号的 PNG 路径，读取标准输出中的文本或 `babry-ocr/v1` JSON。当前识别接口写入 `[ocr]`，预设别名与自定义列表保存在 `[gui.ocr]`。
 
 删除内置引擎会立即停用该引擎并清理它的模型、运行库和私有缓存，预设仍可重新安装。删除自定义 OCR 仅移除配置，保留外部脚本和文件。
+
+## 翻译识别（`babry-translate/v1`）
+
+打开「偏好设置 → 翻译识别」（与「OCR 识别」并列）。**翻译识别依赖 OCR 启用**：当 OCR 未启用时，控制台仍可预先安装翻译引擎与配置镜像，但开关、自动翻译与后台启动均会被门控；关闭或移除当前 OCR 引擎时会自动停用翻译。
+
+| 预设 | 运行方式 | 说明 |
+| --- | --- | --- |
+| **NLLB-200 本地模型** | CTranslate2 int8 离线神经翻译，支持常驻后台 | 约 650 MB，CPU / CUDA |
+| **Ollama 本地大模型** | 调用本机 Ollama / OpenAI `/v1` 兼容端点 | 零额外下载，支持配置服务地址与模型名 |
+| **Bing 翻译（联网）** | 网页端 `ttranslatev3` 会话接口（`cn.bing.com` / `www.bing.com`） | 自动语言检测，无需安装模型 |
+| **Google 翻译（联网）** | `batchexecute` RPC 接口（含回退） | 响应迅速，无需安装模型 |
+| **自定义命令 / Socket** | 接入任意兼容 `babry-translate/v1` 的脚本或服务 | 支持 `input = "json" / "text"` 与 `format = "auto" / "json" / "text"` |
+
+- **依赖隔离与镜像**：所有内置翻译适配器、模型与私有缓存均保存在 `$HOME/.config/babry/translate/` 下。安装 NLLB-200 时按 `uv` → `python3 -m venv` → 本地 `pip3`/`pip --target` 顺序选择依赖环境，并支持 **PyPI 镜像**（官方 / 清华 / 阿里 / 中科大 / 自定义）与 **HuggingFace 镜像**（官方 / HF-Mirror / 自定义）。
+- **后台与行为**：支持「翻译随 Babry 启动」（`[translate].autostart`）、「OCR 后自动翻译」（`auto_translate`，开启时识别完成即异步翻译，关闭时由左侧「译」按钮手动触发）、默认目标语言及超时设置（`5 秒 / 10 秒 / 30 秒 / 60 秒`，默认 `10 秒`）。自定义引擎可配置 `start_command`、`kill_command`、`status_command` 由控制台管理启停。
+- **配置键与协议**：运行时参数写入 `[translate]`，预设别名与自定义列表写入 `[gui.translate]`。完整输入输出规范见 [翻译插件协议](../../docs/translate-protocol.md) 与 [主题与 UI 外挂协议](../../docs/theme-protocol.md)。
 
 ## 安装与资源限制
 

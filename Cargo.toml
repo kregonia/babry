@@ -4,7 +4,7 @@ exclude = ["ui/console"]
 
 [package]
 name = "babry"
-version = "0.8.2"
+version = "0.9.1"
 edition = "2024"
 
 [dependencies]

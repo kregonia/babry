@@ -263,6 +263,9 @@ fn capture_session(
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
     let (settings, niri_config) = config::EditorSettings::load(true)?;
     babry::ocr_worker::launch(&settings.ocr);
+    if settings.ocr.is_available() {
+        babry::translate_worker::launch(&settings.translate);
+    }
     let full = babry::core::RectPx::new(0, 0, source.width(), source.height());
     let source = Arc::new(source);
     let (candidates, selection) = if direct_edit {
@@ -363,6 +366,9 @@ fn edit_image_session(
     let directory = config::resolve_save_dir(save_dir.as_deref())?;
     let (settings, _) = config::EditorSettings::load(false)?;
     babry::ocr_worker::launch(&settings.ocr);
+    if settings.ocr.is_available() {
+        babry::translate_worker::launch(&settings.translate);
+    }
     let selection = babry::core::RectPx::new(0, 0, source.width(), source.height());
     launch_editor(EditorLaunch {
         source,
@@ -569,9 +575,15 @@ fn install_desktop() -> Result<(), String> {
 fn run_daemon() -> Result<(), String> {
     let _ = babry::desktop::ensure_installed();
     let server = daemon::Server::bind()?;
-    let ocr_startup = config::resolve_ocr_config()
-        .ok()
-        .and_then(|config| babry::ocr_worker::launch_daemon(&config));
+    let ocr_cfg = config::resolve_ocr_config().ok();
+    let ocr_available = ocr_cfg.as_ref().is_some_and(config::OcrConfig::is_available);
+    let ocr_startup = ocr_cfg
+        .as_ref()
+        .and_then(babry::ocr_worker::launch_daemon);
+    let translate_startup = ocr_available
+        .then(|| config::resolve_translate_config().ok())
+        .flatten()
+        .and_then(|config| babry::translate_worker::launch_daemon(&config));
     let busy = Arc::new(AtomicBool::new(false));
     let current = std::env::current_exe().map_err(|error| error.to_string())?;
     let tray = babry::tray::spawn(current.clone());
@@ -640,11 +652,20 @@ fn run_daemon() -> Result<(), String> {
     if let Some(startup) = ocr_startup {
         let _ = startup.join();
     }
+    if let Some(startup) = translate_startup {
+        let _ = startup.join();
+    }
     if let Ok(config) = config::resolve_ocr_config()
         && let Some(worker) = babry::ocr_worker::Worker::enabled(&config)
         && let Err(e) = worker.stop_managed()
     {
         eprintln!("Babry OCR: {e}");
+    }
+    if let Ok(config) = config::resolve_translate_config()
+        && let Some(worker) = babry::translate_worker::Worker::enabled(&config)
+        && let Err(e) = worker.stop_managed()
+    {
+        eprintln!("Babry 翻译: {e}");
     }
     result
 }

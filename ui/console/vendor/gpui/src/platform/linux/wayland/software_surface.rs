@@ -8,7 +8,7 @@ use std::{
     os::fd::AsFd,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use wayland_client::{
@@ -16,10 +16,55 @@ use wayland_client::{
     protocol::{wl_buffer, wl_shm, wl_surface},
 };
 
-// 约 2.5M 像素，可覆盖 2560×1440 @1.25 的常规平铺窗口。
-// 更大的窗口降采样显示，但布局、指针坐标、截图分辨率均不变。
-const PIXELS: u64 = 2_500_000;
+// 默认自动按当前显示器物理像素面积适配（含 2% 小数缩放裕量），限制在 2.5M..=9.0M。
+// 手动模式下支持 0.5M..=16.7M。更大的窗口仍降采样显示，布局/指针坐标不变。
+const AUTO_MIN_PIXELS: u64 = 2_500_000;
+const AUTO_MAX_PIXELS: u64 = 9_000_000;
+const MIN_PIXELS: u64 = 500_000;
+const MAX_PIXELS: u64 = 16_777_216;
 const SLOTS: usize = 2;
+
+static PIXEL_LIMIT: AtomicU64 = AtomicU64::new(0);
+static LAST_OUTPUT_PIXELS: AtomicU64 = AtomicU64::new(0);
+
+fn resolve_pixel_limit(configured: u64, output_pixels: Option<u64>) -> u64 {
+    if configured > 0 {
+        return configured.clamp(MIN_PIXELS, MAX_PIXELS);
+    }
+    if let Some(out) = output_pixels.filter(|&p| p > 0) {
+        return out
+            .saturating_add(out / 50)
+            .clamp(AUTO_MIN_PIXELS, AUTO_MAX_PIXELS);
+    }
+    AUTO_MIN_PIXELS
+}
+
+/// Set the Wayland software rendering pixel limit per buffer.
+/// Passing `None` enables automatic adaptation based on the active output resolution.
+pub fn set_wayland_software_pixel_limit(limit: Option<u64>) {
+    let value = match limit {
+        Some(n) => n.clamp(MIN_PIXELS, MAX_PIXELS),
+        None => 0,
+    };
+    PIXEL_LIMIT.store(value, Ordering::Relaxed);
+}
+
+/// Return the currently effective Wayland software rendering pixel limit per buffer.
+pub fn wayland_software_effective_pixels() -> u64 {
+    let output = match LAST_OUTPUT_PIXELS.load(Ordering::Relaxed) {
+        0 => None,
+        n => Some(n),
+    };
+    resolve_pixel_limit(PIXEL_LIMIT.load(Ordering::Relaxed), output)
+}
+
+/// Return the most recently observed Wayland output physical pixel area, if known.
+pub fn wayland_software_output_pixels() -> Option<u64> {
+    match LAST_OUTPUT_PIXELS.load(Ordering::Relaxed) {
+        0 => None,
+        n => Some(n),
+    }
+}
 
 #[cfg(target_os = "linux")]
 fn shared_file() -> std::io::Result<std::fs::File> {
@@ -99,7 +144,12 @@ impl SoftwareSurface {
         surface: &wl_surface::WlSurface,
         globals: &Globals,
         viewporter: bool,
+        output_pixels: Option<u64>,
     ) -> Result<bool> {
+        if let Some(p) = output_pixels.filter(|&p| p > 0) {
+            LAST_OUTPUT_PIXELS.store(p, Ordering::Relaxed);
+        }
+        let limit = resolve_pixel_limit(PIXEL_LIMIT.load(Ordering::Relaxed), output_pixels);
         let (w, h) = (
             logical.width.0.max(1) as u32,
             logical.height.0.max(1) as u32,
@@ -107,10 +157,10 @@ impl SoftwareSurface {
         let area = u64::from(w) * u64::from(h);
         // 无 viewporter 时必须保持整数 buffer-scale；不向服务器提交恶意/损坏的大尺寸。
         ensure!(
-            viewporter || area <= PIXELS,
+            viewporter || area <= limit,
             "large window requires Wayland viewporter"
         );
-        let scale = ((PIXELS as f64 / area as f64).sqrt().min(1.)) as f32;
+        let scale = ((limit as f64 / area as f64).sqrt().min(1.)) as f32;
         let (width, height) = (
             (w as f32 * scale).floor().max(1.) as u32,
             (h as f32 * scale).floor().max(1.) as u32,
@@ -149,5 +199,25 @@ impl Dispatch<wl_buffer::WlBuffer, Arc<AtomicBool>> for WaylandClientStatePtr {
         if let wl_buffer::Event::Release = event {
             busy.store(false, Ordering::Release);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_pixel_limit_adapts_automatically_and_clamps_manual() {
+        assert_eq!(resolve_pixel_limit(0, None), AUTO_MIN_PIXELS);
+        assert_eq!(resolve_pixel_limit(0, Some(1920 * 1080)), AUTO_MIN_PIXELS);
+        assert_eq!(resolve_pixel_limit(0, Some(2560 * 1440)), 3_760_128);
+        assert_eq!(resolve_pixel_limit(0, Some(1440 * 2560)), 3_760_128);
+        assert_eq!(resolve_pixel_limit(0, Some(3440 * 1440)), 5_052_672);
+        assert_eq!(resolve_pixel_limit(0, Some(3840 * 2160)), 8_460_288);
+        assert_eq!(resolve_pixel_limit(0, Some(5120 * 2880)), AUTO_MAX_PIXELS);
+
+        assert_eq!(resolve_pixel_limit(100, Some(3840 * 2160)), MIN_PIXELS);
+        assert_eq!(resolve_pixel_limit(4_000_000, None), 4_000_000);
+        assert_eq!(resolve_pixel_limit(99_000_000, None), MAX_PIXELS);
     }
 }

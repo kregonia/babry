@@ -500,7 +500,9 @@ impl Editor {
             });
             // present 等待 X11 确认读完缓冲时可能已经收到了下一次指针事件；
             // 拖动期间缩短等待，不把库内部排队的运动事件卡到 50 ms 后再处理。
-            let wait = if self.core.pointer_drag.is_some() {
+            let wait = if self.core.has_animation() {
+                16
+            } else if self.core.pointer_drag.is_some() {
                 8
             } else {
                 50

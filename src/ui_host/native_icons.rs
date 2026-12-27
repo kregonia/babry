@@ -143,6 +143,25 @@ pub fn definitions() -> Vec<Icon> {
             ],
         ),
         Icon::new(
+            "translate",
+            &[
+                IconShape::Path("M4 6h9M8.5 4v2M6 6c.4 3.4 2.4 6.2 5.4 8M11 6c-.8 3.6-3.2 6.8-6.8 8.6", 1.75),
+                IconShape::Path("M13.5 19.5 16.8 11l3.2 8.5M14.7 16.5h4.2", 1.75),
+            ],
+        ),
+        Icon::new(
+            "arrow-right",
+            &[IconShape::Path("M4.5 12h15m-5.5-5.5 5.5 5.5-5.5 5.5", 1.9)],
+        ),
+        Icon::new(
+            "arrow-down",
+            &[IconShape::Path("M12 4.5v15m-5.5-5.5 5.5 5.5 5.5-5.5", 1.9)],
+        ),
+        Icon::new(
+            "reload",
+            &[IconShape::Path("M19.5 11a7.5 7.5 0 1 0-2.1 6.1M19.5 4.5v5.5h-5.5", 1.8)],
+        ),
+        Icon::new(
             "longshot",
             &[
                 IconShape::Rect(5.25, 3.75, 13.5, 16.5, 2.8, 1.8),
