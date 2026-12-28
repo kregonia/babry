@@ -294,7 +294,7 @@ impl Settings {
         // 不把用户通过点文件管理器管理的符号链接替换成普通文件。
         let target = match fs::symlink_metadata(&self.path) {
             Ok(m) if m.is_symlink() => {
-                return Err("配置文件是符号链接；为避免覆盖链接，请在其源文件中修改".into());
+                return Err("配置文件是符号链接，请直接编辑链接指向的文件".into());
             }
             Ok(_) => &self.path,
             Err(e) if e.kind() == ErrorKind::NotFound => &self.path,
@@ -514,7 +514,10 @@ impl Settings {
             .map_err(|e| e.to_string())?;
         let (_, _, ocr, translate) = config::validate_file_with_translate(tmp.path())?;
         if read(target)? != self.source {
-            return Err("配置已被其他程序修改；请重新载入再编辑，未覆盖磁盘内容".into());
+            return Err(
+                "配置已在外部修改，本次未保存。如有未保存的改动，请先记下并撤销更改，再点「重新载入」。"
+                    .into(),
+            );
         }
         tmp.persist(target)
             .map_err(|e| format!("无法保存配置: {}", e.error))?;
@@ -876,7 +879,9 @@ status_command = "systemctl --user is-active --quiet example-ocr"
         );
         fs::write(&path, "# external\n").unwrap();
         p.draft.tools.pen.default = 11;
-        assert!(p.save().is_err());
+        let error = p.save().unwrap_err();
+        assert!(error.contains("撤销更改") && error.contains("重新载入"));
+        assert!(p.dirty());
         assert_eq!(fs::read_to_string(&path).unwrap(), "# external\n");
         fs::write(&path, "???").unwrap();
         assert!(Settings::load(path).is_err());
