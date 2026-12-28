@@ -614,6 +614,36 @@ impl Center {
             d.child(menu)
         })
     }
+/// 自定义日期格式走 zenity 输入，与 OCR 镜像地址的填法一致。
+    fn prompt_date_format(&mut self, cx: &mut Context<Self>) {
+        let Ok(p) = &self.model else { return };
+        let current = settings::date_format(p.draft.dir.as_deref())
+            .unwrap_or(settings::DEFAULT_DATE_FORMAT)
+            .to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = smol::unblock(move || prompt_date_format(&current)).await;
+            let _ = this.update(cx, |s, cx| {
+                match result {
+                    Ok(Some(format)) => {
+                        if let Ok(p) = &mut s.model {
+                            p.draft.dir = settings::apply_date_format(
+                                p.draft.dir.as_deref(),
+                                Some(&format),
+                            );
+                        }
+                        s.changed(cx);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        s.error = true;
+                        s.status = e;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
     fn general(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let options = [
             ("theme-system", "跟随系统", Appearance::System),
@@ -676,6 +706,64 @@ impl Center {
                 t,
                 cx.listener(|s, _, _, cx| s.choose(true, cx)),
             ));
+let date_fmt = settings::date_format(p.draft.dir.as_deref()).map(str::to_owned);
+        let date_toggle = list_row()
+            .child(desc(
+                "按日期分类保存",
+                "在保存位置下按日期建子目录，如 2026-12-28",
+                t,
+            ))
+            .child(toggle(
+                "date-dir",
+                date_fmt.is_some(),
+                t,
+                cx.listener(|s, _, _, cx| {
+                    if let Ok(p) = &mut s.model {
+                        let on = settings::date_format(p.draft.dir.as_deref()).is_some();
+                        p.draft.dir = settings::apply_date_format(
+                            p.draft.dir.as_deref(),
+                            (!on).then_some(settings::DEFAULT_DATE_FORMAT),
+                        );
+                    }
+                    s.changed(cx);
+                }),
+            ));
+        let date_format_row = date_fmt.as_ref().map(|fmt| {
+            let custom = !settings::DATE_FORMAT_PRESETS
+                .iter()
+                .any(|(_, preset)| preset == fmt);
+            list_row()
+                .child(desc("日期格式", fmt.clone(), t))
+                .child(
+                    cluster(t)
+                        .children(settings::DATE_FORMAT_PRESETS.into_iter().enumerate().map(
+                            |(idx, (name, preset))| {
+                                segment(
+                                    ["date-day", "date-month", "date-year-month"][idx],
+                                    name,
+                                    fmt == preset,
+                                    t,
+                                    cx.listener(move |s, _, _, cx| {
+                                        if let Ok(p) = &mut s.model {
+                                            p.draft.dir = settings::apply_date_format(
+                                                p.draft.dir.as_deref(),
+                                                Some(preset),
+                                            );
+                                        }
+                                        s.changed(cx);
+                                    }),
+                                )
+                            },
+                        ))
+                        .child(segment(
+                            "date-custom",
+                            "自定义…",
+                            custom,
+                            t,
+                            cx.listener(|s, _, _, cx| s.prompt_date_format(cx)),
+                        )),
+                )
+        });
         let (auto, width) = match p.draft.niri.border_width {
             NiriBorderWidth::Auto => (true, 0.),
             NiriBorderWidth::LogicalPx(v) => (false, v),
@@ -778,6 +866,9 @@ impl Center {
             .child(self.render_pixels_row(p, t, cx))
             .child(divider(t))
             .child(folder)
+            .child(divider(t))
+            .child(date_toggle)
+            .when_some(date_format_row, |g, row| g.child(divider(t)).child(row))
             .child(divider(t))
             .child(save_format);
         col()
@@ -1333,6 +1424,28 @@ impl Render for Center {
             .child(content)
             .children(self.preview_layer(w, t))
     }
+}
+
+
+fn prompt_date_format(current: &str) -> Result<Option<String>, String> {
+    let output = std::process::Command::new("zenity")
+        .args([
+            "--width=460",
+            "--no-markup",
+            "--entry",
+            "--title=自定义日期格式",
+            "--text=占位符：%Y 年 %m 月 %d 日 %H 时 %M 分 %S 秒，可用 - _ . / 分隔，如 %Y-%m-%d：",
+        ])
+        .arg(format!("--entry-text={current}"))
+        .output()
+        .map_err(|_| "自定义日期格式需要 zenity".to_string())?;
+    match output.status.code() {
+        Some(1) => return Ok(None),
+        Some(0) => (),
+        _ => return Err("无法打开日期格式输入窗口".into()),
+    }
+    let input = String::from_utf8(output.stdout).map_err(|_| "输入不是有效的 UTF-8")?;
+    settings::validate_date_format(input.trim_end_matches('\n')).map(Some)
 }
 
 #[cfg(test)]

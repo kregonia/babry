@@ -54,6 +54,7 @@ impl SavePaths {
                 .unwrap_or_else(|| self.cwd.clone());
             expand_path(&pictures, self.home.as_deref(), &self.cwd)?
         };
+        let path = expand_date_placeholders(&path);
         match fs::metadata(&path) {
             Ok(metadata) if !metadata.is_dir() => {
                 return Err(format!("保存路径不是目录: {}", path.display()));
@@ -129,33 +130,89 @@ pub fn output_path_for(directory: &Path, format: ImageFormat) -> Result<PathBuf,
 }
 
 fn timestamp_name() -> String {
-    let now = SystemTime::now()
+    let now = SystemTime::now();
+    let millis = now
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let millis = now.subsec_millis();
-    let seconds = now.as_secs() as libc::time_t;
+        .unwrap_or_default()
+        .subsec_millis();
+    let (year, month, day, hour, minute, second) = local_date_time(now);
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{millis:03}")
+}
+
+/// 本地日期时间（年、月、日、时、分、秒）；时区数据不可用时退回 UTC。
+fn local_date_time(now: SystemTime) -> (i64, i64, i64, i64, i64, i64) {
+    let elapsed = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = elapsed.as_secs() as libc::time_t;
     // SAFETY: localtime_r 只写入调用方提供的 tm，线程安全。
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     if !unsafe { libc::localtime_r(&seconds, &mut tm) }.is_null() {
-        return format!(
-            "{:04}{:02}{:02}-{:02}{:02}{:02}-{millis:03}",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
+        return (
+            i64::from(tm.tm_year) + 1900,
+            i64::from(tm.tm_mon) + 1,
+            i64::from(tm.tm_mday),
+            i64::from(tm.tm_hour),
+            i64::from(tm.tm_min),
+            i64::from(tm.tm_sec),
         );
     }
-    // 时区数据不可用时退回 UTC。
-    let seconds = now.as_secs();
+    let seconds = elapsed.as_secs();
     let (year, month, date) = civil_date((seconds / 86_400) as i64);
-    format!(
-        "{year:04}{month:02}{date:02}-{:02}{:02}{:02}-{millis:03}",
-        (seconds / 3_600) % 24,
-        (seconds / 60) % 60,
-        seconds % 60
+    (
+        year,
+        month,
+        date,
+        ((seconds / 3_600) % 24) as i64,
+        ((seconds / 60) % 60) as i64,
+        (seconds % 60) as i64,
     )
+}
+
+/// 展开保存目录中的日期占位符：%Y %y %m %d %H %M %S 与 %%（字面 %）。
+/// 未知占位符保持原样，避免破坏路径中原有的 % 字符。
+fn expand_date_placeholders(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if !text.contains('%') {
+        return path.to_path_buf();
+    }
+    let (year, month, day, hour, minute, second) = local_date_time(SystemTime::now());
+    expand_date_placeholders_with(text, year, month, day, hour, minute, second).into()
+}
+
+fn expand_date_placeholders_with(
+    text: &str,
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('Y') => out.push_str(&format!("{year:04}")),
+            Some('y') => out.push_str(&format!("{:02}", year.rem_euclid(100))),
+            Some('m') => out.push_str(&format!("{month:02}")),
+            Some('d') => out.push_str(&format!("{day:02}")),
+            Some('H') => out.push_str(&format!("{hour:02}")),
+            Some('M') => out.push_str(&format!("{minute:02}")),
+            Some('S') => out.push_str(&format!("{second:02}")),
+            Some('%') => out.push('%'),
+            Some(other) => {
+                out.push('%');
+                out.push(other);
+            }
+            None => out.push('%'),
+        }
+    }
+    out
 }
 
 // Howard Hinnant's public-domain Gregorian civil-date conversion.
@@ -217,6 +274,39 @@ mod tests {
         assert!(
             !root.path().join("working/cli-shots").exists(),
             "resolving a path created a directory before export"
+        );
+    }
+
+    #[test]
+    fn save_dir_date_placeholders_expand_and_unknown_stay_literal() {
+        assert_eq!(
+            expand_date_placeholders_with(
+                "~/Pictures/Screenshots/%Y-%m-%d/%H%M%S",
+                2026, 12, 16, 11, 8, 9
+            ),
+            "~/Pictures/Screenshots/2026-12-16/110809"
+        );
+        assert_eq!(
+            expand_date_placeholders_with("100%%/%y/%Q/%", 2026, 1, 2, 3, 4, 5),
+            "100%/26/%Q/%"
+        );
+        assert_eq!(
+            expand_date_placeholders_with("plain/path", 2026, 1, 2, 3, 4, 5),
+            "plain/path"
+        );
+    }
+
+    #[test]
+    fn save_dir_from_config_expands_date_placeholders() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = paths(root.path());
+        let config = paths.config.as_ref().unwrap();
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(config, "save_dir = '~/Shots/%Y'\n").unwrap();
+        let (year, ..) = local_date_time(SystemTime::now());
+        assert_eq!(
+            paths.resolve(None).unwrap(),
+            root.path().join(format!("home/Shots/{year:04}"))
         );
     }
 
