@@ -44,6 +44,94 @@ tools!(
     (eraser, "橡皮擦", ERASER)
 );
 
+/// 设置页「按日期分类保存」不单独存开关状态：只看 save_dir 尾部是否带日期
+/// 占位符段。开/关与改格式都直接改写 save_dir，配置文件仍是唯一事实来源，
+/// 手改配置写了占位符时设置页也能正确显示为开启。
+pub const DATE_FORMAT_PRESETS: [(&str, &str); 3] =
+    [("按天", "%Y-%m-%d"), ("按月", "%Y-%m"), ("年/月", "%Y/%m")];
+pub const DEFAULT_DATE_FORMAT: &str = "%Y-%m-%d";
+const DATE_PLACEHOLDERS: [char; 7] = ['Y', 'y', 'm', 'd', 'H', 'M', 'S'];
+
+/// 一段路径是否纯由日期占位符与分隔符组成，如 `%Y-%m-%d`、`%Y`。
+fn is_date_segment(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    let mut found = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '%' => match chars.next() {
+                Some(p) if DATE_PLACEHOLDERS.contains(&p) => found = true,
+                Some('%') => {}
+                _ => return false,
+            },
+            '-' | '_' | '.' | ' ' => {}
+            c if c.is_ascii_digit() => {}
+            _ => return false,
+        }
+    }
+    found
+}
+
+/// 把 save_dir 拆成基础目录与尾部的日期格式（可跨多段，如 `%Y/%m`）。
+pub fn split_date_format(dir: &str) -> (&str, Option<&str>) {
+    let trimmed = dir.trim_end_matches('/');
+    let mut base_end = trimmed.len();
+    let mut format_start = None;
+    for (start, segment) in trimmed
+        .split('/')
+        .scan(0usize, |pos, segment| {
+            let start = *pos;
+            *pos += segment.len() + 1;
+            Some((start, segment))
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        if segment.is_empty() || !is_date_segment(segment) {
+            break;
+        }
+        format_start = Some(start);
+        base_end = start.saturating_sub(1);
+    }
+    match format_start {
+        Some(start) => (&trimmed[..base_end], Some(&trimmed[start..])),
+        None => (trimmed, None),
+    }
+}
+
+/// 当前 save_dir 带的日期格式；没带（开关关）时为 None。
+pub fn date_format(dir: Option<&str>) -> Option<&str> {
+    dir.and_then(|dir| split_date_format(dir).1)
+}
+
+/// 把日期格式套到 save_dir 上：Some 追加/替换尾部格式段，None 去掉。
+/// 基础目录未设置时开启分类会落到 ~/Pictures，与默认保存位置一致。
+pub fn apply_date_format(dir: Option<&str>, format: Option<&str>) -> Option<String> {
+    let base = dir.map(|dir| split_date_format(dir).0).unwrap_or("");
+    match format {
+        Some(format) => {
+            let base = if base.is_empty() { "~/Pictures" } else { base };
+            Some(format!("{base}/{format}"))
+        }
+        None if base.is_empty() => None,
+        None => Some(base.to_owned()),
+    }
+}
+
+/// 自定义格式校验：须含至少一个日期占位符，只能用占位符与分隔符，
+/// 这样写回 save_dir 后设置页还能识别出来。
+pub fn validate_date_format(format: &str) -> Result<String, String> {
+    let format = format.trim().trim_matches('/');
+    if format.is_empty()
+        || format.split('/').any(|segment| !is_date_segment(segment))
+    {
+        return Err(
+            "日期格式须由 %Y %y %m %d %H %M %S 与 - _ . / 组成，如 %Y-%m-%d".into(),
+        );
+    }
+    Ok(format.to_owned())
+}
+
 /// 读取 `[gui].appearance` 配置；缺失时默认为跟随系统。
 fn read_appearance(doc: &DocumentMut) -> Result<Appearance, String> {
     let Some(gui) = doc.get("gui") else {
@@ -1011,5 +1099,49 @@ kill_command = "true"
         both.save().unwrap();
         assert!(!both.ocr_enabled_saved());
         assert!(both.active_translate_worker().is_none());
+    }
+    #[test]
+    fn date_format_round_trips_through_save_dir() {
+        assert_eq!(date_format(None), None);
+        assert_eq!(date_format(Some("~/Pictures/Screenshots")), None);
+        assert_eq!(
+            date_format(Some("~/Pictures/Screenshots/%Y-%m-%d")),
+            Some("%Y-%m-%d")
+        );
+        assert_eq!(date_format(Some("~/Shots/%Y/%m")), Some("%Y/%m"));
+        // 目录名里带 % 但不是占位符段时不误判为开启。
+        assert_eq!(date_format(Some("~/Shots/100%")), None);
+        assert_eq!(date_format(Some("~/Shots/%Y-backup")), None);
+
+        // 开：未设置基础目录时落到 ~/Pictures；已设置时追加格式段。
+        assert_eq!(
+            apply_date_format(None, Some(DEFAULT_DATE_FORMAT)).as_deref(),
+            Some("~/Pictures/%Y-%m-%d")
+        );
+        assert_eq!(
+            apply_date_format(Some("~/Shots"), Some("%Y/%m")).as_deref(),
+            Some("~/Shots/%Y/%m")
+        );
+        // 换格式只替换尾部格式段，不叠加。
+        assert_eq!(
+            apply_date_format(Some("~/Shots/%Y-%m-%d"), Some("%Y-%m")).as_deref(),
+            Some("~/Shots/%Y-%m")
+        );
+        // 关：去掉格式段，基础目录保留；本来就没设置则仍未设置。
+        assert_eq!(
+            apply_date_format(Some("~/Shots/%Y/%m"), None).as_deref(),
+            Some("~/Shots")
+        );
+        assert_eq!(apply_date_format(None, None), None);
+    }
+
+    #[test]
+    fn custom_date_format_is_validated() {
+        assert_eq!(validate_date_format(" %Y_%m ").unwrap(), "%Y_%m");
+        assert_eq!(validate_date_format("%Y/%m/%d").unwrap(), "%Y/%m/%d");
+        assert!(validate_date_format("").is_err());
+        assert!(validate_date_format("2026").is_err());
+        assert!(validate_date_format("../%Y").is_err());
+        assert!(validate_date_format("%Y年").is_err());
     }
 }
