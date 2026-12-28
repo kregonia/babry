@@ -147,7 +147,8 @@ pub(super) fn parse_ocr_config(
         field("start_command")?,
         field("kill_command")?,
         field("status_command")?,
-    )?;
+    )
+    .map_err(|e| format!("[ocr] {e}"))?;
     if let Some(enabled) = ocr_table.get("enabled") {
         config.enabled = Some(enabled.as_bool().ok_or_else(|| {
             format!(

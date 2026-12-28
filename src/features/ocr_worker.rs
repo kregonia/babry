@@ -37,9 +37,7 @@ impl Controls {
                     status: c.map(str::to_owned),
                 }))
             }
-            _ => Err(
-                "自定义 OCR 后台需要同时填写 start_command 和 kill_command，命令不能为空".into(),
-            ),
+            _ => Err("自定义后台需同时填写 start_command 和 kill_command，命令不能为空".into()),
         }
     }
 

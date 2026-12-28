@@ -256,6 +256,11 @@ impl Settings {
     pub fn ocr_enabled_in_draft(&self) -> bool {
         self.draft.catalog.active.is_some() && self.draft.ocr_enabled != Some(false)
     }
+    pub fn translate_enabled_in_draft(&self) -> bool {
+        self.ocr_enabled_in_draft()
+            && self.draft.translate_catalog.active.is_some()
+            && self.draft.translate_enabled != Some(false)
+    }
     pub fn ocr_enabled_saved(&self) -> bool {
         self.original.catalog.active.is_some() && self.original.ocr_enabled != Some(false)
     }
@@ -888,6 +893,17 @@ status_command = "systemctl --user is-active --quiet example-ocr"
     }
 
     #[test]
+    fn incomplete_worker_commands_identify_the_right_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for section in ["ocr", "translate"] {
+            std::fs::write(&path, format!("[{section}]\nstart_command = 'start'\n")).unwrap();
+            let error = Settings::load(path.clone()).err().unwrap();
+            assert!(error.contains(&format!("[{section}]")) && error.contains("kill_command"));
+        }
+    }
+
+    #[test]
     fn theme_is_validated_and_patched_only_when_changed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -1006,11 +1022,13 @@ kill_command = "true"
         .unwrap();
         let mut both = Settings::load(path.clone()).unwrap();
         assert!(both.ocr_enabled_saved());
+        assert!(both.translate_enabled_in_draft());
         assert!(both.active_translate_worker().is_some());
 
         let ocr_idx = both.draft.catalog.active.unwrap();
         both.draft.remove_ocr(ocr_idx);
         assert!(!both.ocr_enabled_in_draft());
+        assert!(!both.translate_enabled_in_draft());
         assert_eq!(both.draft.translate_enabled, Some(false));
         assert!(both.translate_worker_pending());
         both.save().unwrap();

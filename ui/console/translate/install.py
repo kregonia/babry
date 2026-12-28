@@ -122,7 +122,7 @@ def install_nllb(dest, pip_mirror, hf_mirror):
         f"local_dir={str(model_dir)!r})"
     )
     subprocess.check_call([py, "-c", dl_script], env=env)
-    progress(95, 100, "完成离线自检…")
+    progress(95, 100, "模型下载完成")
 
 
 def main():

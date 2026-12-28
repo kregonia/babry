@@ -36,8 +36,8 @@ impl Page {
             Self::Home => "截图",
             Self::General => "常规设置",
             Self::Brushes => "标注工具",
-            Self::Ocr => "OCR 识别",
-            Self::Translate => "翻译识别",
+            Self::Ocr => "文字识别",
+            Self::Translate => "文本翻译",
         }
     }
     fn icon(self) -> Icon {
@@ -123,6 +123,15 @@ fn should_show_theme_switcher(themes: &[ThemeInfo]) -> bool {
     themes.len() >= 2
 }
 
+// 配置文件允许使用快捷选项之外的毫秒数。只补显原值，不改变选项和选择状态。
+fn timeout_label(title: &'static str, value: u64, choices: &[(&str, &str, u64)], t: Theme) -> Div {
+    if choices.iter().any(|&(_, _, ms)| ms == value) {
+        label(title, t)
+    } else {
+        desc(title, format!("当前为 {value} 毫秒"), t)
+    }
+}
+
 fn render_pixels_hint(current: RenderPixels, effective: Option<u64>, x11: bool) -> String {
     if x11 {
         return "仅适用于 Wayland，当前使用 X11".into();
@@ -146,6 +155,35 @@ fn format_px(n: u64) -> String {
         format!("{} 万", tenths / 10)
     } else {
         format!("{}.{} 万", tenths / 10, tenths % 10)
+    }
+}
+
+// 窄窗下将一组操作按钮移到说明下方，保留引擎名称和服务地址的阅读空间。
+fn engine_row(info: Div) -> Div {
+    list_row()
+        .py(px(9.))
+        .gap(px(6.))
+        .flex_wrap()
+        .justify_end()
+        .child(info.flex_1().min_w(px(158.)))
+}
+
+fn ocr_hint(p: &Settings) -> String {
+    let Some(engine) = p.draft.catalog.selected() else {
+        return "请先安装或选择识别引擎".into();
+    };
+    if p.translate_enabled_in_draft() {
+        format!("{} · 关闭 OCR 也会停用翻译", engine.name)
+    } else if !p.ocr_enabled_in_draft()
+        && p.draft.translate_catalog.active.is_some()
+        && p.draft.translate_enabled == Some(false)
+    {
+        format!(
+            "{} · 翻译已停用，重新启用 OCR 后需手动开启翻译",
+            engine.name
+        )
+    } else {
+        engine.name.clone()
     }
 }
 
@@ -461,8 +499,8 @@ impl Center {
                             Page::Home => "截取屏幕、标注图片或创建贴图",
                             Page::General => "管理界面外观、字体、保存位置和截图选项",
                             Page::Brushes => "悬停在滑块手柄上可预览，拖动可调整默认值",
-                            Page::Ocr => "安装、切换和管理本地识别引擎",
-                            Page::Translate => "安装、切换和管理本地或联网翻译引擎",
+                            Page::Ocr => "安装和管理 OCR 引擎，设置识别结果的复制方式",
+                            Page::Translate => "选择本地或联网引擎，翻译识别出的文字",
                         },
                         12.,
                         t.muted,
@@ -845,7 +883,7 @@ impl Center {
             .child(self.font_section(p, t, cx))
             .child(section("智能选区 · niri", border, t))
             .child(section(
-                "OCR 文字识别",
+                Page::Ocr.title(),
                 group(t)
                     .child(self.ocr_autostart_row(p, t, cx))
                     .child(divider(t))
@@ -853,7 +891,7 @@ impl Center {
                 t,
             ))
             .child(section(
-                "翻译识别",
+                Page::Translate.title(),
                 group(t)
                     .child(self.translate_autostart_row(p, t, cx))
                     .child(divider(t))
@@ -949,10 +987,10 @@ impl Center {
             {
                 "自定义引擎需在配置中填写启停命令"
             }
-            Some(_) => "下次启动生效，手动启停不影响此项",
+            Some(_) => "保存后，下次启动 Babry 时生效",
         };
         list_row()
-            .child(desc("OCR 随 Babry 启动", hint, t))
+            .child(desc("OCR 后台随 Babry 启动", hint, t))
             .child(toggle(
                 "ocr-autostart",
                 p.draft.autostart,
@@ -968,15 +1006,7 @@ impl Center {
     fn ocr_rows(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let ocr = list_row()
             .child(tile_tinted(Icon::Ocr, t.pink_tint, t.on_pink_tint))
-            .child(desc(
-                "工具栏显示 OCR 按钮",
-                p.draft
-                    .catalog
-                    .selected()
-                    .map_or("未配置识别后端", |entry| entry.name.as_str())
-                    .to_owned(),
-                t,
-            ))
+            .child(desc("启用 OCR", ocr_hint(p), t))
             .map(|r| {
                 if p.draft.catalog.active.is_some() {
                     r.child(toggle(
@@ -1002,8 +1032,8 @@ impl Center {
             list_row().child(label("复制后行为", t)).child(
                 cluster(t).children(
                     [
-                        ("keep", "保留可选文本", OcrAfterCopy::Keep),
-                        ("close-ocr", "自动关闭", OcrAfterCopy::Close),
+                        ("keep", "保留结果", OcrAfterCopy::Keep),
+                        ("close-ocr", "关闭编辑器", OcrAfterCopy::Close),
                     ]
                     .into_iter()
                     .map(|(id, name, v)| {
@@ -1386,7 +1416,7 @@ impl Render for Center {
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderPixels, render_pixels_hint, should_show_theme_switcher};
+    use super::{RenderPixels, Settings, ocr_hint, render_pixels_hint, should_show_theme_switcher};
     use babry::theme::ThemeInfo;
 
     #[test]
@@ -1399,6 +1429,29 @@ mod tests {
         assert!(!render_pixels_hint(RenderPixels::Auto, None, false).contains("万"));
         assert!(render_pixels_hint(RenderPixels::Auto, Some(3_760_128), false).contains("376 万"));
         assert!(render_pixels_hint(manual, None, false).contains("31 MiB"));
+    }
+
+    #[test]
+    fn ocr_hint_follows_unsaved_changes_and_keeps_the_engine_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[ocr]\ncommand = 'reader'\n[translate]\ncommand = 'cat'\n",
+        )
+        .unwrap();
+        let mut p = Settings::load(path).unwrap();
+        let name = p.draft.catalog.selected().unwrap().name.clone();
+        assert!(ocr_hint(&p).contains(&name));
+        assert!(ocr_hint(&p).contains("也会停用翻译"));
+        p.draft.translate_enabled = Some(false);
+        assert_eq!(ocr_hint(&p), name);
+        p.draft.ocr_enabled = Some(false);
+        assert!(ocr_hint(&p).contains("手动开启翻译"));
+        p.revert();
+        assert!(ocr_hint(&p).contains("也会停用翻译"));
+        p.draft.catalog.active = None;
+        assert_eq!(ocr_hint(&p), "请先安装或选择识别引擎");
     }
 
     fn dummy_theme(id: &str) -> ThemeInfo {

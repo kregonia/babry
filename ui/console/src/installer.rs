@@ -89,22 +89,24 @@ impl Engine {
             .find(|d| Some(d.key()) == stored.as_deref())
             .unwrap_or_default()
     }
-    pub fn runtime(self) -> String {
-        let name = self.info("runtime").unwrap_or_else(|| "CPU".into());
+    pub fn runtime_label(self) -> String {
+        let Some(name) = self.info("runtime") else {
+            return "暂无设备记录".into();
+        };
         if name == "CPU"
             && (self.info("backend").is_some_and(|v| v != "CPU")
                 || !matches!(self.requested(), Device::Auto | Device::Cpu))
         {
-            "CPU（已回退）".into()
+            "已改用 CPU".into()
         } else {
-            name
+            format!("最近使用：{name}")
         }
     }
     pub fn reason(self) -> String {
         if self.info("backend").is_some_and(|v| v != "CPU")
             && self.info("runtime").as_deref() == Some("CPU")
         {
-            return "加速运行失败，已切换 CPU".into();
+            return "硬件加速失败，已改用 CPU".into();
         }
         self.info("warning")
             .or_else(|| self.info("reason"))
@@ -258,7 +260,8 @@ fn install_at(
         .stderr(File::create(&log)?)
         .spawn()
         .map_err(|e| {
-            io::Error::other(format!("无法启动安装器，请检查 Python 3 和 systemd：{e}"))
+            let program = cmd.get_program().to_string_lossy();
+            io::Error::other(format!("无法启动安装器，请检查 {program}：{e}"))
         })?;
     for line in BufReader::new(child.stdout.take().unwrap())
         .lines()

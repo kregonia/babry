@@ -82,4 +82,4 @@ def choose(engine, requested):
 
 if __name__ == "__main__":
     result, hint = choose(*sys.argv[1:3])
-    print(f"{hint} · 使用 CPU" if hint else f"预计使用 {result} · 安装时验证")
+    print(f"{hint} · 预计使用 CPU" if hint else f"预计使用 {result}")

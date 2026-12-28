@@ -47,22 +47,22 @@ impl MirrorKind {
         match self {
             Self::Pip => "PyPI 镜像（uv / pip）",
             Self::Pytorch => "PyTorch 镜像",
-            Self::Hf => "模型镜像（HuggingFace）",
+            Self::Hf => "模型镜像（Hugging Face）",
         }
     }
 
     fn default_hint(self) -> &'static str {
         match self {
-            Self::Pip => "默认（跟随系统 uv/pip 配置或 PyPI 官方源）",
+            Self::Pip => "沿用 uv 或 pip 配置，未设置时使用 PyPI",
             Self::Pytorch => "官方源（download.pytorch.org）",
-            Self::Hf => "官方源（huggingface.co）",
+            Self::Hf => "优先使用 HF_ENDPOINT，未设置时使用官方源",
         }
     }
 
     fn presets(self) -> &'static [(&'static str, &'static str, Option<&'static str>)] {
         match self {
             Self::Pip => &[
-                ("mirror-pip-official", "官方", None),
+                ("mirror-pip-official", "默认", None),
                 (
                     "mirror-pip-tuna",
                     "清华",
@@ -98,7 +98,7 @@ impl MirrorKind {
                 ),
             ],
             Self::Hf => &[
-                ("mirror-hf-official", "官方", None),
+                ("mirror-hf-official", "默认", None),
                 ("mirror-hf-mirror", "HF-Mirror", Some("https://hf-mirror.com")),
             ],
         }
@@ -134,7 +134,7 @@ fn prompt_mirror(
             "--title=自定义镜像地址",
         ])
         .arg(format!(
-            "--text=请输入 {} 的 https:// 镜像地址（留空恢复默认）：",
+            "--text={}\n请输入以 https:// 开头的地址，留空恢复默认。",
             kind.title()
         ));
     if let Some(url) = &current {
@@ -156,12 +156,17 @@ fn prompt(name: Option<String>) -> Result<Option<(String, String)>, String> {
     command.args(["--width=420", "--no-markup"]);
     if let Some(name) = &name {
         command
-            .args(["--entry", "--title=重命名 OCR", "--text=显示名称"])
+            .args(["--entry", "--title=重命名识别引擎", "--text=显示名称"])
             .arg(format!("--entry-text={name}"));
     } else {
-        command.args(["--forms","--title=添加自定义 OCR","--separator=\u{1f}",
-            "--text=仅添加可信的 Shell 命令。用 {image} 表示选区 PNG 路径。\n命令应输出纯文本或 Babry OCR JSON。",
-            "--add-entry=名称","--add-entry=命令"]);
+        command.args([
+            "--forms",
+            "--title=添加自定义识别引擎",
+            "--separator=\u{1f}",
+            "--text=仅添加可信的 Shell 命令。用不加引号的 {image} 表示选区 PNG 文件路径。\n请将纯文本或 babry-ocr/v1 JSON 写入标准输出。",
+            "--add-entry=名称",
+            "--add-entry=命令",
+        ]);
     }
     let output = command.output().map_err(|_| "添加或重命名需要 zenity")?;
     match output.status.code() {
@@ -177,6 +182,23 @@ fn prompt(name: Option<String>) -> Result<Option<(String, String)>, String> {
         input.split_once('\u{1f}').ok_or("请填写名称与命令")?
     };
     Ok(Some((title.to_owned(), cmd.to_owned())))
+}
+
+fn removal_prompt(p: &Settings, index: usize) -> String {
+    let catalog = &p.draft.catalog;
+    let mut message = if catalog.entries[index].engine.is_some() {
+        String::from("卸载此识别引擎并删除其模型、运行库和缓存？")
+    } else {
+        String::from("移除此配置？保存后生效，外部程序将保留。")
+    };
+    if catalog.active == Some(index) && p.ocr_enabled_in_draft() {
+        message.push_str(if p.translate_enabled_in_draft() {
+            "OCR 和翻译将同时停用。"
+        } else {
+            "OCR 将停用。"
+        });
+    }
+    message
 }
 
 impl Center {
@@ -338,9 +360,9 @@ impl Center {
         }
         self.manager.busy = true;
         self.status = if start {
-            "正在启动 OCR…"
+            "正在启动 OCR 后台…"
         } else {
-            "正在停止 OCR…"
+            "正在停止 OCR 后台…"
         }
         .into();
         self.error = false;
@@ -374,13 +396,13 @@ impl Center {
             .as_ref()
             .filter(|(w, _)| Some(w) == p.worker.as_ref());
         let (msg, action, color) = if profile.is_none() {
-            ("选择引擎后可管理后台".to_owned(), None, t.muted)
+            ("请先安装或选择识别引擎".to_owned(), None, t.muted)
         } else if p.worker_pending() {
             ("请先保存或撤销引擎更改".to_owned(), None, t.muted)
         } else if p.worker.is_none() {
             (
                 if profile.is_some_and(|p| p.engine.is_none()) {
-                    "在配置中填写 start_command 和 kill_command"
+                    "请配置 start_command 和 kill_command"
                 } else {
                     "请先安装引擎"
                 }
@@ -393,7 +415,7 @@ impl Center {
         } else {
             match observed {
                 Some((_, Ok(State::Running))) => ("运行中".into(), Some(false), t.green),
-                Some((_, Ok(State::Warming))) => ("加载模型中…".into(), Some(false), t.accent),
+                Some((_, Ok(State::Warming))) => ("正在加载模型…".into(), Some(false), t.accent),
                 Some((Worker::Builtin(dir), Ok(State::Stopped)))
                     if dir.join("worker.error").is_file() =>
                 {
@@ -406,15 +428,15 @@ impl Center {
         };
         let mut line = list_row()
             .gap(px(8.))
-            .child(label("OCR 后台", t))
-            .child(text(msg, 12., color).min_w_0().flex_1().truncate());
+            .child(text("OCR 后台", 13., t.ink).flex_none())
+            .child(text(msg, 12., color).min_w_0().flex_1());
         if !self.manager.busy
             && let Some(start) = action
             && let Some(worker) = p.worker.clone()
         {
             line = line.child(button(
                 "ocr-worker",
-                if start { "启动" } else { "杀死" },
+                if start { "启动" } else { "停止" },
                 start,
                 t,
                 cx.listener(move |s, _, _, cx| s.toggle_worker(worker.clone(), start, cx)),
@@ -437,7 +459,7 @@ impl Center {
             Progress {
                 done: 0,
                 total: 0,
-                label: "准备下载".into(),
+                label: "准备安装…".into(),
             },
         ));
         self.changed(cx);
@@ -460,7 +482,7 @@ impl Center {
                 let status = result.map_err(|e| e.to_string()).and_then(|()| {
                     let p = s.model.as_mut().map_err(|e| e.clone())?;
                     if replacing {
-                        return Ok("设备已更新，识别引擎的选择保持不变");
+                        return Ok("已更新设备偏好，所选识别引擎不变");
                     }
                     let pending = p.dirty();
                     p.draft.catalog.active = p
@@ -496,16 +518,16 @@ impl Center {
         let Ok(p) = &mut self.model else { return };
         let engine = p.draft.catalog.entries[index].engine;
         if engine.is_some() && p.dirty() {
-            self.finish_ocr(Err("请先保存或撤销更改，再删除引擎".into()), cx);
+            self.finish_ocr(Err("请先保存或撤销更改，再卸载引擎".into()), cx);
             return;
         }
         let Some(engine) = engine else {
             p.draft.remove_ocr(index);
-            self.finish_ocr(Ok("已移除配置，请保存更改"), cx);
+            self.finish_ocr(Ok("保存更改后将移除此配置"), cx);
             return;
         };
         self.manager.busy = true;
-        self.status = "正在清理引擎和缓存…".into();
+        self.status = "正在卸载识别引擎…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let prepared = smol::unblock(move || installer::Removal::prepare(engine)).await;
@@ -513,7 +535,7 @@ impl Center {
                 let removal = prepared.map_err(|e| e.to_string())?;
                 let p = s.model.as_mut().map_err(|e| e.clone())?;
                 if p.dirty() {
-                    return Err("设置已更改，请保存后再删除".to_owned());
+                    return Err("设置已更改，请先保存或撤销更改，再卸载引擎".to_owned());
                 }
                 p.draft.remove_ocr(index);
                 if let Err(e) = p.save() {
@@ -527,7 +549,7 @@ impl Center {
                 Ok(Err(e)) => Err(e),
                 Ok(Ok(removal)) => smol::unblock(move || removal.finish())
                     .await
-                    .map(|()| "已删除引擎和缓存")
+                    .map(|()| "已卸载识别引擎并清理缓存")
                     .map_err(|e| e.to_string()),
             };
             let _ = this.update(cx, |s, cx| s.finish_ocr(status, cx));
@@ -541,12 +563,13 @@ impl Center {
         for (i, entry) in catalog.entries.iter().enumerate() {
             let installed = entry.engine.is_none_or(Engine::installed);
             let selected = catalog.active == Some(i);
-            let default = catalog.active.is_none() && i == 0;
+            let recommended = catalog.active.is_none() && i == 0;
+            let builtin = entry.engine.is_some();
             let hint = match entry.engine {
-                Some(e) if installed => format!("已安装 · {}", e.runtime()),
+                Some(e) if installed => format!("已安装 · {}", e.runtime_label()),
                 Some(Engine::Paddle) => "自动选择设备 · 约 2–9 GB".into(),
                 Some(Engine::Mobile) => "轻量识别 · CPU 版约 150 MB".into(),
-                Some(Engine::Tesseract) => "简中 / 英文 · CPU · 12 MB".into(),
+                Some(Engine::Tesseract) => "简体中文 / 英文 · CPU · 约 12 MB".into(),
                 None => entry.kind().to_owned(),
             };
             if i != 0 {
@@ -554,28 +577,17 @@ impl Center {
             }
             let name = row()
                 .gap(px(6.))
-                .child(strong(entry.name.clone(), 13., t.ink).truncate().min_w_0())
-                .when(default, |r| {
-                    r.child(text("默认", 11., t.accent).flex_none())
+                .child(strong(entry.name.clone(), 13., t.ink).min_w_0())
+                .when(recommended, |r| {
+                    r.child(text("推荐", 11., t.accent).flex_none())
                 })
                 .when(selected && installed, |r| {
-                    r.child(text("当前", 11., t.green).flex_none())
+                    r.child(text("已选", 11., t.green).flex_none())
                 });
-            let mut line = list_row().py(px(9.)).gap(px(6.)).child(
-                col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(name)
-                    .child(text(hint, 11., t.muted)),
-            );
+            let mut line = engine_row(col().child(name).child(text(hint, 11., t.muted)));
             if self.manager.confirm == Some(i) {
-                let msg = if entry.engine.is_none() {
-                    "仅移除配置，保留外部程序"
-                } else {
-                    "删除此引擎、模型和全部缓存？"
-                };
                 line = list_row()
-                    .child(text(msg, 12., t.warn).flex_1())
+                    .child(text(removal_prompt(p, i), 12., t.warn).min_w_0().flex_1())
                     .child(button(
                         "cancel-remove",
                         "取消",
@@ -588,7 +600,11 @@ impl Center {
                     ))
                     .child(button(
                         "do-remove",
-                        "确认删除",
+                        if builtin {
+                            "确认卸载"
+                        } else {
+                            "确认移除"
+                        },
                         true,
                         t,
                         cx.listener(move |s, _, _, cx| s.remove_profile(i, cx)),
@@ -597,8 +613,9 @@ impl Center {
                 && self.manager.confirm.is_none()
                 && self.manager.picker.is_none()
             {
+                let mut actions = row().flex_none().gap(px(6.));
                 if let Some(engine) = entry.engine {
-                    line = line.child(button(
+                    actions = actions.child(button(
                         format!("device-{i}"),
                         "设备",
                         false,
@@ -606,17 +623,17 @@ impl Center {
                         cx.listener(move |s, _, _, cx| s.detect(engine, engine.requested(), cx)),
                     ));
                 }
-                line = line.child(button(
+                actions = actions.child(button(
                     format!("edit-{i}"),
-                    "改名",
+                    "重命名",
                     false,
                     t,
                     cx.listener(move |s, _, _, cx| s.edit_profile(Some(i), cx)),
                 ));
                 if installed {
-                    line = line.child(button(
+                    actions = actions.child(button(
                         format!("delete-{i}"),
-                        "删除",
+                        if builtin { "卸载" } else { "移除" },
                         false,
                         t,
                         cx.listener(move |s, _, _, cx| {
@@ -625,9 +642,9 @@ impl Center {
                         }),
                     ));
                     if !selected {
-                        line = line.child(button(
+                        actions = actions.child(button(
                             format!("use-{i}"),
-                            "使用",
+                            "选择",
                             true,
                             t,
                             cx.listener(move |s, _, _, cx| {
@@ -640,14 +657,15 @@ impl Center {
                         ));
                     }
                 } else if let Some(engine) = entry.engine {
-                    line = line.child(button(
+                    actions = actions.child(button(
                         format!("install-{i}"),
-                        "一键安装",
-                        default || selected,
+                        "安装",
+                        recommended || selected,
                         t,
                         cx.listener(move |s, _, _, cx| s.install_engine(engine, Device::Auto, cx)),
                     ));
                 }
+                line = line.child(actions);
             }
             list = list.child(line);
             if let Some((engine, device)) = self.manager.picker
@@ -715,15 +733,15 @@ impl Center {
                     )),
             );
         }
-        let timeout = list_row().child(label("识别超时", t)).child(
-            cluster(t).children(
-                [
-                    ("fast", "3 秒", 3000),
-                    ("slow", "30 秒", 30000),
-                    ("long", "90 秒", 90000),
-                ]
-                .into_iter()
-                .map(|(id, name, ms)| {
+        let choices = [
+            ("fast", "3 秒", 3000),
+            ("slow", "30 秒", 30000),
+            ("long", "90 秒", 90000),
+        ];
+        let timeout = list_row()
+            .child(timeout_label("识别超时", p.draft.timeout_ms, &choices, t))
+            .child(
+                cluster(t).children(choices.into_iter().map(|(id, name, ms)| {
                     segment(
                         id,
                         name,
@@ -736,9 +754,8 @@ impl Center {
                             s.changed(cx);
                         }),
                     )
-                }),
-            ),
-        );
+                })),
+            );
         col()
             .gap(px(10.))
             .child(
@@ -764,7 +781,7 @@ impl Center {
                     .min_w_0()
                     .flex_1()
                     .child(strong("Python 依赖环境", 13., t.ink))
-                    .child(text("依赖隔离保存在 ~/.config/babry/ocr/", 11.5, t.muted)),
+                    .child(text("安装 Paddle 系列时可自动下载 uv", 11.5, t.muted)),
             )
             .child(text(
                 self.manager
@@ -852,7 +869,7 @@ impl Center {
 impl Center {
     fn detect(&mut self, engine: Engine, device: Device, cx: &mut Context<Self>) {
         self.manager.picker = Some((engine, device));
-        self.manager.detection = "检测设备与驱动…".into();
+        self.manager.detection = "正在检测设备和驱动…".into();
         self.changed(cx);
         cx.spawn(async move |this, cx| {
             let message = smol::unblock(move || device.probe(engine)).await;
@@ -878,15 +895,15 @@ impl Center {
         if installed {
             panel = panel.child(text(
                 format!(
-                    "当前选择：{}　实际使用：{}",
+                    "已设偏好：{}　{}",
                     engine.requested().title(),
-                    engine.runtime()
+                    engine.runtime_label()
                 ),
                 12.,
                 t.ink,
             ));
             if !reason.is_empty() {
-                panel = panel.child(text(format!("安装提示：{reason}"), 11.5, t.warn));
+                panel = panel.child(text(reason, 11.5, t.warn));
             }
         }
         let choices = row()
@@ -926,8 +943,12 @@ impl Center {
                 "ROCm 运行库约 6.2 GB，安装前请预留足够空间。"
             }
             Engine::Mobile => "CPU 使用轻量 ONNX，GPU 需另下载 PyTorch 运行库（数 GB）。",
-            Engine::Paddle => "自动按 CUDA、ROCm、XPU 顺序检测，加速失败时回退 CPU。",
-            Engine::Tesseract => "此版本使用 CPU 识别，选择 GPU 也不会下载额外运行库。",
+            Engine::Paddle if selected == Device::Auto => {
+                "依次检测 CUDA、ROCm 和 XPU，加速不可用时使用 CPU。"
+            }
+            Engine::Paddle if selected == Device::Cpu => "使用 CPU 识别，无需 GPU。",
+            Engine::Paddle => "仅尝试所选加速设备，不可用时改用 CPU。",
+            Engine::Tesseract => "此版本仅支持 CPU，选择 GPU 也不会下载额外运行库。",
         };
         panel
             .child(strong("推理设备", 12., t.ink))
@@ -957,15 +978,40 @@ impl Center {
                     ))
                     .child(button(
                         "install-device",
-                        if installed {
-                            "应用设备"
-                        } else {
-                            "安装并启用"
-                        },
+                        if installed { "应用设备" } else { "安装" },
                         true,
                         t,
                         cx.listener(move |s, _, _, cx| s.install_engine(engine, selected, cx)),
                     )),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removal_warns_only_about_enabled_features_using_this_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[ocr]\ncommand = 'read'\n[translate]\ncommand = 'cat'\n",
+        )
+        .unwrap();
+        let mut p = Settings::load(path).unwrap();
+        let custom = p.draft.catalog.active.unwrap();
+        let message = removal_prompt(&p, custom);
+        assert!(message.contains("保存后生效") && message.contains("外部程序将保留"));
+        assert!(message.contains("OCR 和翻译将同时停用"));
+
+        let other = removal_prompt(&p, 0);
+        assert!(other.contains("卸载") && !other.contains("停用"));
+        p.draft.catalog.active = Some(0);
+        p.draft.translate_enabled = Some(false);
+        assert!(removal_prompt(&p, 0).contains("OCR 将停用"));
+        p.draft.ocr_enabled = Some(false);
+        assert!(!removal_prompt(&p, 0).contains("停用"));
     }
 }

@@ -253,7 +253,7 @@ def installer_label(kind=None):
         "venv": "python3 venv（创建独立 venv）",
         "pip3": "pip3（独立目录安装）",
         "pip": "pip（独立目录安装）",
-        "bundled-uv": "自动下载内置 uv",
+        "bundled-uv": "未检测到 uv、venv 或 pip",
     }[kind]
 
 
@@ -268,7 +268,7 @@ def prepare_bundled_uv(mirrors):
     assets = load_assets()
     url, sha, size = assets["uv"]
     wheel = WORK / "uv.whl"
-    report(0, size, "正在准备内置 uv")
+    report(0, size, "正在下载内置 uv")
     urls = mirror_wheel_urls(mirrors.get("pip"), "uv", url)
     download_candidates(wheel, urls, sha, size, 0, size)
     uv = WORK / "uv"
@@ -591,7 +591,7 @@ def main():
             raise
         print(exc, file=sys.stderr)
         reason = f"{backend} 安装或验证失败"
-        report(0, 0, reason + "，回退 CPU")
+        report(0, 0, reason + "，改用 CPU")
         if engine == "paddle-ocr-1.8":
             (OUT / "model").rename(WORK / "verified-model")
         shutil.rmtree(OUT)

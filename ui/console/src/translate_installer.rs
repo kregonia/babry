@@ -36,7 +36,7 @@ impl TranslateEngine {
     pub fn name(self) -> &'static str {
         match self {
             Self::Nllb => "NLLB-200 本地模型",
-            Self::Ollama => "Ollama 本地大模型",
+            Self::Ollama => "Ollama / OpenAI 兼容服务",
             Self::Bing => "Bing 翻译（联网）",
             Self::Google => "Google 翻译（联网）",
         }
@@ -44,10 +44,10 @@ impl TranslateEngine {
 
     pub fn desc(self) -> &'static str {
         match self {
-            Self::Nllb => "CTranslate2 int8 离线神经翻译 · 约 650 MB · CPU/CUDA",
-            Self::Ollama => "调用本机 Ollama / OpenAI 兼容端点 · 零额外下载",
-            Self::Bing => "联网接口 · 自动语言检测 · 无需安装模型",
-            Self::Google => "联网接口 · 响应迅速 · 无需安装模型",
+            Self::Nllb => "本地离线翻译 · 使用 CPU · 模型约 650 MB",
+            Self::Ollama => "需自备服务和模型，翻译时将识别全文发送至所填地址",
+            Self::Bing => "翻译时将识别全文发送至 Bing",
+            Self::Google => "翻译时将识别全文发送至 Google",
         }
     }
 
@@ -131,7 +131,12 @@ pub fn install(
     if let Some(hf) = &mirrors.hf {
         cmd.env("BABRY_HF_MIRROR", hf);
     }
-    let mut child = cmd.spawn()?;
+    let mut child = cmd.spawn().map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("无法启动翻译安装器，请检查 Python 3。{e}"),
+        )
+    })?;
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines() {
             if let Ok(line) = line

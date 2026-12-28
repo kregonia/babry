@@ -184,7 +184,8 @@ pub(super) fn parse_translate_config(
         field("start_command")?,
         field("kill_command")?,
         field("status_command")?,
-    )?;
+    )
+    .map_err(|e| format!("[translate] {e}"))?;
     if let Some(enabled) = t.get("enabled") {
         config.enabled = Some(
             enabled
