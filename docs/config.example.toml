@@ -30,8 +30,8 @@ appearance = "system"    # system / light / dark；同步应用于工作台与�
 
 [niri]
 # niri 焦点环（focus-ring）/ 外扩边框粗细（逻辑像素）：
-# - "auto"（默认）：自动读取 niri 配置（~/.config/niri/config.kdl 及其 include 文件）中的 focus-ring 宽度与 gaps，
-#   同时通过 IPC 自动识别启用了 border { on; } 时的内嵌边框
+# - "auto"（默认）参考 niri 的焦点环宽度。关闭焦点环时不外扩。
+#   外扩只作用于非全屏的焦点窗口，内嵌边框单独识别。
 # - 非负数字（如 0、4、2.5）：显式指定焦点窗口的外扩边框粗细（逻辑像素）；0 表示不外扩
 border_width = "auto"
 
@@ -41,23 +41,23 @@ border_width = "auto"
 include_border = true
 
 [ocr]
-# 工具栏 OCR 按钮默认隐藏；配置 command 或 socket 后自动显示（设置 enabled = false 可临时关闭）。
+# 配置 command 或 socket 并启用 OCR 后，截图工具栏显示 OCR 按钮。在工作台停用 OCR 也会停用翻译。
 # enabled = true
 # 示例 1：直接调用本地 tesseract（需安装 tesseract-ocr 与对应语言包）：
 # command = ["tesseract", "{image}", "stdout", "-l", "chi_sim+eng", "--psm", "6"]
-# input = "file"          # "file"（默认，支持 {image} 占位符或末尾追加临时 PNG 路径）或 "stdin"（向标准输入传入 PNG 字节）
+# input = "file"          # 默认传文件路径。命令数组省略 {image} 时会追加路径，Shell 脚本可用 $1。设为 "stdin" 则传入 PNG 字节。
 # format = "auto"         # "auto"（默认，优先尝试 babry-ocr/v1 JSON，否则按纯文本处理） / "json" / "text"
 # timeout_ms = 3000       # 单次 OCR 请求总超时，默认 3 秒
-autostart = true         # 设为 false 可关闭 OCR 随 Babry 启动。手动启停不会改写此项。
+autostart = true         # 设为 false 可关闭「OCR 后台随 Babry 启动」。手动启停不会改写此项。
 # 自定义引擎如需后台管理，请配对填写下面两条可信的 Shell 命令。
 # start_command = "systemctl --user start my-ocr.service"
 # kill_command = "systemctl --user stop my-ocr.service"
 # status_command = "systemctl --user is-active --quiet my-ocr.service"
 # 若省略 status_command，start_command 必须保持前台运行，如 exec my-ocr-server。
 # 此时 kill_command 可使用 $BABRY_OCR_PID 标识由 Babry 启动的进程。
-# after_copy = "keep"     # "keep"（默认，复制全文后保留可拖选的识别结果面板） / "close"（复制后自动关闭编辑器）
+# after_copy = "keep"     # "keep" 保留结果（默认），"close" 复制成功后关闭编辑器。自动翻译时，首次复制会保留结果等待译文。
 #
-# 内置 OCR 引擎安装镜像（仅支持 https://，省略则使用官方源或系统 uv/pip 默认配置）。
+# 内置 OCR 引擎安装镜像仅支持 https://。默认沿用 uv/pip 配置或官方源，模型镜像可沿用 HF_ENDPOINT。
 # 安装依赖时按 uv -> python3 venv -> 本地 pip3/pip -> 内置 uv 的顺序自动选择，并隔离存储在 ~/.config/babry/ocr/ 下：
 # pip_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple"
 # pytorch_mirror = "https://mirror.nju.edu.cn/pytorch/whl"
@@ -67,17 +67,17 @@ autostart = true         # 设为 false 可关闭 OCR 随 Babry 启动。手动�
 # socket = "/run/user/1000/babry-ocr.sock"
 
 # OCR 翻译插件配置（babry-translate/v1）。未配置 command 或 socket 时默认隐藏翻译按钮与翻译框。
-# 协议规范详见 docs/translate-protocol.md，也可在 `babry --settings` 的「文本翻译」页一键安装 NLLB-200 / Ollama / Bing / Google。
+# 可在工作台「文本翻译」页安装引擎。使用 Bing、Google 或 Ollama 时，识别全文会发送至对应服务。详见 docs/translate-protocol.md。
 # [translate]
 # enabled = true
-# auto_translate = true        # OCR 完成后是否自动展开右侧翻译框并异步翻译；false 时显示「译」按钮手动触发
+# auto_translate = true        # 默认识别后自动翻译全文。手动翻译时设为 false 并保留识别结果（after_copy = "keep"）。
 # source_lang = "auto"         # 默认源语言（auto 自动检测）
-# target_lang = "zh-CN"        # 默认目标语言（在翻译框切换后会自动记忆写回）
+# target_lang = "zh-CN"        # 默认目标语言，在翻译结果框切换后会尝试写回配置
 # timeout_ms = 10000           # 默认 10 秒（本地模型推理可适当调大）
 # languages = ["zh-CN", "en", "ja", "ko", "zh-TW", "fr", "de", "ru", "es"]
 # command = ["~/.config/babry/translate/nllb-200/run.py"]
 # # 或 socket = "/run/user/1000/babry-translate.sock"
-# input = "json"               # "json"（默认） / "text"
+# input = "json"               # 命令可选 "json"（默认）或 "text"，Socket 始终接收 JSON
 # format = "auto"              # "auto"（默认） / "json" / "text"
 # autostart = true
 # pip_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple"

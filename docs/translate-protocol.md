@@ -74,4 +74,4 @@ format = "auto"  # "auto"（默认）/ "json" / "text"
 
 - **OCR 前置门控**：翻译功能仅在 `[ocr]` 已配置且未关闭时启用；OCR 关闭或未配置时，运行时不会启动翻译后台，浮层也不会显示翻译按钮或译文栏。
 - **内置托管适配器**：工作台将内置预设安装到 `~/.config/babry/translate/<id>/`（含 `nllb-200`、`ollama`、`bing`、`google`），使用 `.babry-translate` 标记管理归属，并在启动工作台时自动同步托管的 `run.py`。
-- **界面与镜像配置**：详见 [工作台说明（翻译识别）](../ui/console/README.md#翻译识别babry-translatev1)。
+- 安装说明、识别全文的发送范围、后台与镜像配置见[工作台说明（文本翻译）](../ui/console/README.md#文本翻译)。
