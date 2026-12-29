@@ -159,7 +159,7 @@ include_border = true   # true 默认含完整边框；false 默认纯窗口内�
 # 工具栏 OCR 按钮默认隐藏；配置 command 或 socket 后出现，Babry 本身不内置 OCR 模型。
 # command = ["tesseract", "{image}", "stdout", "-l", "chi_sim+eng", "--psm", "6"]
 # socket = "/run/user/1000/babry-ocr.sock"
-# input = "file"        # 默认传文件路径，命令数组可用 {image} 或在末尾自动追加路径。也可设为 "stdin"
+# input = "file"        # 默认传文件路径，可在命令数组中用 {image} 指定路径位置，省略时在末尾追加路径。设为 "stdin" 则传入 PNG 字节。
 # format = "auto"       # "auto"（默认，优先尝试 JSON） / "json" / "text"
 # timeout_ms = 3000  # 单次 OCR 请求总超时（毫秒）
 autostart = true     # 设为 false 可关闭「OCR 后台随 Babry 启动」
@@ -168,9 +168,9 @@ autostart = true     # 设为 false 可关闭「OCR 后台随 Babry 启动」
 # kill_command = "systemctl --user stop my-ocr.service"
 # status_command = "systemctl --user is-active --quiet my-ocr.service"
 # after_copy = "keep"   # "keep" 保留结果，"close" 关闭编辑器，自动翻译时首次复制例外
-# pip_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple"     # PyPI 镜像（可选，仅支持 https://）
-# pytorch_mirror = "https://mirror.nju.edu.cn/pytorch/whl"    # PyTorch wheel 镜像（可选，仅支持 https://）
-# hf_mirror = "https://hf-mirror.com"                         # HuggingFace 模型镜像（可选，仅支持 https://）
+# pip_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple"     # PyPI 镜像（可选，仅支持 HTTPS 地址）
+# pytorch_mirror = "https://mirror.nju.edu.cn/pytorch/whl"    # PyTorch wheel 镜像（可选，仅支持 HTTPS 地址）
+# hf_mirror = "https://hf-mirror.com"                         # Hugging Face 模型镜像（可选，仅支持 HTTPS 地址）
 
 # 各工具独立像素范围与默认值（支持 rectangle/square/circle/line/arrow/shape/pen/text/number/mosaic/mosaic_strength/blur/blur_strength/eraser/highlighter）：
 # [tools.eraser]
@@ -297,7 +297,7 @@ babry --nudge expand down 10     # 从底部恢复 10 像素
 
 窗口内额外用相邻长分隔线生成整宽行和整高列，覆盖工具栏、列表行、侧栏和分栏；贴着窗口边框的区域也把边框当作真实边缘。焦点窗口作为首帧默认选区，悬停其他窗口时再选择该窗口内的具体控件。
 
-niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只有浮动窗口和新版 niri 才返回）。Babry 会结合 niri 配置中的 `gaps` / `focus-ring` 宽度（以及 `border { on; }` 的 IPC 内偏移），用列/行索引、`tile_size` 和居中设置重建可见几何。各列都能放下时默认从左侧间距开始排列，支持 `center-focused-column "always"` 与 `always-center-single-column`。无法确定滚动偏移时以焦点列为锚点，再在整屏定位后回到原图以 1px 分辨率联合对齐窗口内容与边框；可用 `[niri]` 配置项选择默认“含完整边框”或“纯窗口内容”，并在选区阶段通过滚轮在两者之间切换。新版 niri 返回精确位置时直接使用。
+niri 26.04 的 IPC 不返回平铺窗口的 `tile_pos_in_workspace_view`（只有浮动窗口和新版 niri 才返回）。Babry 会结合 niri 配置中的 `gaps` / `focus-ring` 宽度（以及 `border { on; }` 的 IPC 内偏移），用列/行索引、`tile_size` 和居中设置重建可见几何。各列都能放下时默认从左侧间距开始排列，支持 `center-focused-column "always"` 与 `always-center-single-column`。无法确定滚动偏移时以焦点列为锚点，再在整屏定位后回到原图以 1px 分辨率联合对齐窗口内容与边框；可用 `[niri]` 配置项选择默认「含完整边框」或「纯窗口内容」，并在选区阶段通过滚轮在两者之间切换。新版 niri 返回精确位置时直接使用。
 
 niri 和 Hyprland 返回精确窗口位置时，Babry 会分别换算四条边的物理坐标，避免分数缩放下的取整偏差。浮窗内的按钮和面板独立参与命中判断，滚轮切换时会跳过被遮挡的下层窗口。多个浮窗重叠时，Babry 根据焦点及最近的焦点记录推测前后顺序，结果可能与实际堆叠顺序有差异。
 
@@ -310,7 +310,7 @@ niri 和 Hyprland 返回精确窗口位置时，Babry 会分别换算四条边�
 ### 编辑阶段
 
 - **默认状态**：确认选区或使用 `--screen` 后，标注工具均不选中，拖动选区内部整体平移。
-- **工具切换**：点击工具启用对应标注；再次点击同一工具取消选择并恢复选区移动。工具栏没有额外的“编辑”“移动”按钮。
+- **工具切换**：点击工具启用对应标注；再次点击同一工具取消选择并恢复选区移动。工具栏没有额外的「编辑」或「移动」按钮。
 - **调整大小**：四个角点和四条边始终可以拖动调整选区，任何工具状态均有效；悬停显示横向、纵向或对角缩放光标。
 - **移动工具栏**：按住最左侧点阵并拖动，只改变工具栏位置，不改变选区或当前工具。
 - **形状**：矩形右侧下拉可切换矩形、圆形和方形；圆形/方形保持像素宽高一致。
@@ -327,7 +327,7 @@ niri 和 Hyprland 返回精确窗口位置时，Babry 会分别换算四条边�
   - 识别完成后自动复制全文，默认显示可选文本面板。拖动可跨行选字，按住 Shift 点击可扩展选择。按 Ctrl+C 或点复制按钮复制选中内容，Ctrl+A 全选。滚轮可浏览长文本，Esc 关闭面板。
   - 默认尝试合并同一行的碎片和句中的断行。若结果有变化，可关闭「合并断行」查看原始换行，再点「复制全部」复制原文。显示时的自动折行不会写入剪贴板。
   - 若需使用本地 Unix Socket 常驻服务，协议为：客户端写入一行 UTF-8 JSON，例如 `{"version":1,"image_path":"/run/user/1000/babry-ocr-example.png","width":320,"height":180}`，随后关闭写半部。服务端读取该路径的临时 PNG，返回 UTF-8 纯文本或 `babry-ocr/v1` JSON 并关闭连接。请求结束时临时文件会被删除。
-- 启用 OCR 和**文本翻译**后，默认自动翻译识别全文。Bing 和 Google 会收到识别全文。Ollama / OpenAI 兼容服务按配置地址接收全文。若需本机离线翻译，可选 NLLB-200。关闭 OCR 或移除当前识别引擎会停用翻译，重新启用 OCR 后还需单独启用翻译。
+- 启用 OCR 和**文本翻译**后，默认自动翻译识别全文。选择 Bing 或 Google 时，Babry 会将识别出的全文发送给所选服务。使用 Ollama 或 OpenAI 兼容服务时，全文会发送到配置的服务地址。若需本机离线翻译，可选 NLLB-200。关闭 OCR 或移除当前识别引擎会停用翻译，重新启用 OCR 后还需单独启用翻译。
   - 「复制后行为」选「关闭编辑器」（`after_copy = "close"`）时，复制成功后退出。翻译可用且开启「识别后自动翻译」时，首次自动复制会保留结果等待译文，后续手动复制仍按设置处理。
   - 如需手动翻译，请关闭「识别后自动翻译」，将「复制后行为」设为「保留结果」，再点识别结果框中的「译」。详见[文本翻译设置](../ui/console/README.md#文本翻译)。
 - **折线和录屏**尚未实现，不显示在工具栏。
@@ -453,7 +453,7 @@ export BABRY_FONT_INDEX=0
 babry
 ```
 
-输入阶段和导出阶段使用同一字体来源，减少“输入时一种字体、保存后另一种字体”的偏差。
+输入阶段和导出阶段使用同一字体来源，减少输入和保存时的字体差异。
 
 ## 当前边界
 

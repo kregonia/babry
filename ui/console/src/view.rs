@@ -226,7 +226,7 @@ impl Center {
             if self.page == Page::Home {
                 self.page = Page::General;
             }
-            self.status = "请先保存或撤销更改。".into();
+            self.status = "请先保存或撤销更改".into();
             self.error = true;
             cx.notify();
             false
@@ -1212,7 +1212,7 @@ impl Center {
             .child(card("默认参数与实时预览", params, t))
             .child(card(
                 match key {
-                    "mosaic_strength" => "可用范围 · 块大小 (px)",
+                    "mosaic_strength" => "可用范围 · 块大小（px）",
                     "blur_strength" => "可用范围 · 强度",
                     _ => "可用范围 · px",
                 },
@@ -1344,7 +1344,7 @@ impl Render for Center {
                 .gap_1()
                 .child(strong("配置无法载入", 13., t.ink))
                 .child(text(e.clone(), 12., t.warn))
-                .child(text("原文件未修改。修复后请重新载入。", 12., t.muted)),
+                .child(text("原文件未修改，修复后请点「重新载入」", 12., t.muted)),
         };
         let content = col()
             .min_w_0()

@@ -134,7 +134,7 @@ pub fn install(
     let mut child = cmd.spawn().map_err(|e| {
         io::Error::new(
             e.kind(),
-            format!("无法启动翻译安装器，请检查 Python 3。{e}"),
+            format!("无法启动翻译安装器，请检查 Python 3：{e}"),
         )
     })?;
     if let Some(stdout) = child.stdout.take() {

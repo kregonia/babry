@@ -262,7 +262,7 @@ impl Center {
             .child(
                 text(
                     if self.font.query.is_empty() {
-                        "输入字体名称筛选…".to_owned()
+                        "搜索字体名称…".to_owned()
                     } else {
                         self.font.query.clone()
                     },

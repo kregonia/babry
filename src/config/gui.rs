@@ -179,7 +179,7 @@ impl RenderPixels {
         if value.trim().eq_ignore_ascii_case("auto") {
             Ok(Self::Auto)
         } else {
-            Err("gui.render_pixels 必须为 \"auto\" 或 500000..=16777216 之间的整数".into())
+            Err("gui.render_pixels 必须为 \"auto\" 或 500000 到 16777216 之间的整数".into())
         }
     }
 
@@ -188,7 +188,7 @@ impl RenderPixels {
             Ok(Self::Manual(value))
         } else {
             Err(format!(
-                "gui.render_pixels 必须在 {MIN_RENDER_PIXELS}..={MAX_RENDER_PIXELS} 之间"
+                "gui.render_pixels 必须在 {MIN_RENDER_PIXELS} 到 {MAX_RENDER_PIXELS} 之间"
             ))
         }
     }
@@ -219,13 +219,13 @@ pub(super) fn parse_render_pixels(table: &toml::Table) -> Result<RenderPixels, S
     } else if let Some(n) = value.as_integer() {
         if n < 0 {
             Err(format!(
-                "gui.render_pixels 必须在 {MIN_RENDER_PIXELS}..={MAX_RENDER_PIXELS} 之间"
+                "gui.render_pixels 必须在 {MIN_RENDER_PIXELS} 到 {MAX_RENDER_PIXELS} 之间"
             ))
         } else {
             RenderPixels::from_u64(n as u64)
         }
     } else {
-        Err("gui.render_pixels 必须为 \"auto\" 或 500000..=16777216 之间的整数".into())
+        Err("gui.render_pixels 必须为 \"auto\" 或 500000 到 16777216 之间的整数".into())
     }
 }
 

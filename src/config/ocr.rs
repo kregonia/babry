@@ -152,7 +152,7 @@ pub(super) fn parse_ocr_config(
     if let Some(enabled) = ocr_table.get("enabled") {
         config.enabled = Some(enabled.as_bool().ok_or_else(|| {
             format!(
-                "配置 {} 的 ocr.enabled 必须是布尔值 (true/false)",
+                "配置 {} 的 ocr.enabled 必须是布尔值（true 或 false）",
                 path.display()
             )
         })?);

@@ -14,7 +14,7 @@
 
 1. 在「常规设置」中选择明暗外观，工作台会即时预览。保存后截图工具栏也会使用此设置。界面主题在保存后切换，部分主题只更改截图工具栏。Wayland 下可调整工作台渲染像素上限，超出上限时界面可能变模糊，截图分辨率不受影响。
 2. 在「标注工具」页选择工具。将鼠标停在滑块手柄上可查看当前样张，按住拖动时气泡跟随手柄并实时更新，松手后消失。用方向键或默认值旁的加减按钮微调时，气泡会短暂显示。
-3. 点击「保存更改」或按 `Ctrl+S` 写入 `$XDG_CONFIG_HOME/babry/config.toml`（通常为 `~/.config/babry/config.toml`）。「撤销更改」会丢弃各页未保存的编辑。如果配置文件已被其他程序修改，请先记下自己的改动，再点「撤销更改」和「重新载入」。
+3. 点击「保存更改」或按 `Ctrl+S` 写入 `$XDG_CONFIG_HOME/babry/config.toml`（通常为 `~/.config/babry/config.toml`）。「撤销更改」会丢弃各页未保存的编辑。如果配置文件已被其他程序修改，请先记下改动，再依次点击「撤销更改」和「重新载入」。
 4. 在「截图」页启动区域或全屏截图。工作台会先退出，原生底栏保留拖动把手和独立子菜单；宽屏时快捷色与工具同排，窄屏回到参数行。
 
 ### 如何读预览气泡
@@ -31,9 +31,9 @@
 
 | 预设 | 本地运行方式 | 安装条件 |
 | --- | --- | --- |
-| [PaddleOCR-VL-1.8](https://www.paddleocr.ai/main/en/version3.x/algorithm/PaddleOCR-VL/PaddleOCR-VL-1.8.html) | Transformers 对选区识别，返回整段文本。支持自动选卡或逐个指定设备。 | Linux x86_64，Python 3.11–3.14，下载约 2–9 GB，GPU 版建议至少预留 20 GB |
+| [PaddleOCR-VL-1.8](https://www.paddleocr.ai/main/en/version3.x/algorithm/PaddleOCR-VL/PaddleOCR-VL-1.8.html) | 使用 Transformers 识别选区中的文字，返回整段文本。支持自动选择或手动指定设备。 | Linux x86_64，Python 3.11–3.14，下载约 2–9 GB，GPU 版建议至少预留 20 GB |
 | [PP-OCRv5 Mobile 检测](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx)与[文字识别](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx) | 返回文字、行框和置信度。CPU 使用 ONNX Runtime，GPU 使用 PaddlePaddle 提供的 safetensors 模型和 PyTorch。 | Linux x86_64，Python 3.11–3.14，CPU 版下载约 150 MB，GPU 版另需数 GB |
-| [Tesseract](https://github.com/tesseract-ocr/tesseract) | [tesserocr](https://pypi.org/project/tesserocr/) 内的原生库和 [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) 简中、英文数据，返回文字、词框和置信度。 | Linux x86_64，Python 3.10–3.15，下载约 12 MB |
+| [Tesseract](https://github.com/tesseract-ocr/tesseract) | 使用 [tesserocr](https://pypi.org/project/tesserocr/) 内的原生库及 [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) 的简体中文和英文数据，返回文字、词框和置信度。 | Linux x86_64，Python 3.10–3.15，下载约 12 MB |
 
 每个内置引擎都有独立的「设备」面板。自动模式按 NVIDIA CUDA、AMD ROCm、Intel XPU、CPU 的顺序检查。手动选择只尝试指定的加速设备，不可用时仍会尝试 CPU。Tesseract 仅支持 CPU。自定义命令和 Socket 服务自行管理设备。
 
@@ -91,7 +91,7 @@ status_command = "systemctl --user is-active --quiet my-ocr.service"
 - **内置翻译引擎**的文件在 `~/.config/babry/translate/<引擎名>/` 下。卸载会删除该目录，包括 NLLB 本地模型或 Ollama 连接配置。外部服务及其模型不受影响。移除自定义配置后需保存。
 - **下载镜像**仅用于安装 NLLB-200。安装器依次查找 `uv`、`python3 -m venv` 和本地 `pip3` 或 `pip`。未指定镜像时，翻译安装器会读取 `BABRY_PIP_MIRROR` 和 `BABRY_HF_MIRROR`，缺省时分别沿用安装工具的源配置和 Hugging Face 的 `HF_ENDPOINT` 或官方源。镜像选择不会改变翻译请求的目的地。
 - **翻译后台随 Babry 启动**适用于 NLLB-200 和支持后台管理的自定义引擎。Bing、Google 和 Ollama 按需调用。在工作台管理自定义翻译后台需配置 `start_command`、`kill_command` 和 `status_command`。
-- 翻译结果框提供更多**目标语言**，切换后会尝试记住选择。翻译默认超时 10 秒。目标语言、识别超时或翻译超时不在工作台的快捷选项中时，设置页会另行显示当前值。
+- 翻译结果框提供更多**目标语言**，切换后会尝试保存所选语言。翻译默认超时 10 秒。目标语言、识别超时或翻译超时不在工作台的快捷选项中时，设置页会另行显示当前值。
 - 运行时参数写入 `[translate]`，预设别名与自定义列表写入 `[gui.translate]`。完整输入输出规范见 [翻译插件协议](../../docs/translate-protocol.md) 与 [主题与 UI 外挂协议](../../docs/theme-protocol.md)。
 
 ## 安装与资源限制

@@ -895,7 +895,7 @@ impl Center {
         if installed {
             panel = panel.child(text(
                 format!(
-                    "已设偏好：{}　{}",
+                    "首选设备：{} · {}",
                     engine.requested().title(),
                     engine.runtime_label()
                 ),
@@ -940,15 +940,15 @@ impl Center {
             }));
         let hint = match engine {
             Engine::Paddle | Engine::Mobile if selected == Device::Rocm => {
-                "ROCm 运行库约 6.2 GB，安装前请预留足够空间。"
+                "ROCm 运行库约 6.2 GB，安装前请预留足够空间"
             }
-            Engine::Mobile => "CPU 使用轻量 ONNX，GPU 需另下载 PyTorch 运行库（数 GB）。",
+            Engine::Mobile => "CPU 使用 ONNX Runtime，GPU 需要额外下载数 GB 的 PyTorch 运行库",
             Engine::Paddle if selected == Device::Auto => {
-                "依次检测 CUDA、ROCm 和 XPU，加速不可用时使用 CPU。"
+                "依次检测 CUDA、ROCm 和 XPU，均不可用时使用 CPU"
             }
-            Engine::Paddle if selected == Device::Cpu => "使用 CPU 识别，无需 GPU。",
-            Engine::Paddle => "仅尝试所选加速设备，不可用时改用 CPU。",
-            Engine::Tesseract => "此版本仅支持 CPU，选择 GPU 也不会下载额外运行库。",
+            Engine::Paddle if selected == Device::Cpu => "使用 CPU 识别，无需 GPU",
+            Engine::Paddle => "仅尝试所选加速设备，不可用时改用 CPU",
+            Engine::Tesseract => "此版本仅支持 CPU，选择 GPU 也不会下载额外运行库",
         };
         panel
             .child(strong("推理设备", 12., t.ink))

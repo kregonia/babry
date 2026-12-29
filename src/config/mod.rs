@@ -47,11 +47,11 @@ fn read_config_table(path: Option<&Path>) -> Result<Option<toml::Table>, String>
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("读取配置失败 {}: {error}", path.display())),
+        Err(error) => return Err(format!("无法读取配置文件 {}：{error}", path.display())),
     };
     let table: toml::Table = content
         .parse()
-        .map_err(|error| format!("解析配置失败 {}: {error}", path.display()))?;
+        .map_err(|error| format!("无法解析配置文件 {}：{error}", path.display()))?;
     Ok(Some(table))
 }
 

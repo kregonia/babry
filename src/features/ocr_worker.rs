@@ -107,7 +107,7 @@ impl Controls {
             thread::sleep(Duration::from_millis(120));
             if !self.running()? {
                 return Err(io::Error::other(
-                    "启动命令已退出。后台服务请配置 status_command",
+                    "启动命令已退出。若服务仍在后台运行，请配置 status_command。",
                 ));
             }
             return Ok(());

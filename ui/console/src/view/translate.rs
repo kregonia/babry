@@ -226,7 +226,7 @@ fn auto_translate_hint(p: &Settings) -> String {
         None => "识别后自动将全文交给自定义引擎翻译",
     };
     if p.draft.after_copy == OcrAfterCopy::Close {
-        format!("{hint}。首次复制后保留结果，等待译文")
+        format!("{hint}。首次复制后保留结果，等待译文。")
     } else {
         hint.into()
     }
@@ -483,7 +483,7 @@ impl Center {
                         return Ok(if ocr_on {
                             "已安装，请保存更改以启用"
                         } else {
-                            "已安装，请保存更改。使用翻译前需先启用 OCR，再启用翻译"
+                            "已安装，请保存更改。启用翻译前，请先启用 OCR。"
                         });
                     }
                     p.save()?;

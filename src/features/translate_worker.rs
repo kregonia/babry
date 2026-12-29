@@ -135,7 +135,7 @@ impl Worker {
                 if status.success() {
                     Ok(())
                 } else {
-                    Err(io::Error::other(format!("翻译控制命令失败 ({status})")))
+                    Err(io::Error::other(format!("翻译控制命令失败（{status}）")))
                 }
             }
             Self::Builtin(dir) if !start => stop_builtin(dir),

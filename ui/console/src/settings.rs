@@ -73,13 +73,13 @@ fn read_render_pixels(doc: &DocumentMut) -> Result<RenderPixels, String> {
             } else if let Some(n) = item.as_integer() {
                 if n < 0 {
                     Err(format!(
-                        "gui.render_pixels 必须在 {MIN_RENDER_PIXELS}..={MAX_RENDER_PIXELS} 之间"
+                        "gui.render_pixels 必须在 {MIN_RENDER_PIXELS} 到 {MAX_RENDER_PIXELS} 之间"
                     ))
                 } else {
                     RenderPixels::from_u64(n as u64)
                 }
             } else {
-                Err("gui.render_pixels 必须为 \"auto\" 或 500000..=16777216 之间的整数".into())
+                Err("gui.render_pixels 必须为 \"auto\" 或 500000 到 16777216 之间的整数".into())
             }
         }
     }
@@ -197,7 +197,7 @@ fn read(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("无法读取 {}: {e}", path.display())),
+        Err(e) => Err(format!("无法读取 {}：{e}", path.display())),
     }
 }
 
@@ -520,12 +520,12 @@ impl Settings {
         let (_, _, ocr, translate) = config::validate_file_with_translate(tmp.path())?;
         if read(target)? != self.source {
             return Err(
-                "配置已在外部修改，本次未保存。如有未保存的改动，请先记下并撤销更改，再点「重新载入」。"
+                "配置文件已在外部修改，本次未保存。请记下改动，依次点击「撤销更改」和「重新载入」。"
                     .into(),
             );
         }
         tmp.persist(target)
-            .map_err(|e| format!("无法保存配置: {}", e.error))?;
+            .map_err(|e| format!("无法保存配置：{}", e.error))?;
         self.worker = babry::ocr_worker::Worker::configured(&ocr);
         self.translate_worker = babry::translate_worker::Worker::configured(&translate)
             .filter(babry::translate_worker::Worker::supports_daemon);

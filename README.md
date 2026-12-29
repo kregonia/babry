@@ -105,7 +105,7 @@ tar -xzf babry-amd64-linux-v0.9.1.tar.gz &&
 
 在「文本翻译」页安装或选择翻译引擎。启用 OCR 和翻译后，默认自动翻译识别全文。若要手动翻译，关闭「识别后自动翻译」，将「复制后行为」设为「保留结果」，再点识别结果框中的「译」。在工作台关闭 OCR 会同时停用翻译，重新启用 OCR 后需单独开启翻译。
 
-**识别文字的去向取决于翻译引擎。** NLLB-200 在本机翻译，Bing 和 Google 会收到识别全文，Ollama / OpenAI 兼容服务会收到发往所填地址的全文。也可接入自定义命令或 Unix Socket。详见 [工作台说明](ui/console/README.md#文本翻译) 和 [翻译协议](docs/translate-protocol.md)。
+**识别文字的去向取决于翻译引擎。** NLLB-200 在本机翻译。选择 Bing 或 Google 时，Babry 会将识别出的全文发送给所选服务。使用 Ollama 或 OpenAI 兼容服务时，全文会发送到配置的服务地址。也可接入自定义命令或 Unix Socket。详见 [工作台说明](ui/console/README.md#文本翻译) 和 [翻译协议](docs/translate-protocol.md)。
 
 ## 截图工作台
 

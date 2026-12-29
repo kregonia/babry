@@ -268,7 +268,7 @@ pub(super) fn parse_translate_config(
         let ms = timeout_value
             .as_integer()
             .filter(|value| (100..=300_000).contains(value))
-            .ok_or("translate.timeout_ms 必须是 100..=300000 之间的整数")?;
+            .ok_or("translate.timeout_ms 必须是 100 到 300000 之间的整数")?;
         config.timeout_ms = ms as u64;
     }
     if let Some(src) = field("source_lang")? {
@@ -326,7 +326,7 @@ fn persist_translate_target_lang_at(path: &Path, lang: &str) -> Result<(), Strin
     // 二次校验生成后的 TOML 语法合法再原子替换。
     let _: toml::Table = updated
         .parse()
-        .map_err(|e| format!("更新 translate.target_lang 失败: {e}"))?;
+        .map_err(|e| format!("无法更新 translate.target_lang：{e}"))?;
     let parent = target.parent().ok_or("配置缺少父目录")?;
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     temp.write_all(updated.as_bytes())
