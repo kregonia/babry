@@ -51,7 +51,7 @@ impl Track {
     fn paint(self, w: &mut Window, t: Theme) {
         let y = self.thumb.y;
         let bar = |width| Bounds::new(point(self.start, y - px(1.5)), size(width, px(3.)));
-        w.paint_quad(fill(bar(self.width), rgb(t.control)).corner_radii(rad(2.)));
+        w.paint_quad(fill(bar(self.width), rgb(t.track)).corner_radii(rad(2.)));
         if self.thumb.x > self.start {
             w.paint_quad(fill(bar(self.thumb.x - self.start), rgb(t.accent)).corner_radii(rad(2.)));
         }

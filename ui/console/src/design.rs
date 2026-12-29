@@ -19,6 +19,13 @@ pub struct Theme {
     pub muted: u32,
     pub line: u32,
     pub control: u32,
+    pub toggle_off: u32,
+    pub track: u32,
+    pub preview_shadow: u32,
+    pub highlighter_ink: u32,
+    pub segment_fill: u32,
+    pub segment_ink: u32,
+    pub segment_outline: Option<u32>,
     pub hover: u32,
     pub accent: u32,
     pub accent_hover: u32,
@@ -50,7 +57,7 @@ impl Theme {
             outline: self.preview_outline,
             label: self.on_tint,
             radius: rad(12.),
-            shadow: gpui::rgba(self.hue(0x19375f20, 0x050b1640)).into(),
+            shadow: gpui::rgba(self.preview_shadow).into(),
         }
     }
 }
@@ -85,6 +92,13 @@ impl Theme {
         muted: 0x5a687c,
         line: 0xd8e4f0,
         control: 0xe8f0f9,
+        toggle_off: 0x9aa8ba,
+        track: 0xe8f0f9,
+        preview_shadow: 0x19375f20,
+        highlighter_ink: 0x1b2432,
+        segment_fill: 0xffffff,
+        segment_ink: 0x1b2432,
+        segment_outline: None,
         hover: 0xdfeaf7,
         accent: 0x2b82d9,
         accent_hover: 0x1f6fc0,
@@ -101,28 +115,35 @@ impl Theme {
     };
     const DEFAULT_DARK: Self = Self {
         dark: true,
-        rail: 0x181f2a,
-        paper: 0x11161f,
-        surface: 0x1c2432,
-        preview_surface: 0x293d56,
-        preview_outline: 0x527698,
-        ink: 0xe6eef9,
-        muted: 0x9ba9bf,
-        line: 0x2d394c,
-        control: 0x253042,
-        hover: 0x2d3b50,
-        accent: 0x8cc8ff,
-        accent_hover: 0xa8d6ff,
-        tint: 0x1e3c5c,
-        on_tint: 0xd2ebff,
-        on_accent: 0x0c243d,
-        pink: 0xf7a8c8,
-        pink_tint: 0x4a2438,
-        on_pink_tint: 0xffd6e7,
-        green: 0x8ce6b8,
-        green_tint: 0x193f31,
-        on_green_tint: 0xc2f7dc,
-        warn: 0xf59bb8,
+        rail: 0x141517,
+        paper: 0x0f1012,
+        surface: 0x1a1c1f,
+        preview_surface: 0x29313a,
+        preview_outline: 0x697f94,
+        ink: 0xe0e2e6,
+        muted: 0xa2a8b0,
+        line: 0x33373d,
+        control: 0x25282d,
+        toggle_off: 0x666e79,
+        track: 0x626b77,
+        preview_shadow: 0x00000040,
+        highlighter_ink: 0xfafafa,
+        segment_fill: 0x334c64,
+        segment_ink: 0xcee3fa,
+        segment_outline: Some(0x8bb6df),
+        hover: 0x343941,
+        accent: 0x8bb6df,
+        accent_hover: 0xa3c8e8,
+        tint: 0x23364a,
+        on_tint: 0xcee3fa,
+        on_accent: 0x11273d,
+        pink: 0xe7a6bf,
+        pink_tint: 0x432737,
+        on_pink_tint: 0xf8d2e1,
+        green: 0x8eccab,
+        green_tint: 0x1e382d,
+        on_green_tint: 0xc0ead3,
+        warn: 0xf3a086,
     };
     const SNIPASTE_LIGHT: Self = Self {
         dark: false,
@@ -135,6 +156,13 @@ impl Theme {
         muted: 0x646e7d,
         line: 0xc8cdd4,
         control: 0xebeff3,
+        toggle_off: 0x9aa8ba,
+        track: 0xebeff3,
+        preview_shadow: 0x19375f20,
+        highlighter_ink: 0x242830,
+        segment_fill: 0x2080f0,
+        segment_ink: 0xffffff,
+        segment_outline: None,
         hover: 0xe2ebf6,
         accent: 0x2080f0,
         accent_hover: 0x1870d8,
@@ -160,6 +188,13 @@ impl Theme {
         muted: 0x9aa0ab,
         line: 0x424750,
         control: 0x333740,
+        toggle_off: 0x526176,
+        track: 0x333740,
+        preview_shadow: 0x050b1640,
+        highlighter_ink: 0xeceff4,
+        segment_fill: 0x3b9eff,
+        segment_ink: 0x0b1d30,
+        segment_outline: None,
         hover: 0x3a404b,
         accent: 0x3b9eff,
         accent_hover: 0x57aeff,
@@ -194,9 +229,6 @@ impl Theme {
         } else {
             Self::light()
         }
-    }
-    pub fn hue(self, light: u32, dark: u32) -> u32 {
-        if self.dark { dark } else { light }
     }
 }
 /// 窄窗仍保留带文字的侧栏，不改回顶栏。右栏四周、标题与表单共享同一条对齐线。
@@ -365,21 +397,20 @@ pub fn segment(
         .h(px(22.))
         .px(px(9.))
         .rounded(rad_pill())
-        .when(on && !is_sharp(), |s| s.bg(rgb(t.surface)).shadow_sm())
-        .when(on && is_sharp(), |s| s.bg(rgb(t.accent)))
+        .when(on, |s| {
+            let s = s
+                .bg(rgb(t.segment_fill))
+                .when(!is_sharp(), |s| s.shadow_sm());
+            if let Some(outline) = t.segment_outline {
+                // 占用已有边框，键盘聚焦时再提亮，保持选中和焦点可区分。
+                s.border_color(rgb(outline))
+                    .focus(move |s| s.border_color(rgb(t.on_tint)))
+            } else {
+                s
+            }
+        })
         .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
-        .child(
-            text(
-                name,
-                12.,
-                if on {
-                    if is_sharp() { t.on_accent } else { t.ink }
-                } else {
-                    t.muted
-                },
-            )
-            .whitespace_nowrap(),
-        )
+        .child(text(name, 12., if on { t.segment_ink } else { t.muted }).whitespace_nowrap())
         .on_click(f)
 }
 pub fn toggle(
@@ -402,11 +433,7 @@ pub fn toggle(
                 .h(px(20.))
                 .px(px(2.))
                 .rounded(rad_pill())
-                .bg(rgb(if on {
-                    t.accent
-                } else {
-                    t.hue(0x9aa8ba, 0x526176)
-                }))
+                .bg(rgb(if on { t.accent } else { t.toggle_off }))
                 .when(on, |s| s.justify_end())
                 .child(div().size(px(15.)).rounded(rad_pill()).bg(rgb(if on {
                     t.on_accent
