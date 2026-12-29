@@ -45,6 +45,11 @@ pub const QUICK_COLORS: [ColorValue; 5] = [
     WHITE,
 ];
 
+// 同一套选中色用于深色工具栏、菜单和取色器，实际标注色由 QUICK_COLORS 等单独提供。
+const DARK_ACCENT: ColorValue = [139, 182, 223, 255];
+const DARK_SELECTED: ColorValue = [51, 76, 100, 255];
+const DARK_ON_SELECTED: ColorValue = [206, 227, 250, 255];
+
 pub(crate) struct UiPalette {
     pub(crate) panel_top: ColorValue,
     pub(crate) panel_bottom: ColorValue,
@@ -53,14 +58,18 @@ pub(crate) struct UiPalette {
     pub(crate) panel_inner_bottom: ColorValue,
     pub(crate) ink: ColorValue,
     pub(crate) muted: ColorValue,
+    pub(crate) hover_muted: ColorValue,
     pub(crate) divider: ColorValue,
     pub(crate) active_ink: ColorValue,
     pub(crate) hover_bg: ColorValue,
     pub(crate) hover_border: ColorValue,
+    pub(crate) tool_bg: ColorValue,
+    pub(crate) tool_border: ColorValue,
     pub(crate) copy_hover_bg: ColorValue,
     pub(crate) longshot_top: ColorValue,
     pub(crate) longshot_bottom: ColorValue,
     pub(crate) longshot_border: ColorValue,
+    pub(crate) longshot_ink: ColorValue,
     pub(crate) slider_track: ColorValue,
     pub(crate) slider_active: ColorValue,
     pub(crate) slider_knob_border: ColorValue,
@@ -78,44 +87,62 @@ pub(crate) struct UiPalette {
     pub(crate) menu_selected_bottom: ColorValue,
     pub(crate) menu_selected_border: ColorValue,
     pub(crate) danger_text: ColorValue,
+    pub(crate) cancel_ink: ColorValue,
+    pub(crate) cancel_hover_bg: ColorValue,
+    pub(crate) picker_center: ColorValue,
+    pub(crate) picker_track: ColorValue,
+    pub(crate) picker_active: ColorValue,
+    pub(crate) picker_ink: ColorValue,
+    pub(crate) picker_edge: ColorValue,
 }
 
 impl UiPalette {
     pub(crate) fn for_mode(dark: bool) -> Self {
         if dark {
             Self {
-                panel_top: [28, 33, 46, 224],
-                panel_bottom: [17, 21, 31, 232],
+                panel_top: [26, 28, 31, 236],
+                panel_bottom: [20, 21, 23, 242],
                 panel_outer_border: [0, 0, 0, 128],
-                panel_inner_top: [140, 200, 255, 62],
-                panel_inner_bottom: [255, 255, 255, 18],
-                ink: [236, 242, 252, 255],
-                muted: [154, 168, 192, 255],
-                divider: [255, 255, 255, 32],
-                active_ink: [12, 26, 46, 255],
-                hover_bg: [144, 204, 255, 30],
-                hover_border: [144, 204, 255, 62],
-                copy_hover_bg: [140, 230, 184, 64],
-                longshot_top: [232, 98, 138, 235],
-                longshot_bottom: [202, 70, 112, 235],
-                longshot_border: [255, 186, 208, 170],
-                slider_track: [255, 255, 255, 40],
-                slider_active: [140, 200, 255, 255],
-                slider_knob_border: [140, 200, 255, 190],
-                input_bg: [12, 16, 24, 212],
-                input_border: [255, 255, 255, 42],
-                input_focus_border: [140, 200, 255, 255],
-                input_text: [240, 246, 255, 255],
-                swatch_ring: [255, 255, 255, 86],
-                snapped_top: [140, 230, 184, 242],
-                snapped_bottom: [124, 222, 172, 246],
-                snapped_border: [192, 250, 220, 190],
-                snapped_text: [14, 42, 28, 255],
-                menu_item_hover: [140, 200, 255, 28],
-                menu_selected_top: [140, 200, 255, 230],
-                menu_selected_bottom: [112, 180, 248, 230],
-                menu_selected_border: [200, 230, 255, 160],
-                danger_text: [247, 152, 182, 255],
+                panel_inner_top: [162, 168, 176, 64],
+                panel_inner_bottom: [224, 226, 230, 28],
+                ink: [224, 226, 230, 255],
+                muted: [162, 168, 176, 255],
+                hover_muted: [187, 193, 201, 255],
+                divider: [224, 226, 230, 36],
+                active_ink: DARK_ON_SELECTED,
+                hover_bg: [139, 182, 223, 30],
+                hover_border: [139, 182, 223, 62],
+                tool_bg: [51, 76, 100, 246],
+                tool_border: [139, 182, 223, 235],
+                copy_hover_bg: [142, 204, 171, 52],
+                longshot_top: [231, 166, 191, 244],
+                longshot_bottom: [217, 148, 176, 246],
+                longshot_border: [248, 210, 225, 170],
+                longshot_ink: [67, 39, 55, 255],
+                slider_track: [119, 127, 139, 255],
+                slider_active: DARK_ACCENT,
+                slider_knob_border: [139, 182, 223, 190],
+                input_bg: [20, 21, 23, 232],
+                input_border: [162, 168, 176, 163],
+                input_focus_border: DARK_ACCENT,
+                input_text: [224, 226, 230, 255],
+                swatch_ring: [224, 226, 230, 86],
+                snapped_top: [142, 204, 171, 242],
+                snapped_bottom: [120, 184, 151, 246],
+                snapped_border: [192, 234, 211, 190],
+                snapped_text: [17, 46, 35, 255],
+                menu_item_hover: [139, 182, 223, 28],
+                menu_selected_top: DARK_SELECTED,
+                menu_selected_bottom: [45, 67, 91, 255],
+                menu_selected_border: DARK_ACCENT,
+                danger_text: [243, 160, 134, 255],
+                cancel_ink: [243, 160, 134, 255],
+                cancel_hover_bg: [243, 160, 134, 44],
+                picker_center: [37, 40, 45, 255],
+                picker_track: [37, 40, 45, 255],
+                picker_active: DARK_SELECTED,
+                picker_ink: DARK_ON_SELECTED,
+                picker_edge: DARK_ACCENT,
             }
         } else {
             Self {
@@ -126,14 +153,18 @@ impl UiPalette {
                 panel_inner_bottom: [255, 255, 255, 95],
                 ink: [26, 36, 52, 255],
                 muted: [94, 108, 130, 255],
+                hover_muted: [94, 108, 130, 255],
                 divider: [26, 44, 72, 30],
                 active_ink: [12, 30, 56, 255],
                 hover_bg: [56, 132, 224, 24],
                 hover_border: [56, 132, 224, 58],
+                tool_bg: [56, 132, 224, 24],
+                tool_border: [56, 132, 224, 58],
                 copy_hover_bg: [176, 236, 204, 248],
                 longshot_top: [230, 96, 136, 235],
                 longshot_bottom: [204, 72, 114, 235],
                 longshot_border: [255, 196, 214, 180],
+                longshot_ink: WHITE,
                 slider_track: [26, 44, 72, 36],
                 slider_active: [56, 142, 232, 255],
                 slider_knob_border: [56, 142, 232, 215],
@@ -151,6 +182,13 @@ impl UiPalette {
                 menu_selected_bottom: [112, 182, 248, 240],
                 menu_selected_border: [64, 140, 224, 145],
                 danger_text: [186, 48, 92, 255],
+                cancel_ink: [246, 89, 87, 255],
+                cancel_hover_bg: [247, 152, 182, 48],
+                picker_center: WHITE,
+                picker_track: [26, 44, 72, 30],
+                picker_active: WHITE,
+                picker_ink: [26, 36, 52, 255],
+                picker_edge: [26, 44, 72, 30],
             }
         }
     }
@@ -158,7 +196,7 @@ impl UiPalette {
 
 pub fn selection_border_rgba(dark: bool) -> ColorValue {
     if dark {
-        [140, 200, 255, 255]
+        DARK_ACCENT
     } else {
         [68, 152, 238, 255]
     }
@@ -1241,6 +1279,23 @@ impl Painter<'_> {
         }
     }
 
+    fn menu_row(
+        &mut self,
+        r: HudRectF,
+        pal: &UiPalette,
+        selected: bool,
+        hovered: bool,
+        dark: bool,
+    ) {
+        // 深色选中行使用浅色文字，指针经过时保留选中底色与描边。
+        if selected && (dark || !hovered) {
+            self.gradient(r, 9.0, &[pal.menu_selected_top, pal.menu_selected_bottom]);
+            self.border(r.inset(0.5), 8.5, pal.menu_selected_border, 0.8);
+        } else if hovered {
+            self.rect(r, 9.0, pal.menu_item_hover);
+        }
+    }
+
     fn gradient_border(&mut self, b: HudRectF, r: f32, colors: &[ColorValue], width: f32) {
         let Some(path) = rounded(b, r) else {
             return;
@@ -2037,11 +2092,9 @@ extern "C" fn v1_draw_notice(
     };
     let pal = UiPalette::for_mode(dark);
     let (top, bottom, dot) = match (dark, kind) {
-        (true, HUD_NOTICE_ERROR) => ([104, 34, 54, 224], [74, 24, 40, 232], [247, 152, 182, 255]),
-        (true, HUD_NOTICE_SUCCESS) => {
-            ([24, 62, 50, 220], [16, 46, 36, 228], [140, 230, 184, 255])
-        }
-        (true, _) => ([28, 44, 68, 220], [18, 30, 48, 228], [140, 200, 255, 255]),
+        (true, HUD_NOTICE_ERROR) => ([74, 48, 41, 236], [52, 34, 31, 242], pal.danger_text),
+        (true, HUD_NOTICE_SUCCESS) => ([30, 56, 45, 236], [22, 42, 35, 242], [142, 204, 171, 255]),
+        (true, _) => ([35, 54, 74, 236], [26, 41, 56, 242], pal.slider_active),
         (false, HUD_NOTICE_ERROR) => (
             [254, 234, 241, 240],
             [250, 218, 230, 244],
@@ -2205,7 +2258,11 @@ extern "C" fn v1_draw_toolbar(
             width: 16.0,
             height: 20.0,
         },
-        pal.muted,
+        if hovered == Some(action_simple(HUD_ACTION_GRIP)) {
+            pal.hover_muted
+        } else {
+            pal.muted
+        },
     );
 
     let pressed = (state.pressed.kind != HUD_ACTION_NONE).then_some(state.pressed);
@@ -2233,17 +2290,17 @@ extern "C" fn v1_draw_toolbar(
         let pill_r: f32 = 10.;
 
         if selected {
-            let (top, bottom, border) =
-                if slot.action.kind == HUD_ACTION_LONGSHOT && state.longshot {
-                    (pal.longshot_top, pal.longshot_bottom, pal.longshot_border)
-                } else {
-                    (pal.hover_bg, pal.hover_bg, pal.hover_border)
-                };
+            let (top, bottom, border) = if slot.action.kind == HUD_ACTION_LONGSHOT && state.longshot
+            {
+                (pal.longshot_top, pal.longshot_bottom, pal.longshot_border)
+            } else {
+                (pal.tool_bg, pal.tool_bg, pal.tool_border)
+            };
             p.gradient(split_rect, pill_r, &[top, bottom]);
             p.border(split_rect.inset(0.5), (pill_r - 0.5).max(0.0), border, 0.9);
         } else if split_hovered {
             let bg = if slot.action.kind == HUD_ACTION_CANCEL {
-                [247, 152, 182, 48]
+                pal.cancel_hover_bg
             } else if slot.action.kind == HUD_ACTION_COPY {
                 pal.copy_hover_bg
             } else if pressed == Some(slot.action) {
@@ -2274,10 +2331,10 @@ extern "C" fn v1_draw_toolbar(
             _ => slot.icon,
         };
         let color = if slot.action.kind == HUD_ACTION_CANCEL {
-            [246, 89, 87, 255]
+            pal.cancel_ink
         } else if selected {
             if slot.action.kind == HUD_ACTION_LONGSHOT && state.longshot {
-                WHITE
+                pal.longshot_ink
             } else {
                 pal.input_focus_border
             }
@@ -2290,6 +2347,8 @@ extern "C" fn v1_draw_toolbar(
                 pal.input_focus_border
             } else if hovered == Some(action_open(menu)) {
                 pal.ink
+            } else if split_hovered {
+                pal.hover_muted
             } else {
                 pal.muted
             };
@@ -2599,12 +2658,7 @@ extern "C" fn v1_draw_menu(
         for (i, (label, icon, shape_id)) in shapes.into_iter().enumerate() {
             let r = effect_shape_box(m, i);
             let selected = active_shape == shape_id;
-            if r.contains(pointer) {
-                p.rect(r, 9.0, pal.menu_item_hover);
-            } else if selected {
-                p.gradient(r, 9.0, &[pal.menu_selected_top, pal.menu_selected_bottom]);
-                p.border(r.inset(0.5), 8.5, pal.menu_selected_border, 0.8);
-            }
+            p.menu_row(r, &pal, selected, r.contains(pointer), state.dark);
             p.icon(
                 icon,
                 HudRectF {
@@ -2635,12 +2689,7 @@ extern "C" fn v1_draw_menu(
         ];
         for (i, (label, icon, selected)) in items.iter().enumerate() {
             let r = menu_item_box(m, i);
-            if r.contains(pointer) {
-                p.rect(r, 9.0, pal.menu_item_hover);
-            } else if *selected {
-                p.gradient(r, 9.0, &[pal.menu_selected_top, pal.menu_selected_bottom]);
-                p.border(r.inset(0.5), 8.5, pal.menu_selected_border, 0.8);
-            }
+            p.menu_row(r, &pal, *selected, r.contains(pointer), state.dark);
             p.icon(
                 icon,
                 HudRectF {
