@@ -1822,6 +1822,70 @@ mod tests {
     }
 
     #[test]
+    fn default_titles_stay_green_when_translation_controls_use_blue() {
+        let mut fonts = Fonts::new();
+        let mut panel = Panel::new_with_translate(
+            Reading {
+                text: "Hello".into(),
+                original: None,
+            },
+            Some(&enabled_cfg(true)),
+            &mut fonts,
+            (1200, 720),
+            BoxF::default(),
+            BoxF::default(),
+        );
+        panel.set_translate_result("你好".into(), Some("en".into()), &mut fonts);
+        panel.translate.expand_anim = AnimProgress::settled(1.);
+        let mut pixels = vec![0; 1200 * 720 * 4];
+        for dark in [false, true] {
+            pixels.fill(0);
+            let ui = EditorUi {
+                dark,
+                ..Default::default()
+            };
+            panel
+                .draw(
+                    &mut pixels,
+                    (1200, 720),
+                    Transform::identity(),
+                    &ui,
+                    &mut fonts,
+                    None,
+                )
+                .unwrap();
+            let contains = |b: BoxF, color: [u8; 4]| {
+                (b.y as usize..(b.y + b.height) as usize).any(|y| {
+                    (b.x as usize..(b.x + b.width) as usize).any(|x| {
+                        let i = 4 * (y * 1200 + x);
+                        pixels[i..i + 4] == color
+                    })
+                })
+            };
+            let green = if dark {
+                [142, 204, 171, 255]
+            } else {
+                [24, 119, 93, 255]
+            };
+            for b in [panel.left_box, panel.translate.right_box] {
+                let icon = BoxF {
+                    x: b.x + PAD,
+                    y: b.y + 14.,
+                    width: 18.,
+                    height: 18.,
+                };
+                assert!(contains(icon, green), "dark={dark}, icon={icon:?}");
+            }
+            let arrow = if dark {
+                ui.hud.selection_border(dark)
+            } else {
+                green
+            };
+            assert!(contains(panel.translate.arrow_box, arrow), "dark={dark}");
+        }
+    }
+
+    #[test]
     fn snipaste_dual_panel_bounds_and_rendering_cover_both_panes() {
         let mut fonts = Fonts::new();
         let cfg = enabled_cfg(true);

@@ -443,3 +443,35 @@ pub fn toggle(
         )
         .on_click(f)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Theme;
+
+    #[test]
+    fn only_default_dark_separates_selected_segments_and_tracks_from_controls() {
+        let dark = Theme::DEFAULT_DARK;
+        assert_eq!(dark.segment_outline, Some(dark.accent));
+        assert_ne!(dark.segment_fill, dark.control);
+        assert_ne!(dark.track, dark.control);
+        assert_ne!(dark.preview_outline, dark.preview_surface);
+        assert_ne!(dark.warn, dark.pink);
+
+        let light = Theme::DEFAULT_LIGHT;
+        assert_eq!(
+            (light.segment_fill, light.segment_ink),
+            (light.surface, light.ink)
+        );
+        for classic in [Theme::SNIPASTE_LIGHT, Theme::SNIPASTE_DARK] {
+            assert_eq!(
+                (classic.segment_fill, classic.segment_ink),
+                (classic.accent, classic.on_accent)
+            );
+        }
+        for t in [light, Theme::SNIPASTE_LIGHT, Theme::SNIPASTE_DARK] {
+            assert_eq!(t.segment_outline, None);
+            assert_eq!(t.track, t.control);
+            assert_eq!(t.highlighter_ink, t.ink);
+        }
+    }
+}

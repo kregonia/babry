@@ -2750,6 +2750,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dark_menu_keeps_selection_on_hover_without_changing_light_hover() {
+        let row = |dark, selected, hovered| {
+            let mut image = Pixmap::new(96, 32).unwrap();
+            let mut painter = Painter {
+                pm: image.as_mut(),
+                transform: Transform::identity(),
+            };
+            painter.menu_row(
+                HudRectF {
+                    x: 0.,
+                    y: 0.,
+                    width: 96.,
+                    height: 32.,
+                },
+                &UiPalette::for_mode(dark),
+                selected,
+                hovered,
+                dark,
+            );
+            image.take()
+        };
+        assert_eq!(row(true, true, true), row(true, true, false));
+        assert_ne!(row(true, true, true), row(true, false, true));
+        assert_eq!(row(false, true, true), row(false, false, true));
+        assert_ne!(row(false, true, true), row(false, true, false));
+    }
+
+    #[test]
     fn div255_is_exact_for_full_u8_product_range() {
         for v in 0..=65_025u32 {
             assert_eq!(div255(v), v / 255, "mismatch at {v}");

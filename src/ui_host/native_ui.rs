@@ -1253,6 +1253,19 @@ mod shape_menu_tests {
     }
 
     #[test]
+    fn default_theme_swatches_match_the_editor_for_both_appearances() {
+        assert_eq!(QUICK_COLORS, babry_hud_default::QUICK_COLORS);
+        assert_eq!(SWATCHES, babry_hud_default::color_paint::SWATCHES);
+        let hud = LoadedHud::default_builtin();
+        assert!(hud.uses_graphite(true));
+        assert!(!hud.uses_graphite(false));
+        assert_eq!(hud.selection_border(true), [139, 182, 223, 255]);
+        assert_eq!(hud.selection_border(false), [68, 152, 238, 255]);
+        assert_eq!(context_menu_background(&hud, true), [26, 28, 31, 255]);
+        assert_eq!(context_menu_background(&hud, false), [244, 248, 254, 255]);
+    }
+
+    #[test]
     fn toolbar_follows_dark_and_light_appearance_and_label_shows_snapped_pill() {
         let (pw, ph) = (800u32, 200u32);
         let selection = BoxF {
@@ -1567,6 +1580,8 @@ mod shape_menu_tests {
             ..Default::default()
         };
         assert_eq!(ui.hud.id(), "flat-test");
+        assert!(!ui.hud.uses_graphite(true));
+        assert_eq!(context_menu_background(&ui.hud, true), [24, 31, 44, 255]);
         assert_eq!(ui.hud.shadow_margin(), 0.0);
         assert!(!ui.hud.needs_backdrop());
         assert_eq!(ui.hud.selection_border(true), [255, 80, 0, 255]);
