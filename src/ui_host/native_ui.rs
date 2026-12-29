@@ -26,6 +26,21 @@ pub fn selection_border(dark: bool) -> ColorValue {
     LoadedHud::default_builtin().selection_border(dark)
 }
 
+// 长截图主画布、缩略图和结果卡片共用的颜色。
+pub(crate) const GRAPHITE_GREEN: ColorValue = [142, 204, 171, 255];
+const GRAPHITE_TINT: ColorValue = [35, 54, 74, 255];
+
+/// 不支持透明背景的贴图菜单使用的铺底色。
+pub fn context_menu_background(hud: &LoadedHud, dark: bool) -> ColorValue {
+    if hud.uses_graphite(dark) {
+        [26, 28, 31, 255]
+    } else if dark {
+        [24, 31, 44, 255]
+    } else {
+        [244, 248, 254, 255]
+    }
+}
+
 /// 供 `reading` 与 `overview` 二级卡片内部控件使用的浅/深色配色。
 pub(in crate::native_ui) struct UiPalette {
     pub(in crate::native_ui) ink: ColorValue,
@@ -33,22 +48,46 @@ pub(in crate::native_ui) struct UiPalette {
     pub(in crate::native_ui) divider: ColorValue,
     pub(in crate::native_ui) active_ink: ColorValue,
     pub(in crate::native_ui) hover_bg: ColorValue,
-    pub(in crate::native_ui) slider_track: ColorValue,
+    hover_muted: ColorValue,
+    scrollbar: ColorValue,
+    control: ColorValue,
+    switch_off: ColorValue,
+    error: ColorValue,
     pub(in crate::native_ui) snapped_top: ColorValue,
     pub(in crate::native_ui) snapped_bottom: ColorValue,
     pub(in crate::native_ui) snapped_text: ColorValue,
 }
 
 impl UiPalette {
-    pub(in crate::native_ui) fn for_mode(dark: bool) -> Self {
-        if dark {
+    fn for_hud(hud: &LoadedHud, dark: bool) -> Self {
+        if hud.uses_graphite(dark) {
+            Self {
+                ink: [224, 226, 230, 255],
+                muted: [162, 168, 176, 255],
+                hover_muted: [187, 193, 201, 255],
+                divider: [255, 255, 255, 32],
+                active_ink: [17, 39, 61, 255],
+                hover_bg: [139, 182, 223, 30],
+                scrollbar: [119, 127, 139, 255],
+                switch_off: [102, 110, 121, 255],
+                control: [37, 40, 45, 255],
+                error: [243, 160, 134, 255],
+                snapped_top: [142, 204, 171, 242],
+                snapped_bottom: [120, 184, 151, 246],
+                snapped_text: [17, 46, 35, 255],
+            }
+        } else if dark {
             Self {
                 ink: [236, 242, 252, 255],
                 muted: [154, 168, 192, 255],
                 divider: [255, 255, 255, 32],
                 active_ink: [12, 26, 46, 255],
                 hover_bg: [144, 204, 255, 30],
-                slider_track: [255, 255, 255, 40],
+                hover_muted: [154, 168, 192, 255],
+                scrollbar: [255, 255, 255, 40],
+                control: [255, 255, 255, 40],
+                switch_off: [255, 255, 255, 40],
+                error: [224, 92, 92, 255],
                 snapped_top: [140, 230, 184, 242],
                 snapped_bottom: [124, 222, 172, 246],
                 snapped_text: [14, 42, 28, 255],
@@ -60,7 +99,11 @@ impl UiPalette {
                 divider: [26, 44, 72, 30],
                 active_ink: [12, 30, 56, 255],
                 hover_bg: [56, 132, 224, 24],
-                slider_track: [26, 44, 72, 36],
+                hover_muted: [94, 108, 130, 255],
+                scrollbar: [26, 44, 72, 36],
+                control: [26, 44, 72, 36],
+                switch_off: [26, 44, 72, 36],
+                error: [224, 92, 92, 255],
                 snapped_top: [206, 248, 226, 246],
                 snapped_bottom: [186, 240, 212, 248],
                 snapped_text: [16, 62, 40, 255],

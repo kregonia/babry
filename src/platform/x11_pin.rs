@@ -573,11 +573,7 @@ fn draw_menu(
     let size = (menu.rect.width, menu.rect.height);
     let bytes = menu.surface.image.bytes_mut();
     // 没有透明窗口：先铺面板底色，圆角外也是同色。
-    let bg = if dark {
-        [24, 31, 44, 255]
-    } else {
-        [244, 248, 254, 255]
-    };
+    let bg = babry::native_ui::context_menu_background(hud, dark);
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.copy_from_slice(&bg);
     }

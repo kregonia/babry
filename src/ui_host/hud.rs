@@ -34,6 +34,7 @@ struct HudInner {
     vtable: *const BabryHudV1,
     id: String,
     name: String,
+    graphite: bool,
 }
 
 // SAFETY: `BabryHudV1` 仅包含函数指针与静态描述字符串；动态库句柄随 `HudInner` 共同保活。
@@ -68,6 +69,7 @@ impl LoadedHud {
         let name = unsafe { vtable.name.as_str() }.to_string();
         Self(Arc::new(HudInner {
             _lib: None,
+            graphite: std::ptr::eq(vtable, &DEFAULT_HUD_V1),
             vtable,
             id,
             name,
@@ -124,8 +126,13 @@ impl LoadedHud {
         }
         let id = unsafe { table.id.as_str() }.to_string();
         let name = unsafe { table.name.as_str() }.to_string();
+        // 同名旧插件可能仍使用旧色板。这里只探测兼容标记，绝不调用或解引用。
+        let graphite = id == crate::theme::DEFAULT_THEME_ID
+            // SAFETY: 仅检查静态标记是否存在，不读取指针指向的内容。
+            && unsafe { lib.get::<*const u8>(b"babry_default_graphite_v1\0") }.is_ok();
         Ok(Self(Arc::new(HudInner {
             _lib: Some(lib),
+            graphite,
             vtable: ptr,
             id,
             name,
@@ -157,6 +164,10 @@ impl LoadedHud {
     /// 供宿主绘制的二级卡片（OCR 结果框、长截图裁剪框）判断当前主题是否使用 0px 直角控件。
     pub fn is_sharp(&self) -> bool {
         !self.needs_backdrop()
+    }
+
+    pub(crate) fn uses_graphite(&self, dark: bool) -> bool {
+        dark && self.0.graphite
     }
 
     pub fn selection_border(&self, dark: bool) -> [u8; 4] {
