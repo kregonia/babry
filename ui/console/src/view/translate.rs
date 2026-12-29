@@ -991,7 +991,7 @@ impl Center {
                                 .h(px(5.))
                                 .w_full()
                                 .rounded(rad_pill())
-                                .bg(rgb(t.control))
+                                .bg(rgb(t.track))
                                 .child(
                                     div()
                                         .h_full()

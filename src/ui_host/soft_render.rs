@@ -322,6 +322,7 @@ pub fn render_buffer(
             None,
         );
     }
+    let graphite = core.ui.hud.uses_graphite(core.ui.dark);
     // 被裁掉的部分仍可滚回查看和恢复，暗色遮罩只存在于编辑器。
     if core.canvas && core.preview.is_some() {
         let h = area.height as i32;
@@ -337,7 +338,11 @@ pub fn render_buffer(
                         area.width as f32,
                         rows as f32,
                     ),
-                    [5, 11, 22, 175],
+                    if graphite {
+                        [15, 16, 18, 175]
+                    } else {
+                        [5, 11, 22, 175]
+                    },
                 );
             }
         }
@@ -347,7 +352,11 @@ pub fn render_buffer(
                 fill(
                     &mut target,
                     (area.x as f32, (area.y + y) as f32, area.width as f32, 2.),
-                    [50, 210, 165, 255],
+                    if graphite {
+                        native_ui::GRAPHITE_GREEN
+                    } else {
+                        [50, 210, 165, 255]
+                    },
                 );
             }
         }
@@ -367,7 +376,11 @@ pub fn render_buffer(
                 bar,
                 thumb,
             ),
-            [255, 255, 255, 150],
+            if graphite {
+                [224, 226, 230, 150]
+            } else {
+                [255, 255, 255, 150]
+            },
         );
     }
     // 3) 选区遮罩、边框和手柄。长图画布用固定视窗，裁剪手柄单独绘制在预览框内。

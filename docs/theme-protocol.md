@@ -89,7 +89,8 @@ Babry 核心**不规定圆角、颜色、间距、阴影或材质**。插件通�
 宿主绘制的左侧 OCR 原文面板、中间连接箭头、右侧翻译面板以及语言选择下拉菜单均复用 `BabryHudV1::draw_panel` 绘制，在不改动 ABI v1 结构体与函数签名的前提下自动适配主题风格：
 
 - `!needs_backdrop()`（如 Snipaste 经典主题）自动启用 `0px` 锐利直角、不透明灰蓝灰控件背景与 `1px` 钢灰边框，加载指示器同步切换为直角方块。
-- 强调色复用 `selection_border(dark)`。
+- Snipaste 经典等直角主题的强调色复用 `selection_border(dark)`。默认深色主题的控件和连接箭头使用选区蓝色，识别与翻译面板的标题图标使用绿色。
+- 新版默认 HUD 动态库额外导出配色标记 `babry_default_graphite_v1`。宿主仅在加载 ID 为 `default` 的插件时检查该符号是否存在，使宿主绘制的深色浮层与插件配色一致。旧版默认插件沿用原有浮层配色，第三方插件无需提供该标记。内置默认 HUD 使用新版配色。
 - 翻译执行与语言协议详见 [翻译插件协议（`babry-translate/v1`）](translate-protocol.md)。
 
 ---

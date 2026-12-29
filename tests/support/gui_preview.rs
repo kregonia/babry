@@ -438,7 +438,7 @@ fn gpui_settings_capture_and_memory() {
             (origin.0 + (rail + 5.) * origin.2) as u32,
             (origin.1 + 86. * origin.2) as u32
         )[..3],
-        [17, 22, 31]
+        [15, 16, 18]
     );
     desk.click(nav(54.));
     pause(160);
@@ -458,8 +458,10 @@ fn gpui_settings_capture_and_memory() {
                     (origin.0 + (chip_x - 12. + f64::from(dx)) * origin.2) as u32,
                     (origin.1 + f64::from(dy) * origin.2) as u32,
                 );
-                // GPUI 在不同输入后端可能仍显示按下态，比较蓝色底的明度与色差。
-                r > 120 && b > 190 && b.saturating_sub(g) > 40 && g.saturating_sub(r) > 20
+                // 按下时强调色以 82% 不透明度叠在卡片上，允许通道取整的偏差。
+                [[139u8, 182, 223], [119, 154, 188]].iter().any(|c| {
+                    r.abs_diff(c[0]) <= 2 && g.abs_diff(c[1]) <= 2 && b.abs_diff(c[2]) <= 2
+                })
             })
             .count()
     };
@@ -478,8 +480,8 @@ fn gpui_settings_capture_and_memory() {
             ((w - rail - 2. * inset) * origin.2) as u32,
             ((h.min(355.) - 35. - 234.) * origin.2) as u32,
         ),
-        [37, 48, 66],
-        [140, 200, 255],
+        [98, 107, 119],
+        [139, 182, 223],
     );
     let at = |v: f64| {
         (

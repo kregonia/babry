@@ -166,8 +166,11 @@ pub fn draw(
     let rad = |r: f32| if sharp { 0. } else { r };
     hud.draw_panel(frame, size, transform, b, rad(13.), dark, None)?;
     let mut p = painter(frame, size, transform)?;
-    let pal = UiPalette::for_mode(dark);
-    let mint = if sharp {
+    let graphite = hud.uses_graphite(dark);
+    let pal = UiPalette::for_hud(hud, dark);
+    let mint = if graphite {
+        super::GRAPHITE_GREEN
+    } else if sharp {
         hud.selection_border(dark)
     } else if dark {
         [107, 233, 193, 255]
@@ -220,7 +223,11 @@ pub fn draw(
             height: s.height + 4.,
         },
         rad(5.),
-        [10, 15, 22, 105],
+        if graphite {
+            [15, 16, 18, 105]
+        } else {
+            [10, 15, 22, 105]
+        },
     );
     let thumb = &page.thumb;
     let map = Transform::from_scale(
@@ -253,7 +260,11 @@ pub fn draw(
                     height: h,
                 },
                 0.,
-                [6, 12, 21, 186],
+                if graphite {
+                    [15, 16, 18, 186]
+                } else {
+                    [6, 12, 21, 186]
+                },
             );
         }
     }
@@ -267,7 +278,11 @@ pub fn draw(
                 height: layout.y(v.bottom(), page.height) - y,
             },
             rad(2.),
-            [81, 161, 255, 255],
+            if graphite {
+                hud.selection_border(dark)
+            } else {
+                [81, 161, 255, 255]
+            },
             2.,
         );
     }
@@ -289,7 +304,9 @@ pub fn draw(
             rad(5.),
             mint,
         );
-        let ink = if sharp {
+        let ink = if graphite {
+            pal.snapped_text
+        } else if sharp {
             [255, 255, 255, 255]
         } else if dark {
             [21, 56, 49, 255]

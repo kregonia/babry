@@ -231,7 +231,7 @@ impl PreviewRenderer {
                 }
             }
             marks::HIGHLIGHTER => {
-                let mut word = Mark::new(marks::TEXT, 0., 0., rgba(t.ink), 1);
+                let mut word = Mark::new(marks::TEXT, 0., 0., rgba(t.highlighter_ink), 1);
                 word.text = "Babry".into();
                 word.font_size = 18. * s;
                 let (tw, th, _, _) = self

@@ -309,11 +309,7 @@ impl Painter<'_> {
                 },
             );
         }
-        self.rect(
-            dot.inset(5.),
-            7.,
-            if state.dark { rgb(0x242b35) } else { WHITE },
-        );
+        self.rect(dot.inset(5.), 7., pal.picker_center);
         if !QUICK_COLORS.iter().any(|c| c[..3] == current[..3]) {
             let [r, g, b, _] = current;
             self.rect(dot.inset(7.), 5., [r, g, b, 255]);
@@ -372,17 +368,13 @@ pub(crate) fn draw(
     let pointer = (state.pointer.x, state.pointer.y);
     let current = state.color.to_array();
     let get = |subkind, arg| control(b, subkind, arg);
-    p.rect(rect(b, 18., 16., 256., 36.), 10., pal.divider);
+    p.rect(rect(b, 18., 16., 256., 36.), 10., pal.picker_track);
     for custom in [false, true] {
         let r = get(HUD_PICK_TAB, u32::from(custom));
         let active = state.picker_custom == custom;
         if active {
-            p.rect(
-                r.inset(3.),
-                8.,
-                if state.dark { rgb(0x424958) } else { WHITE },
-            );
-            p.border(r.inset(3.), 8., pal.divider, 0.7);
+            p.rect(r.inset(3.), 8., pal.picker_active);
+            p.border(r.inset(3.), 8., pal.picker_edge, 0.7);
         } else if r.contains(pointer) {
             p.rect(r.inset(3.), 8., pal.hover_bg);
         }
@@ -390,7 +382,13 @@ pub(crate) fn draw(
             fonts,
             r,
             if custom { "自定义" } else { "色板" },
-            if active { pal.ink } else { pal.muted },
+            if active {
+                pal.picker_ink
+            } else if r.contains(pointer) {
+                pal.hover_muted
+            } else {
+                pal.muted
+            },
         );
     }
     let eye = get(HUD_PICK_SAMPLE, 0);
@@ -465,7 +463,15 @@ pub(crate) fn draw(
             if copy.contains(pointer) {
                 p.rect(copy.inset(3.), 6., pal.hover_bg);
             }
-            p.icon("copy", centered(copy, 19.), pal.muted);
+            p.icon(
+                "copy",
+                centered(copy, 19.),
+                if copy.contains(pointer) {
+                    pal.hover_muted
+                } else {
+                    pal.muted
+                },
+            );
             format!(
                 "#{}",
                 active_input

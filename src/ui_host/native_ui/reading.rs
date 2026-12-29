@@ -1064,16 +1064,25 @@ impl Panel {
         let pointer = ui.pointer;
         let sharp = ui.hud.is_sharp();
         let rad = |r: f32| if sharp { 0. } else { r };
-        let pal = UiPalette::for_mode(dark);
+        let graphite = ui.hud.uses_graphite(dark);
+        let pal = UiPalette::for_hud(&ui.hud, dark);
         let theme_accent = ui.hud.selection_border(dark);
-        let accent = if sharp {
+        let accent = if graphite || sharp {
             theme_accent
         } else if dark {
             [131, 226, 192, 255]
         } else {
             [24, 119, 93, 255]
         };
-        let highlight = if sharp {
+        // 标题图标沿用复制操作的柔绿色，交互控件仍使用面板强调色。
+        let title_icon = if graphite {
+            super::GRAPHITE_GREEN
+        } else {
+            accent
+        };
+        let highlight = if graphite {
+            [51, 76, 100, 255]
+        } else if sharp {
             [
                 theme_accent[0],
                 theme_accent[1],
@@ -1142,7 +1151,7 @@ impl Panel {
                     width: 18.,
                     height: 18.,
                 },
-                accent,
+                title_icon,
             );
             if b.width > 300. {
                 p.text(fonts, "识别结果", left + 26., b.y + 13., 14., pal.ink);
@@ -1150,16 +1159,8 @@ impl Panel {
             for y in [b.y + 46., bottom - 52.] {
                 p.line((left, y), (right - PAD, y), pal.divider, 1.);
             }
-            self.left_pane.draw_rows(
-                &mut p,
-                fonts,
-                b,
-                1.,
-                pal.ink,
-                highlight,
-                pal.slider_track,
-                rad,
-            );
+            self.left_pane
+                .draw_rows(&mut p, fonts, b, 1., pal.ink, highlight, pal.scrollbar, rad);
             if b.width > 328. {
                 p.text(
                     fonts,
@@ -1176,6 +1177,7 @@ impl Panel {
             }
             for (action, r) in self.left_buttons() {
                 let hover = r.contains(pointer);
+                let muted = if hover { pal.hover_muted } else { pal.muted };
                 match action {
                     Hit::Copy => {
                         p.rect(r, rad(9.), copy_bg(hover));
@@ -1205,13 +1207,13 @@ impl Panel {
                         if hover {
                             p.rect(r, rad(8.), pal.hover_bg);
                         }
-                        p.icon("cancle", r.inset(7.), pal.muted);
+                        p.icon("cancle", r.inset(7.), muted);
                     }
                     Hit::Toggle if self.reading.original.is_some() => {
                         if hover {
                             p.rect(r, rad(8.), pal.hover_bg);
                         }
-                        p.text(fonts, "合并断行", r.x + 6., r.y + 6., 13., pal.muted);
+                        p.text(fonts, "合并断行", r.x + 6., r.y + 6., 13., muted);
                         let x = r.x + 68.;
                         p.rect(
                             BoxF {
@@ -1221,7 +1223,7 @@ impl Panel {
                                 height: 16.,
                             },
                             rad(8.),
-                            if self.raw { pal.slider_track } else { accent },
+                            if self.raw { pal.switch_off } else { accent },
                         );
                         p.rect(
                             BoxF {
@@ -1253,7 +1255,9 @@ impl Panel {
                             p.rect(
                                 r,
                                 rad(8.),
-                                if hover {
+                                if graphite {
+                                    if hover { pal.hover_bg } else { pal.control }
+                                } else if hover {
                                     scale_alpha(accent, 0.25)
                                 } else {
                                     scale_alpha(accent, 0.14)
@@ -1294,7 +1298,21 @@ impl Panel {
             };
             let arrow_hover = ab.contains(pointer);
             let arrow_pill = ab.centered(30.);
-            if sharp {
+            if graphite {
+                // 箭头位于两个面板的间隙，不能依赖截图本身提供对比度。
+                let (bg, rim) = if arrow_hover {
+                    ([35, 54, 74, 250], accent)
+                } else {
+                    ([26, 28, 31, 246], [105, 127, 148, 255])
+                };
+                p.rect(arrow_pill, rad(15.), scale_alpha(bg, expand_t));
+                p.border(
+                    arrow_pill.inset(0.5),
+                    rad(14.5),
+                    scale_alpha(rim, expand_t),
+                    1.,
+                );
+            } else if sharp {
                 p.rect(
                     arrow_pill,
                     0.,
@@ -1342,7 +1360,7 @@ impl Panel {
                     width: 18.,
                     height: 18.,
                 },
-                scale_alpha(accent, expand_t),
+                scale_alpha(title_icon, expand_t),
             );
 
             let (src_chip, dst_chip) = self.lang_chip_rects(r);
@@ -1395,10 +1413,12 @@ impl Panel {
                         rect,
                         rad(7.),
                         scale_alpha(
-                            if active || hover {
+                            if active && graphite {
+                                super::GRAPHITE_TINT
+                            } else if active || hover {
                                 pal.hover_bg
                             } else {
-                                pal.slider_track
+                                pal.control
                             },
                             expand_t,
                         ),
@@ -1510,7 +1530,7 @@ impl Panel {
                                 height: 9.,
                             },
                             rad(4.),
-                            scale_alpha(pal.slider_track, expand_t),
+                            scale_alpha(pal.control, expand_t),
                         );
                         let sw = (bw * 0.32).max(24.);
                         let sx = left + (bw - sw) * shimmer;
@@ -1537,7 +1557,7 @@ impl Panel {
                         expand_t * fade,
                         pal.ink,
                         highlight,
-                        pal.slider_track,
+                        pal.scrollbar,
                         rad,
                     );
                 }
@@ -1548,7 +1568,7 @@ impl Panel {
                         left,
                         r.y + TOP + 2.,
                         13.5,
-                        scale_alpha([224, 92, 92, 255], expand_t),
+                        scale_alpha(pal.error, expand_t),
                     );
                     let short: String = err.chars().take(42).collect();
                     p.text(
@@ -1579,18 +1599,19 @@ impl Panel {
             }
             for (action, br) in self.right_buttons(r) {
                 let hover = br.contains(pointer);
+                let muted = if hover { pal.hover_muted } else { pal.muted };
                 match action {
                     Hit::TransClose => {
                         if hover {
                             p.rect(br, rad(8.), scale_alpha(pal.hover_bg, expand_t));
                         }
-                        p.icon("cancle", br.inset(7.), scale_alpha(pal.muted, expand_t));
+                        p.icon("cancle", br.inset(7.), scale_alpha(muted, expand_t));
                     }
                     Hit::TransRetry => {
                         if hover {
                             p.rect(br, rad(8.), scale_alpha(pal.hover_bg, expand_t));
                         }
-                        p.icon("reload", br.inset(6.), scale_alpha(pal.muted, expand_t));
+                        p.icon("reload", br.inset(6.), scale_alpha(muted, expand_t));
                     }
                     Hit::TransCopy => {
                         p.rect(br, rad(9.), scale_alpha(copy_bg(hover), expand_t));
@@ -1654,7 +1675,9 @@ impl Panel {
                             row_rect,
                             rad(6.),
                             scale_alpha(
-                                if selected_lang {
+                                if selected_lang && graphite {
+                                    super::GRAPHITE_TINT
+                                } else if selected_lang {
                                     scale_alpha(accent, 0.22)
                                 } else {
                                     pal.hover_bg
@@ -1796,6 +1819,70 @@ mod tests {
         );
         assert!(narrow.translate_expanded());
         assert!(!narrow.translate.horizontal);
+    }
+
+    #[test]
+    fn default_titles_stay_green_when_translation_controls_use_blue() {
+        let mut fonts = Fonts::new();
+        let mut panel = Panel::new_with_translate(
+            Reading {
+                text: "Hello".into(),
+                original: None,
+            },
+            Some(&enabled_cfg(true)),
+            &mut fonts,
+            (1200, 720),
+            BoxF::default(),
+            BoxF::default(),
+        );
+        panel.set_translate_result("你好".into(), Some("en".into()), &mut fonts);
+        panel.translate.expand_anim = AnimProgress::settled(1.);
+        let mut pixels = vec![0; 1200 * 720 * 4];
+        for dark in [false, true] {
+            pixels.fill(0);
+            let ui = EditorUi {
+                dark,
+                ..Default::default()
+            };
+            panel
+                .draw(
+                    &mut pixels,
+                    (1200, 720),
+                    Transform::identity(),
+                    &ui,
+                    &mut fonts,
+                    None,
+                )
+                .unwrap();
+            let contains = |b: BoxF, color: [u8; 4]| {
+                (b.y as usize..(b.y + b.height) as usize).any(|y| {
+                    (b.x as usize..(b.x + b.width) as usize).any(|x| {
+                        let i = 4 * (y * 1200 + x);
+                        pixels[i..i + 4] == color
+                    })
+                })
+            };
+            let green = if dark {
+                [142, 204, 171, 255]
+            } else {
+                [24, 119, 93, 255]
+            };
+            for b in [panel.left_box, panel.translate.right_box] {
+                let icon = BoxF {
+                    x: b.x + PAD,
+                    y: b.y + 14.,
+                    width: 18.,
+                    height: 18.,
+                };
+                assert!(contains(icon, green), "dark={dark}, icon={icon:?}");
+            }
+            let arrow = if dark {
+                ui.hud.selection_border(dark)
+            } else {
+                green
+            };
+            assert!(contains(panel.translate.arrow_box, arrow), "dark={dark}");
+        }
     }
 
     #[test]

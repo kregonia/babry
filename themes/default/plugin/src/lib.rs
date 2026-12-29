@@ -2,6 +2,10 @@
 use babry_hud_default::DEFAULT_HUD_V1;
 use babry_hud_protocol::BabryHudV1;
 
+// 可选配色标记。旧宿主仍只查找原有的 v1 入口。
+#[unsafe(export_name = "babry_default_graphite_v1")]
+pub static GRAPHITE_PALETTE: u8 = 1;
+
 #[unsafe(no_mangle)]
 pub extern "C" fn babry_hud_v1() -> *const BabryHudV1 {
     &DEFAULT_HUD_V1
