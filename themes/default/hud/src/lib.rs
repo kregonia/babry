@@ -802,7 +802,7 @@ fn tooltip_impl<'a>(
             _ => "滚动长截图",
         },
         (HUD_ACTION_PIN, _, _) => "贴图到桌面",
-        (HUD_ACTION_SAVE, _, _) => "保存 PNG (Ctrl+S)",
+        (HUD_ACTION_SAVE, _, _) => "保存 (Ctrl+S)",
         (HUD_ACTION_COPY, _, _) => "复制到剪贴板 (Ctrl+C)",
         (HUD_ACTION_CANCEL, _, _) => "取消 (Esc)",
         (HUD_ACTION_GRIP, _, _) => "拖动工具栏",

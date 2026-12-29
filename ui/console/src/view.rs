@@ -36,8 +36,8 @@ impl Page {
             Self::Home => "截图",
             Self::General => "常规设置",
             Self::Brushes => "标注工具",
-            Self::Ocr => "OCR 识别",
-            Self::Translate => "翻译识别",
+            Self::Ocr => "文字识别",
+            Self::Translate => "文本翻译",
         }
     }
     fn icon(self) -> Icon {
@@ -122,6 +122,71 @@ fn daemon_state() -> (String, bool) {
 fn should_show_theme_switcher(themes: &[ThemeInfo]) -> bool {
     themes.len() >= 2
 }
+
+// 配置文件允许使用快捷选项之外的毫秒数。只补显原值，不改变选项和选择状态。
+fn timeout_label(title: &'static str, value: u64, choices: &[(&str, &str, u64)], t: Theme) -> Div {
+    if choices.iter().any(|&(_, _, ms)| ms == value) {
+        label(title, t)
+    } else {
+        desc(title, format!("当前为 {value} 毫秒"), t)
+    }
+}
+
+fn render_pixels_hint(current: RenderPixels, effective: Option<u64>, x11: bool) -> String {
+    if x11 {
+        return "仅适用于 Wayland，当前使用 X11".into();
+    }
+    match current {
+        // 首帧可能还没有输出尺寸，此时不把兜底值当成当前显示器的上限。
+        RenderPixels::Auto => match effective {
+            Some(n) => format!("按显示器调整，上限约 {}像素", format_px(n)),
+            None => "按显示器分辨率自动调整".into(),
+        },
+        RenderPixels::Manual(n) => {
+            let mib = (n as f64 * 8.0 / (1024.0 * 1024.0)).round() as u64;
+            format!("超限时降低清晰度，双缓冲约 {mib} MiB")
+        }
+    }
+}
+
+fn format_px(n: u64) -> String {
+    let tenths = (n + 500) / 1000;
+    if tenths.is_multiple_of(10) {
+        format!("{} 万", tenths / 10)
+    } else {
+        format!("{}.{} 万", tenths / 10, tenths % 10)
+    }
+}
+
+// 窄窗下将一组操作按钮移到说明下方，保留引擎名称和服务地址的阅读空间。
+fn engine_row(info: Div) -> Div {
+    list_row()
+        .py(px(9.))
+        .gap(px(6.))
+        .flex_wrap()
+        .justify_end()
+        .child(info.flex_1().min_w(px(158.)))
+}
+
+fn ocr_hint(p: &Settings) -> String {
+    let Some(engine) = p.draft.catalog.selected() else {
+        return "请先安装或选择识别引擎".into();
+    };
+    if p.translate_enabled_in_draft() {
+        format!("{} · 关闭 OCR 也会停用翻译", engine.name)
+    } else if !p.ocr_enabled_in_draft()
+        && p.draft.translate_catalog.active.is_some()
+        && p.draft.translate_enabled == Some(false)
+    {
+        format!(
+            "{} · 翻译已停用，重新启用 OCR 后需手动开启翻译",
+            engine.name
+        )
+    } else {
+        engine.name.clone()
+    }
+}
+
 impl Center {
     pub fn new(page: Page, launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
@@ -161,7 +226,7 @@ impl Center {
             if self.page == Page::Home {
                 self.page = Page::General;
             }
-            self.status = "请先保存或撤销更改。".into();
+            self.status = "请先保存或撤销更改".into();
             self.error = true;
             cx.notify();
             false
@@ -431,11 +496,11 @@ impl Center {
                     .child(strong(self.page.title(), 20., t.ink))
                     .child(text(
                         match self.page {
-                            Page::Home => "新建截图，或继续标注已有图片",
+                            Page::Home => "截取屏幕、标注图片或创建贴图",
                             Page::General => "管理界面外观、字体、保存位置和截图选项",
-                            Page::Brushes => "配置工具的默认值与可用范围",
-                            Page::Ocr => "安装、切换和管理本地识别引擎",
-                            Page::Translate => "安装、切换和管理本地或联网翻译引擎",
+                            Page::Brushes => "悬停在滑块手柄上可预览，拖动可调整默认值",
+                            Page::Ocr => "安装和管理 OCR 引擎，设置识别结果的复制方式",
+                            Page::Translate => "选择本地或联网引擎，翻译识别出的文字",
                         },
                         12.,
                         t.muted,
@@ -489,7 +554,7 @@ impl Center {
                         t.tint,
                         t.on_tint,
                         "区域截图",
-                        "吸附窗口或手动框选",
+                        "智能选区或手动框选",
                         |s, cx| s.launch(vec!["--region".into()], cx),
                     ))
                     .child(divider(t))
@@ -513,7 +578,7 @@ impl Center {
                         t.pink_tint,
                         t.on_pink_tint,
                         "打开图片…",
-                        "从文件开始标注",
+                        "打开已有图片进行标注",
                         |s, cx| s.choose(false, cx),
                     ))
                     .child(divider(t))
@@ -523,7 +588,7 @@ impl Center {
                         t.tint,
                         t.on_tint,
                         "剪贴板贴图",
-                        "将剪贴板内容贴在桌面",
+                        "将剪贴板中的图片或文字贴到桌面",
                         |s, cx| s.launch(vec!["--pin-clipboard".into()], cx),
                     )),
                 t,
@@ -559,7 +624,11 @@ impl Center {
             }));
         let header = list_row()
             .child(tile_tinted(Icon::Settings, t.tint, t.on_tint))
-            .child(desc("界面主题", "切换截图工具栏与控制工作台外挂主题", t))
+            .child(desc(
+                "界面主题",
+                "保存后应用主题，部分主题仅更改截图工具栏",
+                t,
+            ))
             .child(trigger);
         col().child(header).when(open, |d| {
             let menu = col()
@@ -601,7 +670,7 @@ impl Center {
                                 )),
                         )
                         .when(selected, |r| {
-                            r.child(text("当前", 11., t.on_tint).flex_none())
+                            r.child(text("已选", 11., t.on_tint).flex_none())
                         })
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if let Ok(model) = &mut s.model {
@@ -622,7 +691,11 @@ impl Center {
         ];
         let appearance = list_row()
             .child(tile(Icon::Sun, t))
-            .child(desc("界面外观", "同步应用于工作台与截图编辑工具栏", t))
+            .child(desc(
+                "界面外观",
+                "工作台即时预览，保存后应用到截图工具栏",
+                t,
+            ))
             .child(
                 cluster(t).children(options.into_iter().map(|(id, name, a)| {
                     segment(
@@ -658,7 +731,7 @@ impl Center {
             .when(p.draft.dir.is_some(), |r| {
                 r.child(button(
                     "dir-reset",
-                    "还原",
+                    "恢复默认",
                     false,
                     t,
                     cx.listener(|s, _, _, cx| {
@@ -689,7 +762,11 @@ impl Center {
         let border = group(t)
             .child(
                 list_row()
-                    .child(desc("吸附时包含窗口边框", "使用滚轮可切换到窗口内容", t))
+                    .child(desc(
+                        "吸附窗口时优先包含边框",
+                        "滚动鼠标滚轮可切换选区范围",
+                        t,
+                    ))
                     .child(toggle(
                         "border",
                         p.draft.niri.include_border,
@@ -705,7 +782,15 @@ impl Center {
             .child(divider(t))
             .child(
                 list_row()
-                    .child(label("外扩边框宽度", t))
+                    .child(desc(
+                        "外扩边框宽度",
+                        if auto {
+                            "参考 niri 的焦点环宽度"
+                        } else {
+                            "单位为逻辑像素，设为 0 时不外扩"
+                        },
+                        t,
+                    ))
                     .when(!auto, |r| {
                         r.child(icon_button(
                             "bw-less",
@@ -736,7 +821,7 @@ impl Center {
                             ))
                             .child(segment(
                                 "bw-custom",
-                                "自定",
+                                "手动",
                                 !auto,
                                 t,
                                 cx.listener(move |s, _, _, cx| {
@@ -752,7 +837,15 @@ impl Center {
         ];
         let save_format = list_row()
             .child(tile(Icon::Picture, t))
-            .child(desc("保存格式", "默认保存为 PNG；复制与贴图仍使用 PNG", t))
+            .child(desc(
+                "保存格式",
+                match p.draft.save_format {
+                    ImageFormat::Png => "保存截图和贴图时使用 PNG",
+                    ImageFormat::Jxl => "保存需要 cjxl 或 ImageMagick",
+                    ImageFormat::Jpg => "保存需要 cjpeg 或 ImageMagick",
+                },
+                t,
+            ))
             .child(
                 cluster(t).children(format_options.into_iter().map(|(id, name, fmt)| {
                     segment(
@@ -783,13 +876,14 @@ impl Center {
         col()
             .gap(px(13.))
             .child(section("外观与存储", appearance_group, t))
-            .when(std::env::var_os("BABRY_SAVE_DIR").is_some(), |d| {
-                d.child(text("保存位置正在使用 BABRY_SAVE_DIR 的值。", 11.5, t.warn))
-            })
+            .when(
+                std::env::var_os("BABRY_SAVE_DIR").is_some_and(|v| !v.is_empty()),
+                |d| d.child(text("BABRY_SAVE_DIR 优先于此设置", 11.5, t.warn)),
+            )
             .child(self.font_section(p, t, cx))
-            .child(section("智能选区 · Wayland / niri", border, t))
+            .child(section("智能选区 · niri", border, t))
             .child(section(
-                "OCR 文字识别",
+                Page::Ocr.title(),
                 group(t)
                     .child(self.ocr_autostart_row(p, t, cx))
                     .child(divider(t))
@@ -797,7 +891,7 @@ impl Center {
                 t,
             ))
             .child(section(
-                "翻译识别",
+                Page::Translate.title(),
                 group(t)
                     .child(self.translate_autostart_row(p, t, cx))
                     .child(divider(t))
@@ -810,29 +904,11 @@ impl Center {
         let current = p.draft.render_pixels;
         let is_auto = matches!(current, RenderPixels::Auto);
         let effective = gpui::wayland_software_effective_pixels();
-        let format_px = |n: u64| {
-            if n.is_multiple_of(10_000) {
-                format!("{} 万", n / 10_000)
-            } else {
-                format!("{:.1} 万", n as f64 / 10_000.0)
-            }
-        };
-        let hint = match current {
-            RenderPixels::Auto => {
-                if babry::clipboard::x11_session() {
-                    "仅 Wayland 生效；当前自动适配".to_owned()
-                } else {
-                    format!(
-                        "自动适配当前显示器（当前约 {} 像素）",
-                        format_px(effective)
-                    )
-                }
-            }
-            RenderPixels::Manual(n) => {
-                let mb = (n as f64 * 8.0 / (1024.0 * 1024.0)).round() as u64;
-                format!("手动上限（双缓冲约 {mb} MB），调高更清晰、调低更省 CPU")
-            }
-        };
+        let hint = render_pixels_hint(
+            current,
+            gpui::wayland_software_output_pixels().map(|_| effective),
+            babry::clipboard::x11_session(),
+        );
         let set_pixels = |s: &mut Self, v: RenderPixels, cx: &mut Context<Self>| {
             if let Ok(p) = &mut s.model {
                 p.draft.render_pixels = v;
@@ -847,29 +923,36 @@ impl Center {
         let initial_manual = ((effective.saturating_add(STEP / 2) / STEP) * STEP)
             .clamp(MIN_RENDER_PIXELS, MAX_RENDER_PIXELS)
             .max(2_500_000);
-        list_row()
-            .child(tile(Icon::Display, t))
-            .child(desc("渲染像素上限", hint, t))
-            .when(!is_auto, |r| {
-                r.child(icon_button(
-                    "rp-less",
-                    Icon::Minus,
-                    t,
-                    cx.listener(move |s, _, _, cx| {
-                        let next = manual_val.saturating_sub(STEP).max(MIN_RENDER_PIXELS);
-                        set_pixels(s, RenderPixels::Manual(next), cx);
-                    }),
-                ))
-                .child(text(format_px(manual_val), 12., t.ink))
-                .child(icon_button(
-                    "rp-more",
-                    Icon::Plus,
-                    t,
-                    cx.listener(move |s, _, _, cx| {
-                        let next = manual_val.saturating_add(STEP).min(MAX_RENDER_PIXELS);
-                        set_pixels(s, RenderPixels::Manual(next), cx);
-                    }),
-                ))
+        // 窄窗下让调节按钮作为一组换行，避免标题和说明被挤成单字列。
+        let controls = row()
+            .min_w_0()
+            .flex_wrap()
+            .justify_end()
+            .gap(px(8.))
+            .when(!is_auto, |controls| {
+                let stepper = row()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(icon_button(
+                        "rp-less",
+                        Icon::Minus,
+                        t,
+                        cx.listener(move |s, _, _, cx| {
+                            let next = manual_val.saturating_sub(STEP).max(MIN_RENDER_PIXELS);
+                            set_pixels(s, RenderPixels::Manual(next), cx);
+                        }),
+                    ))
+                    .child(text(format_px(manual_val), 12., t.ink))
+                    .child(icon_button(
+                        "rp-more",
+                        Icon::Plus,
+                        t,
+                        cx.listener(move |s, _, _, cx| {
+                            let next = manual_val.saturating_add(STEP).min(MAX_RENDER_PIXELS);
+                            set_pixels(s, RenderPixels::Manual(next), cx);
+                        }),
+                    ));
+                controls.child(stepper)
             })
             .child(
                 cluster(t)
@@ -889,7 +972,11 @@ impl Center {
                             set_pixels(s, RenderPixels::Manual(initial_manual), cx)
                         }),
                     )),
-            )
+            );
+        list_row()
+            .child(tile(Icon::Display, t))
+            .child(desc("工作台渲染像素上限", hint, t).min_w(px(138.)))
+            .child(controls)
     }
     fn ocr_autostart_row(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let hint = match p.draft.catalog.selected() {
@@ -900,10 +987,10 @@ impl Center {
             {
                 "自定义引擎需在配置中填写启停命令"
             }
-            Some(_) => "下次启动生效，手动启停不影响此项",
+            Some(_) => "保存后，下次启动 Babry 时生效",
         };
         list_row()
-            .child(desc("OCR 随 Babry 启动", hint, t))
+            .child(desc("OCR 后台随 Babry 启动", hint, t))
             .child(toggle(
                 "ocr-autostart",
                 p.draft.autostart,
@@ -919,15 +1006,7 @@ impl Center {
     fn ocr_rows(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let ocr = list_row()
             .child(tile_tinted(Icon::Ocr, t.pink_tint, t.on_pink_tint))
-            .child(desc(
-                "工具栏显示 OCR 按钮",
-                p.draft
-                    .catalog
-                    .selected()
-                    .map_or("未配置识别后端", |entry| entry.name.as_str())
-                    .to_owned(),
-                t,
-            ))
+            .child(desc("启用 OCR", ocr_hint(p), t))
             .map(|r| {
                 if p.draft.catalog.active.is_some() {
                     r.child(toggle(
@@ -953,8 +1032,8 @@ impl Center {
             list_row().child(label("复制后行为", t)).child(
                 cluster(t).children(
                     [
-                        ("keep", "保留可选文本", OcrAfterCopy::Keep),
-                        ("close-ocr", "自动关闭", OcrAfterCopy::Close),
+                        ("keep", "保留结果", OcrAfterCopy::Keep),
+                        ("close-ocr", "关闭编辑器", OcrAfterCopy::Close),
                     ]
                     .into_iter()
                     .map(|(id, name, v)| {
@@ -1133,7 +1212,7 @@ impl Center {
             .child(card("默认参数与实时预览", params, t))
             .child(card(
                 match key {
-                    "mosaic_strength" => "可用范围 · 块大小 (px)",
+                    "mosaic_strength" => "可用范围 · 块大小（px）",
                     "blur_strength" => "可用范围 · 强度",
                     _ => "可用范围 · px",
                 },
@@ -1265,7 +1344,7 @@ impl Render for Center {
                 .gap_1()
                 .child(strong("配置无法载入", 13., t.ink))
                 .child(text(e.clone(), 12., t.warn))
-                .child(text("原文件未修改。修复后请重新载入。", 12., t.muted)),
+                .child(text("原文件未修改，修复后请点「重新载入」", 12., t.muted)),
         };
         let content = col()
             .min_w_0()
@@ -1337,8 +1416,43 @@ impl Render for Center {
 
 #[cfg(test)]
 mod tests {
-    use super::should_show_theme_switcher;
+    use super::{RenderPixels, Settings, ocr_hint, render_pixels_hint, should_show_theme_switcher};
     use babry::theme::ThemeInfo;
+
+    #[test]
+    fn pixel_limit_only_applies_to_wayland() {
+        let manual = RenderPixels::Manual(4_000_000);
+        for mode in [RenderPixels::Auto, manual] {
+            let hint = render_pixels_hint(mode, Some(4_000_000), true);
+            assert!(hint.contains("仅适用于 Wayland") && hint.contains("X11"));
+        }
+        assert!(!render_pixels_hint(RenderPixels::Auto, None, false).contains("万"));
+        assert!(render_pixels_hint(RenderPixels::Auto, Some(3_760_128), false).contains("376 万"));
+        assert!(render_pixels_hint(manual, None, false).contains("31 MiB"));
+    }
+
+    #[test]
+    fn ocr_hint_follows_unsaved_changes_and_keeps_the_engine_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[ocr]\ncommand = 'reader'\n[translate]\ncommand = 'cat'\n",
+        )
+        .unwrap();
+        let mut p = Settings::load(path).unwrap();
+        let name = p.draft.catalog.selected().unwrap().name.clone();
+        assert!(ocr_hint(&p).contains(&name));
+        assert!(ocr_hint(&p).contains("也会停用翻译"));
+        p.draft.translate_enabled = Some(false);
+        assert_eq!(ocr_hint(&p), name);
+        p.draft.ocr_enabled = Some(false);
+        assert!(ocr_hint(&p).contains("手动开启翻译"));
+        p.revert();
+        assert!(ocr_hint(&p).contains("也会停用翻译"));
+        p.draft.catalog.active = None;
+        assert_eq!(ocr_hint(&p), "请先安装或选择识别引擎");
+    }
 
     fn dummy_theme(id: &str) -> ThemeInfo {
         ThemeInfo {

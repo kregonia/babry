@@ -207,7 +207,7 @@ impl Center {
             .when(current.is_some(), |r| {
                 r.child(button(
                     format!("font-{key}-reset"),
-                    "还原",
+                    "跟随系统",
                     false,
                     t,
                     cx.listener(move |s, _, _, cx| s.set_font_choice(slot, None, cx)),
@@ -262,7 +262,7 @@ impl Center {
             .child(
                 text(
                     if self.font.query.is_empty() {
-                        "直接键入关键字筛选字体…".to_owned()
+                        "搜索字体名称…".to_owned()
                     } else {
                         self.font.query.clone()
                     },
@@ -333,13 +333,22 @@ impl Center {
                             .flex_1()
                             .min_w_0(),
                     )
-                    .when(is_sys, |r| r.child(text("当前", 11., t.on_tint).flex_none()))
+                    .when(is_sys, |r| {
+                        r.child(text("已选", 11., t.on_tint).flex_none())
+                    })
                     .on_click(cx.listener(move |s, _, _, cx| s.set_font_choice(slot, None, cx))),
             );
         }
 
         if self.font.loading && list.is_none() {
             items_col = items_col.child(text("正在读取系统字体…", 11.5, t.muted).px(px(10.)).py(px(6.)));
+        } else if list.is_none_or(|fonts| fonts.is_empty()) {
+            let hint = if self.font.all_fonts {
+                "未获取到可用字体，请刷新列表"
+            } else {
+                "未获取到可用字体，请刷新或切换到「全部字体」"
+            };
+            items_col = items_col.child(text(hint, 11.5, t.muted).px(px(10.)).py(px(6.)));
         } else if filtered.is_empty() {
             items_col = items_col.child(text("没有匹配的字体", 11.5, t.muted).px(px(10.)).py(px(6.)));
         } else {
@@ -366,7 +375,9 @@ impl Center {
                             .flex_1()
                             .truncate(),
                         )
-                        .when(selected, |r| r.child(text("当前", 11., t.on_tint).flex_none()))
+                        .when(selected, |r| {
+                            r.child(text("已选", 11., t.on_tint).flex_none())
+                        })
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.set_font_choice(slot, Some(chosen.clone()), cx);
                         })),
@@ -403,17 +414,18 @@ impl Center {
                 g.child(self.font_picker_panel(FontSlot::Zh, p.draft.font.zh.as_deref(), t, cx))
             })
             .child(divider(t))
-            .child(
-                list_row()
-                    .child(label("效果预览", t))
-                    .child(text("复制到剪贴板 (Ctrl+C) · Babry 0123", 12.5, t.muted)),
-            );
+            .child(list_row().child(label("字体预览", t)).child(text(
+                "中文示例 · Babry 0123",
+                12.5,
+                t.muted,
+            )));
 
         if std::env::var_os("BABRY_FONT").is_some() {
-            body = col()
-                .gap(px(6.))
-                .child(body)
-                .child(text("当前正在使用 BABRY_FONT 环境变量覆盖原生字体。", 11.5, t.warn));
+            body = col().gap(px(6.)).child(body).child(text(
+                "截图编辑器正在使用 BABRY_FONT 指定的字体",
+                11.5,
+                t.warn,
+            ));
         }
 
         section("字体", body, t)

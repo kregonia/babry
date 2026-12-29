@@ -127,7 +127,7 @@ pub(super) fn parse_niri_config(path: &Path, table: &toml::Table) -> Result<Niri
     if let Some(include_value) = niri_table.get("include_border") {
         config.include_border = include_value.as_bool().ok_or_else(|| {
             format!(
-                "配置 {} 的 niri.include_border 必须是布尔值 (true/false)",
+                "配置 {} 的 niri.include_border 必须是布尔值（true 或 false）",
                 path.display()
             )
         })?;
@@ -143,13 +143,13 @@ fn read_bounded_u32(
 ) -> Result<u32, String> {
     let Some(number) = value.as_integer() else {
         return Err(format!(
-            "配置 {} 的 {field} 必须是 1..={ceiling} 的整数",
+            "配置 {} 的 {field} 必须是 1 到 {ceiling} 之间的整数",
             path.display()
         ));
     };
     if !(1..=i64::from(ceiling)).contains(&number) {
         return Err(format!(
-            "配置 {} 的 {field} 必须是 1..={ceiling} 的整数",
+            "配置 {} 的 {field} 必须是 1 到 {ceiling} 之间的整数",
             path.display()
         ));
     }
@@ -189,7 +189,7 @@ fn parse_tool_range(
     };
     if min > max {
         return Err(format!(
-            "配置 {} 的 tools.{section}.{min_key} ({min}) 不能大于 {max_key} ({max})",
+            "配置 {} 的 tools.{section}.{min_key}（{min}）不能大于 {max_key}（{max}）",
             path.display()
         ));
     }
@@ -203,7 +203,7 @@ fn parse_tool_range(
             )?;
             if !(min..=max).contains(&explicit) {
                 return Err(format!(
-                    "配置 {} 的 tools.{section}.{default_key} ({explicit}) 必须在 [{min}, {max}] 范围内",
+                    "配置 {} 的 tools.{section}.{default_key}（{explicit}）必须在 {min} 到 {max} 之间",
                     path.display()
                 ));
             }

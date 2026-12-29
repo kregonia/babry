@@ -84,7 +84,7 @@ tar -xzf babry-amd64-linux-v0.9.1.tar.gz &&
 
 ## 本地文字识别
 
-在 `babry --settings` 的「OCR 识别」页安装引擎。启用后，编辑栏会出现 OCR 按钮。识别成功自动复制全文，也可以**拖选其中一句**再按 <kbd>Ctrl</kbd> + <kbd>C</kbd>。
+在 `babry --settings` 的「文字识别」页安装或选择引擎，启用 OCR 后点击「保存更改」。点击截图工具栏的 OCR 按钮，识别成功后会自动复制全文。默认保留识别结果，你也可以**拖选其中一句**再按 <kbd>Ctrl</kbd> + <kbd>C</kbd>。
 
 ![Tesseract 将英文原图中跨两行的句子合并为一行，结果面板只选中这一句](docs/images/ocr-selection.png)
 
@@ -97,13 +97,15 @@ tar -xzf babry-amd64-linux-v0.9.1.tar.gz &&
 | **Tesseract** | 使用 CPU，含简体中文与英文数据，下载约 12 MB |
 | **自定义** | 接入本地命令或 Unix Socket，可配置自己的启动、停止与状态查询命令 |
 
-在「常规设置」或「OCR 识别」中切换 **OCR 随 Babry 启动**，点击「保存更改」后，下次启动生效。默认开启，也可在 `[ocr]` 下设置 `autostart = false`。在「OCR 后台」点「杀死」或「启动」可立即管理当前进程。默认超时为 **3 秒**，首次加载大型模型时，等到显示「运行中」再试。[后台设置说明](docs/guide.md#ocr-后台)
+在「常规设置」或「文字识别」中切换 **OCR 后台随 Babry 启动**，保存后下次启动生效。默认开启，也可在 `[ocr]` 下设置 `autostart = false`。在「OCR 后台」点「启动」或「停止」可立即管理当前进程，不影响启动偏好。识别默认超时为 **3 秒**，首次加载大型模型时，等到显示「运行中」再试。[后台设置说明](docs/guide.md#ocr-后台)
 
-模型按需下载，识别在本机执行。Paddle 预设支持按设备检测 CUDA、ROCm 和 XPU，加速不可用时尝试回退 CPU。[安装条件、设备选择与后台配置](ui/console/README.md#ocr-引擎)
+内置 OCR 引擎在本机识别。Paddle 预设支持按设备检测 CUDA、ROCm 和 XPU，加速不可用时尝试改用 CPU。[安装条件、设备选择与后台配置](ui/console/README.md#ocr-引擎)
 
 ### OCR 翻译插件（`babry-translate/v1`）
 
-开启 OCR 后，可在 `babry --settings` 的「翻译识别」页安装并启用翻译引擎。OCR 弹出时右侧联动展开译文框（带连接箭头、加载/展开平滑动画与源/目标语言切换），支持 **NLLB-200 本地离线模型**、**Ollama / OpenAI 兼容端点**、**Bing（联网）**、**Google（联网）** 及自定义命令 / Unix Socket，同样支持 PyPI / HuggingFace 镜像与 `uv` / `venv` / `pip3` 依赖回退。详见 [翻译协议](docs/translate-protocol.md) 与 [工作台说明](ui/console/README.md#翻译识别babry-translatev1)。
+在「文本翻译」页安装或选择翻译引擎。启用 OCR 和翻译后，默认自动翻译识别全文。若要手动翻译，关闭「识别后自动翻译」，将「复制后行为」设为「保留结果」，再点识别结果框中的「译」。在工作台关闭 OCR 会同时停用翻译，重新启用 OCR 后需单独开启翻译。
+
+**识别文字的去向取决于翻译引擎。** NLLB-200 在本机翻译。选择 Bing 或 Google 时，Babry 会将识别出的全文发送给所选服务。使用 Ollama 或 OpenAI 兼容服务时，全文会发送到配置的服务地址。也可接入自定义命令或 Unix Socket。详见 [工作台说明](ui/console/README.md#文本翻译) 和 [翻译协议](docs/translate-protocol.md)。
 
 ## 截图工作台
 
@@ -120,7 +122,7 @@ tar -xzf babry-amd64-linux-v0.9.1.tar.gz &&
   </tr>
 </table>
 
-常规设置和标注参数点击「保存更改」后写入 [config.toml](docs/config.example.toml)。OCR 安装和删除会立即操作磁盘。删除内置引擎会清理对应的模型、运行库和缓存。
+常规设置和标注参数点击「保存更改」后写入 [config.toml](docs/config.example.toml)。安装或卸载内置引擎会立即操作磁盘。移除自定义引擎配置需保存后生效，外部程序和文件会保留。
 
 ## 命令与快捷键
 

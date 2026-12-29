@@ -66,12 +66,12 @@ format = "auto"  # "auto"（默认）/ "json" / "text"
 
 ## 安全与超时限制
 
-- 最大响应体积：`4 MiB`；stderr 最大读取：`64 KiB`
-- `timeout_ms` 范围：`100..=300000`（默认 `10000` ms）
-- 外部命令运行在独立进程组，超时后发送 `SIGKILL` 清理整个进程组
+- 响应大小上限为 4 MiB，最多读取 64 KiB 的标准错误输出（stderr）。
+- `timeout_ms` 可设为 100 到 300000 之间的整数，单位为毫秒，默认值为 10000。
+- 外部命令运行在独立进程组，超时后发送 `SIGKILL` 清理整个进程组。
 
-## OCR 前置门控与内置适配器
+## 翻译的启用条件与内置适配器
 
-- **OCR 前置门控**：翻译功能仅在 `[ocr]` 已配置且未关闭时启用；OCR 关闭或未配置时，运行时不会启动翻译后台，浮层也不会显示翻译按钮或译文栏。
-- **内置托管适配器**：工作台将内置预设安装到 `~/.config/babry/translate/<id>/`（含 `nllb-200`、`ollama`、`bing`、`google`），使用 `.babry-translate` 标记管理归属，并在启动工作台时自动同步托管的 `run.py`。
-- **界面与镜像配置**：详见 [工作台说明（翻译识别）](../ui/console/README.md#翻译识别babry-translatev1)。
+- 使用翻译功能前需先配置并启用 OCR。未配置或已停用 OCR 时，Babry 不会启动翻译后台，识别结果框也不会显示翻译按钮或译文栏。
+- 工作台将内置适配器安装到 `~/.config/babry/translate/<id>/`（含 `nllb-200`、`ollama`、`bing`、`google`），通过 `.babry-translate` 识别由 Babry 管理的目录，启动时自动更新这些目录中的 `run.py`。
+- 安装说明、识别结果的去向、后台与镜像配置见[工作台说明（文本翻译）](../ui/console/README.md#文本翻译)。

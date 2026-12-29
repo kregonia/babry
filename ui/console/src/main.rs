@@ -225,7 +225,7 @@ fn run() -> Result<(), String> {
             .args(args)
             .env("BABRY_PANEL_HANDOFF", "1")
             .exec();
-        return Err(format!("无法启动原生 Babry: {e}"));
+        return Err(format!("无法启动 Babry 主程序：{e}"));
     }
     Ok(())
 }

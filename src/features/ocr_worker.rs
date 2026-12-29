@@ -37,9 +37,7 @@ impl Controls {
                     status: c.map(str::to_owned),
                 }))
             }
-            _ => Err(
-                "自定义 OCR 后台需要同时填写 start_command 和 kill_command，命令不能为空".into(),
-            ),
+            _ => Err("自定义后台需同时填写 start_command 和 kill_command，命令不能为空".into()),
         }
     }
 
@@ -109,7 +107,7 @@ impl Controls {
             thread::sleep(Duration::from_millis(120));
             if !self.running()? {
                 return Err(io::Error::other(
-                    "启动命令已退出。后台服务请配置 status_command",
+                    "启动命令已退出。若服务仍在后台运行，请配置 status_command。",
                 ));
             }
             return Ok(());

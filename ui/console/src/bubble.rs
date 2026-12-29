@@ -228,7 +228,7 @@ impl PreviewBubble<'_> {
                 )
                 .is_ok();
             if !ok {
-                let error_line = shape("样张暂不可用".into(), w);
+                let error_line = shape("暂时无法预览".into(), w);
                 let _ = error_line.paint(
                     point(center_x - error_line.width * 0.5, b.center().y - px(22.)),
                     px(20.),

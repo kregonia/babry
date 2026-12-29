@@ -36,7 +36,7 @@ impl SavePaths {
             config: default_config_path(),
             env_save_dir: nonempty_env_path("BABRY_SAVE_DIR"),
             pictures: nonempty_env_path("XDG_PICTURES_DIR"),
-            cwd: env::current_dir().map_err(|error| format!("读取当前目录失败: {error}"))?,
+            cwd: env::current_dir().map_err(|error| format!("无法读取当前目录：{error}"))?,
         })
     }
 
@@ -56,11 +56,11 @@ impl SavePaths {
         };
         match fs::metadata(&path) {
             Ok(metadata) if !metadata.is_dir() => {
-                return Err(format!("保存路径不是目录: {}", path.display()));
+                return Err(format!("保存路径不是目录：{}", path.display()));
             }
             Ok(_) => (),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(format!("无法访问保存目录 {}: {error}", path.display())),
+            Err(error) => return Err(format!("无法访问保存目录 {}：{error}", path.display())),
         }
         // 选择或取消截图不创建目录，真正导出时才按需创建。
         Ok(path)
@@ -124,7 +124,7 @@ pub fn output_path(directory: &Path) -> Result<PathBuf, String> {
 /// 按指定图片格式生成唯一命名的输出文件路径。
 pub fn output_path_for(directory: &Path, format: ImageFormat) -> Result<PathBuf, String> {
     fs::create_dir_all(directory)
-        .map_err(|error| format!("无法创建保存目录 {}: {error}", directory.display()))?;
+        .map_err(|error| format!("无法创建保存目录 {}：{error}", directory.display()))?;
     Ok(directory.join(format!("babry-{}.{}", timestamp_name(), format.ext())))
 }
 

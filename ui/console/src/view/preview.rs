@@ -347,7 +347,7 @@ impl Cache {
         }
         let picture = self.last.as_ref().map(|(_, _, p)| p);
         if picture.is_none() {
-            label.push_str(" · 样张暂不可用");
+            label.push_str(" · 暂时无法预览");
         }
         let bubble = PreviewBubble {
             label,

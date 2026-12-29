@@ -106,7 +106,7 @@ Babry 核心**不规定圆角、颜色、间距、阴影或材质**。插件通�
 2. **数据与命令交互**：
    - 读取/查询可用主题列表：`"$BABRY_EXE" --list-themes`（输出 JSON 数组，包含 `id`、`name`、`description`、`hud_lib`、`console_bin`、`builtin`）。
    - 执行截图/贴图/编辑：`"$BABRY_EXE" --region`、`--screen`、`--pin-clipboard`、`--edit <path>` 等（建议附带 `BABRY_PANEL_HANDOFF=1` 并在释放面板锁后 `exec`）。
-   - 读写配置：编辑 `$XDG_CONFIG_HOME/babry/config.toml`（或 `~/.config/babry/config.toml`）中的 `[gui]`、`[gui.ocr]`、`[gui.translate]`、`[font]`、`[niri]`、`[ocr]`、`[translate]`、`[tools]`，切勿破坏未知键或已有配置结构。翻译识别须受 `[ocr]` 启用状态门控（参见 [翻译插件协议](translate-protocol.md)）。
+   - 读写配置：编辑 `$XDG_CONFIG_HOME/babry/config.toml`（或 `~/.config/babry/config.toml`）中的 `[gui]`、`[gui.ocr]`、`[gui.translate]`、`[font]`、`[niri]`、`[ocr]`、`[translate]`、`[tools]`，切勿破坏未知键或已有配置结构。文本翻译仅在 OCR 已配置且启用时生效（参见 [翻译插件协议](translate-protocol.md)）。
    - 前台互斥与切页协议：遵循 `src/ipc/presentation.rs` 定义的 `presentation.lock` 与 `gui.sock` 单字节指令（`'H'` 首页、`'S'` 设置页、`'Y'` 让位给截图，回复 `'+'` / `'-'`）。
 
 > 官方内置主题（`default` 与 `snipaste`）通过软链接共享同一个 `babry-gui` 二进制（`themes/<id>/console -> ../../babry-gui`），并按 `BABRY_THEME_ID` 在运行时动态切换圆角/配色皮肤以节省约 16 MB 体积；第三方主题仍可自由提供任意语言/框架编写的独立控制台可执行文件。

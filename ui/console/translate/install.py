@@ -52,7 +52,7 @@ def detect_installer():
         return ("venv", [sys.executable])
     if local := find_local_pip():
         return local
-    raise RuntimeError("未找到可用的 uv、python3 venv 或 pip3/pip")
+    raise RuntimeError("未找到可用的 uv、venv 或 pip，请检查 Python 3 环境")
 
 
 def build_pip_cmd(kind, tool_cmd, dest, packages, pip_mirror=None):
@@ -73,7 +73,7 @@ def build_pip_cmd(kind, tool_cmd, dest, packages, pip_mirror=None):
         if pip_mirror:
             cmd += ["-i", pip_mirror]
         return cmd + list(packages)
-    raise ValueError(f"未知安装方式: {kind}")
+    raise ValueError(f"未知安装方式：{kind}")
 
 
 def prepare_runtime(kind, tool_cmd, dest):
@@ -87,7 +87,7 @@ def prepare_runtime(kind, tool_cmd, dest):
     if kind in ("pip3", "pip"):
         (dest / "site-packages").mkdir(parents=True, exist_ok=True)
         return sys.executable
-    raise ValueError(f"未知安装方式: {kind}")
+    raise ValueError(f"未知安装方式：{kind}")
 
 
 def install_nllb(dest, pip_mirror, hf_mirror):
@@ -95,7 +95,7 @@ def install_nllb(dest, pip_mirror, hf_mirror):
     model_dir = dest / "model"
     model_dir.mkdir(parents=True, exist_ok=True)
     kind, tool_cmd = detect_installer()
-    progress(10, 100, f"准备隔离 Python 环境（{kind}）…")
+    progress(10, 100, f"正在准备独立的 Python 环境（{kind}）…")
     py = prepare_runtime(kind, tool_cmd, dest)
     progress(30, 100, "安装 CTranslate2 与 SentencePiece…")
     cmd = build_pip_cmd(
@@ -106,7 +106,7 @@ def install_nllb(dest, pip_mirror, hf_mirror):
         pip_mirror=pip_mirror,
     )
     subprocess.check_call(cmd)
-    progress(60, 100, "下载 NLLB-200-distilled-600M (int8)…")
+    progress(60, 100, "下载 NLLB-200-distilled-600M（int8）…")
     env = os.environ.copy()
     if hf_mirror:
         env["HF_ENDPOINT"] = hf_mirror
@@ -122,12 +122,12 @@ def install_nllb(dest, pip_mirror, hf_mirror):
         f"local_dir={str(model_dir)!r})"
     )
     subprocess.check_call([py, "-c", dl_script], env=env)
-    progress(95, 100, "完成离线自检…")
+    progress(95, 100, "模型下载完成")
 
 
 def main():
     if len(sys.argv) < 3:
-        raise SystemExit("用法: install.py <engine-id> <dest-dir>")
+        raise SystemExit("用法：install.py <engine-id> <dest-dir>")
     engine_id = sys.argv[1]
     dest = Path(sys.argv[2])
     dest.mkdir(parents=True, exist_ok=True)
@@ -160,7 +160,7 @@ def main():
         progress(100, 100, "安装完成")
         return
 
-    raise SystemExit(f"未知翻译引擎: {engine_id}")
+    raise SystemExit(f"未知翻译引擎：{engine_id}")
 
 
 if __name__ == "__main__":

@@ -249,11 +249,11 @@ def installer_label(kind=None):
     if kind is None:
         kind, _ = detect_installer()
     return {
-        "uv": "uv（创建独立 venv）",
-        "venv": "python3 venv（创建独立 venv）",
-        "pip3": "pip3（独立目录安装）",
-        "pip": "pip（独立目录安装）",
-        "bundled-uv": "自动下载内置 uv",
+        "uv": "uv（独立虚拟环境）",
+        "venv": "python3 -m venv（独立虚拟环境）",
+        "pip3": "pip3（安装到独立目录）",
+        "pip": "pip（安装到独立目录）",
+        "bundled-uv": "未检测到 uv、venv 或 pip",
     }[kind]
 
 
@@ -268,7 +268,7 @@ def prepare_bundled_uv(mirrors):
     assets = load_assets()
     url, sha, size = assets["uv"]
     wheel = WORK / "uv.whl"
-    report(0, size, "正在准备内置 uv")
+    report(0, size, "正在下载内置 uv")
     urls = mirror_wheel_urls(mirrors.get("pip"), "uv", url)
     download_candidates(wheel, urls, sha, size, 0, size)
     uv = WORK / "uv"
@@ -447,7 +447,7 @@ def paddle_libs(engine, backend, mirrors):
     cmd = build_install_cmd(tool_kind, tool_cmd, target, packages, backend, mirrors, need_torch)
     run_pip_install(
         cmd,
-        f"下载 {backend} 运行库 ({tool_kind})",
+        f"下载 {backend} 运行库 · {tool_kind}",
         f"正在使用 {tool_kind} 解析 {backend} 运行库",
     )
 
@@ -485,7 +485,7 @@ def install_tesseract(mirrors):
                 tool_kind, tool_cmd, target, ["--no-deps", "tesserocr==2.13.0"], None, mirrors, False
             )
             try:
-                run_pip_install(cmd, f"安装 tesserocr ({tool_kind})", f"正在使用 {tool_kind} 安装 tesserocr")
+                run_pip_install(cmd, f"安装 tesserocr · {tool_kind}", f"正在使用 {tool_kind} 安装 tesserocr")
                 installed = True
             except RuntimeError:
                 shutil.rmtree(OUT / "venv", ignore_errors=True)
@@ -591,7 +591,7 @@ def main():
             raise
         print(exc, file=sys.stderr)
         reason = f"{backend} 安装或验证失败"
-        report(0, 0, reason + "，回退 CPU")
+        report(0, 0, reason + "，改用 CPU")
         if engine == "paddle-ocr-1.8":
             (OUT / "model").rename(WORK / "verified-model")
         shutil.rmtree(OUT)
@@ -611,6 +611,6 @@ if __name__ == "__main__":
     try:
         main()
     except subprocess.CalledProcessError as exc:
-        sys.exit(f"安装步骤失败 ({exc.returncode})")
+        sys.exit(f"安装步骤失败（退出码 {exc.returncode}）")
     except Exception as exc:
         sys.exit(str(exc))

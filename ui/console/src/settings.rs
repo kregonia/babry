@@ -73,13 +73,13 @@ fn read_render_pixels(doc: &DocumentMut) -> Result<RenderPixels, String> {
             } else if let Some(n) = item.as_integer() {
                 if n < 0 {
                     Err(format!(
-                        "gui.render_pixels 必须在 {MIN_RENDER_PIXELS}..={MAX_RENDER_PIXELS} 之间"
+                        "gui.render_pixels 必须在 {MIN_RENDER_PIXELS} 到 {MAX_RENDER_PIXELS} 之间"
                     ))
                 } else {
                     RenderPixels::from_u64(n as u64)
                 }
             } else {
-                Err("gui.render_pixels 必须为 \"auto\" 或 500000..=16777216 之间的整数".into())
+                Err("gui.render_pixels 必须为 \"auto\" 或 500000 到 16777216 之间的整数".into())
             }
         }
     }
@@ -197,7 +197,7 @@ fn read(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("无法读取 {}: {e}", path.display())),
+        Err(e) => Err(format!("无法读取 {}：{e}", path.display())),
     }
 }
 
@@ -256,6 +256,11 @@ impl Settings {
     pub fn ocr_enabled_in_draft(&self) -> bool {
         self.draft.catalog.active.is_some() && self.draft.ocr_enabled != Some(false)
     }
+    pub fn translate_enabled_in_draft(&self) -> bool {
+        self.ocr_enabled_in_draft()
+            && self.draft.translate_catalog.active.is_some()
+            && self.draft.translate_enabled != Some(false)
+    }
     pub fn ocr_enabled_saved(&self) -> bool {
         self.original.catalog.active.is_some() && self.original.ocr_enabled != Some(false)
     }
@@ -294,7 +299,7 @@ impl Settings {
         // 不把用户通过点文件管理器管理的符号链接替换成普通文件。
         let target = match fs::symlink_metadata(&self.path) {
             Ok(m) if m.is_symlink() => {
-                return Err("配置文件是符号链接；为避免覆盖链接，请在其源文件中修改".into());
+                return Err("配置文件是符号链接，请直接编辑链接指向的文件".into());
             }
             Ok(_) => &self.path,
             Err(e) if e.kind() == ErrorKind::NotFound => &self.path,
@@ -514,10 +519,13 @@ impl Settings {
             .map_err(|e| e.to_string())?;
         let (_, _, ocr, translate) = config::validate_file_with_translate(tmp.path())?;
         if read(target)? != self.source {
-            return Err("配置已被其他程序修改；请重新载入再编辑，未覆盖磁盘内容".into());
+            return Err(
+                "配置文件已在外部修改，本次未保存。请记下改动，依次点击「撤销更改」和「重新载入」。"
+                    .into(),
+            );
         }
         tmp.persist(target)
-            .map_err(|e| format!("无法保存配置: {}", e.error))?;
+            .map_err(|e| format!("无法保存配置：{}", e.error))?;
         self.worker = babry::ocr_worker::Worker::configured(&ocr);
         self.translate_worker = babry::translate_worker::Worker::configured(&translate)
             .filter(babry::translate_worker::Worker::supports_daemon);
@@ -876,10 +884,23 @@ status_command = "systemctl --user is-active --quiet example-ocr"
         );
         fs::write(&path, "# external\n").unwrap();
         p.draft.tools.pen.default = 11;
-        assert!(p.save().is_err());
+        let error = p.save().unwrap_err();
+        assert!(error.contains("撤销更改") && error.contains("重新载入"));
+        assert!(p.dirty());
         assert_eq!(fs::read_to_string(&path).unwrap(), "# external\n");
         fs::write(&path, "???").unwrap();
         assert!(Settings::load(path).is_err());
+    }
+
+    #[test]
+    fn incomplete_worker_commands_identify_the_right_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for section in ["ocr", "translate"] {
+            std::fs::write(&path, format!("[{section}]\nstart_command = 'start'\n")).unwrap();
+            let error = Settings::load(path.clone()).err().unwrap();
+            assert!(error.contains(&format!("[{section}]")) && error.contains("kill_command"));
+        }
     }
 
     #[test]
@@ -1001,11 +1022,13 @@ kill_command = "true"
         .unwrap();
         let mut both = Settings::load(path.clone()).unwrap();
         assert!(both.ocr_enabled_saved());
+        assert!(both.translate_enabled_in_draft());
         assert!(both.active_translate_worker().is_some());
 
         let ocr_idx = both.draft.catalog.active.unwrap();
         both.draft.remove_ocr(ocr_idx);
         assert!(!both.ocr_enabled_in_draft());
+        assert!(!both.translate_enabled_in_draft());
         assert_eq!(both.draft.translate_enabled, Some(false));
         assert!(both.translate_worker_pending());
         both.save().unwrap();
