@@ -2051,13 +2051,13 @@ extern "C" fn v1_draw_tooltip(
     };
     let pal = UiPalette::for_mode(dark);
     p.panel(b, 9.0, unsafe { backdrop.as_ref() }, &pal);
-    p.text(
+    p.label_text(
         unsafe { fonts.as_ref() },
         unsafe { label.as_str() },
-        b.x + 9.0,
-        b.y + 5.5,
+        b,
         11.5,
         pal.ink,
+        Some(9.0),
     );
     true
 }
@@ -2788,5 +2788,31 @@ mod tests {
     #[test]
     fn label_centers_visible_glyphs_on_both_axes() {
         label_tests::check_centering(&DEFAULT_HUD_V1);
+    }
+
+    #[test]
+    fn tooltip_centers_mixed_glyphs_vertically_and_keeps_left_inset() {
+        let b = HudRectF {
+            x: 40.0,
+            y: 80.0,
+            width: 56.0,
+            height: 26.0,
+        };
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for dark in [false, true] {
+                let [left, _, top, bottom] = label_tests::ink_margins(b, scale, |canvas, fonts| {
+                    v1_draw_tooltip(
+                        canvas,
+                        b,
+                        HudStrC::from_str("形g"),
+                        fonts,
+                        core::ptr::null(),
+                        dark,
+                    )
+                });
+                assert!((left as f32 - 9.0 * scale).abs() <= 1.0);
+                assert!(top.abs_diff(bottom) <= 1, "{top} / {bottom}");
+            }
+        }
     }
 }
