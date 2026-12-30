@@ -9,16 +9,13 @@ use babry_hud_protocol::{
     HUD_ACTION_NONE, HUD_ACTION_NUMBER, HUD_ACTION_OCR, HUD_ACTION_OPEN, HUD_ACTION_PIN,
     HUD_ACTION_PRESET, HUD_ACTION_REDO, HUD_ACTION_SAVE, HUD_ACTION_SHAPE, HUD_ACTION_STRENGTH,
     HUD_ACTION_STRENGTH_NUMBER, HUD_ACTION_TOOL, HUD_ACTION_UNDO, HUD_ACTION_WIDTH,
-    HUD_BACKDROP_LIVE_FRAME, HUD_BACKDROP_SHM_BGRA, HUD_EFFECT_KEEP_MENU,
-    HUD_EFFECT_SHAPE_BRUSH, HUD_EFFECT_SHAPE_CIRCLE, HUD_EFFECT_SHAPE_ELLIPSE,
-    HUD_EFFECT_SHAPE_RECT, HUD_EFFECT_SHAPE_SQUARE, HUD_MENU_COLORS, HUD_MENU_EFFECTS,
-    HUD_MENU_NONE, HUD_MENU_SHAPES, HUD_NOTICE_ERROR, HUD_NOTICE_SUCCESS, HUD_VERB_CLOSE,
-    HUD_VERB_CUBIC_TO, HUD_VERB_LINE_TO, HUD_VERB_MOVE_TO, HUD_VERB_QUAD_TO, HudActionC,
-    HudBackdropC, HudCanvasC, HudFontApiC, HudHsv, HudPathVerbC, HudPointD, HudPointF, HudRectF,
-    HudRgba, HudSizeF, HudSizeU, HudStateC, HudStrC, HudToolRangeC, hud_effect_is_blur,
-    hud_effect_pack, hud_effect_shape,
+    HUD_BACKDROP_LIVE_FRAME, HUD_BACKDROP_SHM_BGRA, HUD_EFFECT_KEEP_MENU, HUD_EFFECT_SHAPE_BRUSH,
+    HUD_EFFECT_SHAPE_CIRCLE, HUD_EFFECT_SHAPE_ELLIPSE, HUD_EFFECT_SHAPE_RECT,
+    HUD_EFFECT_SHAPE_SQUARE, HUD_MENU_COLORS, HUD_MENU_EFFECTS, HUD_MENU_NONE, HUD_MENU_SHAPES,
+    HUD_NOTICE_ERROR, HUD_NOTICE_SUCCESS, HudActionC, HudBackdropC, HudCanvasC, HudFontApiC,
+    HudHsv, HudPointD, HudPointF, HudRectF, HudRgba, HudSizeF, HudSizeU, HudStateC, HudStrC,
+    HudToolRangeC, hud_effect_is_blur, hud_effect_pack, hud_effect_shape,
 };
-use core::ffi::c_void;
 use std::sync::OnceLock;
 use svgtypes::{SimplePathSegment, SimplifyingPathParser};
 use tiny_skia::{
@@ -28,6 +25,8 @@ use tiny_skia::{
 
 pub mod color_paint;
 mod icons;
+#[path = "../../../shared/text.rs"]
+mod text;
 
 pub type ColorValue = [u8; 4];
 pub(crate) const WHITE: ColorValue = [255, 255, 255, 255];
@@ -840,31 +839,32 @@ fn tooltip_impl<'a>(
     ))
 }
 
-fn label_box_impl(
-    s: HudRectF,
-    text: &str,
-    fonts: Option<&HudFontApiC>,
-    grid: f32,
-) -> HudRectF {
-    let text_w = font_measure(fonts, text, 12.0, 420.0);
-    let width = (text_w + 22.0).max(96.0).ceil();
+const LABEL: text::LabelStyle = text::LabelStyle {
+    size: 12.0,
+    padding: 22.0,
+    min_width: 96.0,
+};
+
+fn label_box_impl(s: HudRectF, grid: f32, width: f32) -> HudRectF {
     let y = if s.y >= 36.0 { s.y - 34.0 } else { s.y + 8.0 };
     HudRectF {
         x: snap(s.x.max(8.0), grid),
         y: snap(y.max(8.0), grid),
-        width,
+        width: width.ceil(),
         height: 26.0,
     }
 }
 
 fn selection_label_box_impl(
-    state: &HudStateC,
+    state: Option<&HudStateC>,
     s: HudRectF,
     text: &str,
     fonts: Option<&HudFontApiC>,
     screen: (u32, u32),
 ) -> HudRectF {
-    let mut b = label_box_impl(s, text, fonts, state.grid);
+    let width = LABEL.selection_width(fonts, text);
+    let mut b = label_box_impl(s, state.map_or(1.0, |s| s.grid), width);
+    let Some(state) = state else { return b };
     let w = screen.0 as f32;
     let h = screen.1 as f32;
     let clamp = |p: f32, limit: f32| snap(p, state.grid).clamp(8., limit.max(8.));
@@ -1190,34 +1190,6 @@ pub(crate) struct Painter<'a> {
     pub(crate) transform: Transform,
 }
 
-struct GlyphFillCtx<'a, 'b> {
-    painter: &'a mut Painter<'b>,
-    paint: Paint<'static>,
-}
-
-extern "C" fn glyph_sink(user_data: *mut c_void, verbs: *const HudPathVerbC, len: usize) {
-    if user_data.is_null() || verbs.is_null() || len == 0 {
-        return;
-    }
-    let ctx = unsafe { &mut *(user_data as *mut GlyphFillCtx<'_, '_>) };
-    let slice = unsafe { core::slice::from_raw_parts(verbs, len) };
-    let mut pb = PathBuilder::new();
-    for v in slice {
-        let p = v.points;
-        match v.verb {
-            HUD_VERB_MOVE_TO => pb.move_to(p[0], p[1]),
-            HUD_VERB_LINE_TO => pb.line_to(p[0], p[1]),
-            HUD_VERB_QUAD_TO => pb.quad_to(p[0], p[1], p[2], p[3]),
-            HUD_VERB_CUBIC_TO => pb.cubic_to(p[0], p[1], p[2], p[3], p[4], p[5]),
-            HUD_VERB_CLOSE => pb.close(),
-            _ => {}
-        }
-    }
-    if let Some(path) = pb.finish() {
-        ctx.painter.fill(&path, &ctx.paint);
-    }
-}
-
 impl Painter<'_> {
     pub(crate) fn fill(&mut self, path: &Path, p: &Paint<'_>) {
         self.pm
@@ -1337,23 +1309,10 @@ impl Painter<'_> {
         size: f32,
         color: ColorValue,
     ) {
-        let Some(api) = fonts else {
-            return;
-        };
-        let mut fill_ctx = GlyphFillCtx {
-            painter: self,
-            paint: paint(color),
-        };
-        (api.outline)(
-            api.ctx,
-            HudStrC::from_str(value),
-            x,
-            y,
-            size,
-            1000.0,
-            glyph_sink,
-            &mut fill_ctx as *mut _ as *mut c_void,
-        );
+        let fill = paint(color);
+        text::for_each_glyph(fonts, value, x, y, size, 1000.0, |path| {
+            self.fill(&path, &fill);
+        });
     }
 
     pub(crate) fn icon(&mut self, name: &str, b: HudRectF, color: ColorValue) {
@@ -1897,7 +1856,8 @@ extern "C" fn v1_label_box(
     grid: f32,
 ) -> HudRectF {
     let s = unsafe { text.as_str() };
-    label_box_impl(selection, s, unsafe { fonts.as_ref() }, grid)
+    let width = LABEL.progress_width(unsafe { fonts.as_ref() }, s);
+    label_box_impl(selection, grid, width)
 }
 
 extern "C" fn v1_selection_label_box(
@@ -1907,16 +1867,11 @@ extern "C" fn v1_selection_label_box(
     fonts: *const HudFontApiC,
     screen: HudSizeU,
 ) -> HudRectF {
-    let s = unsafe { text.as_str() };
-    let fonts_ref = unsafe { fonts.as_ref() };
-    let Some(state) = (unsafe { state.as_ref() }) else {
-        return label_box_impl(selection, s, fonts_ref, 1.0);
-    };
     selection_label_box_impl(
-        state,
+        unsafe { state.as_ref() },
         selection,
-        s,
-        fonts_ref,
+        unsafe { text.as_str() },
+        unsafe { fonts.as_ref() },
         (screen.width, screen.height),
     )
 }
@@ -2004,22 +1959,16 @@ extern "C" fn v1_draw_label(
     let pal = UiPalette::for_mode(dark);
     let fonts_ref = unsafe { fonts.as_ref() };
     let text = unsafe { text.as_str() };
-    if snapped {
+    let ink = if snapped {
         p.shadow(b, 8.0);
         p.gradient(b, 8.0, &[pal.snapped_top, pal.snapped_bottom]);
         p.border(b.inset(0.4), 7.6, pal.snapped_border, 0.95);
-        p.text(
-            fonts_ref,
-            text,
-            b.x + 11.0,
-            b.y + 5.5,
-            12.0,
-            pal.snapped_text,
-        );
+        pal.snapped_text
     } else {
         p.panel(b, 8.0, unsafe { backdrop.as_ref() }, &pal);
-        p.text(fonts_ref, text, b.x + 11.0, b.y + 5.5, 12.0, pal.ink);
-    }
+        pal.ink
+    };
+    p.label_text(fonts_ref, text, b, LABEL.size, ink, None);
     true
 }
 
@@ -2697,6 +2646,10 @@ pub static DEFAULT_HUD_V1: BabryHudV1 = BabryHudV1 {
 };
 
 #[cfg(test)]
+#[path = "../../../shared/label_tests.rs"]
+mod label_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2819,5 +2772,21 @@ mod tests {
             [240, 240, 240, 160],
         ));
         assert_eq!(GLASS_CACHE.with(|c| c.borrow().entries.len()), 2);
+    }
+
+    #[test]
+    fn selection_width_tracks_digits_and_preserves_progress_layout() {
+        let progress = HudRectF {
+            x: 40.0,
+            y: 46.0,
+            width: 96.0,
+            height: 26.0,
+        };
+        label_tests::check_layout(&DEFAULT_HUD_V1, progress, 22.0);
+    }
+
+    #[test]
+    fn label_centers_visible_glyphs_on_both_axes() {
+        label_tests::check_centering(&DEFAULT_HUD_V1);
     }
 }
