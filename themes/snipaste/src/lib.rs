@@ -8,20 +8,18 @@
 use babry_hud_protocol::{
     BABRY_HUD_ABI_VERSION, BabryHudV1, HUD_ACTION_BLANK, HUD_ACTION_CANCEL, HUD_ACTION_COLOR,
     HUD_ACTION_COPY, HUD_ACTION_DISMISS, HUD_ACTION_EFFECT, HUD_ACTION_GRIP, HUD_ACTION_LONGSHOT,
-    HUD_ACTION_NUMBER, HUD_ACTION_OCR, HUD_ACTION_OPEN, HUD_ACTION_PICKER,
-    HUD_ACTION_PIN, HUD_ACTION_PRESET, HUD_ACTION_REDO, HUD_ACTION_SAVE, HUD_ACTION_SHAPE,
-    HUD_ACTION_STRENGTH, HUD_ACTION_STRENGTH_NUMBER, HUD_ACTION_TOOL, HUD_ACTION_UNDO,
-    HUD_ACTION_WIDTH, HUD_EFFECT_KEEP_MENU, HUD_EFFECT_SHAPE_BRUSH, HUD_EFFECT_SHAPE_CIRCLE,
+    HUD_ACTION_NUMBER, HUD_ACTION_OCR, HUD_ACTION_OPEN, HUD_ACTION_PICKER, HUD_ACTION_PIN,
+    HUD_ACTION_PRESET, HUD_ACTION_REDO, HUD_ACTION_SAVE, HUD_ACTION_SHAPE, HUD_ACTION_STRENGTH,
+    HUD_ACTION_STRENGTH_NUMBER, HUD_ACTION_TOOL, HUD_ACTION_UNDO, HUD_ACTION_WIDTH,
+    HUD_EFFECT_KEEP_MENU, HUD_EFFECT_SHAPE_BRUSH, HUD_EFFECT_SHAPE_CIRCLE,
     HUD_EFFECT_SHAPE_ELLIPSE, HUD_EFFECT_SHAPE_RECT, HUD_EFFECT_SHAPE_SQUARE, HUD_FIELD_HEX,
     HUD_FIELD_OPACITY, HUD_MENU_COLORS, HUD_MENU_EFFECTS, HUD_MENU_NONE, HUD_MENU_SHAPES,
     HUD_NOTICE_ERROR, HUD_NOTICE_SUCCESS, HUD_PICK_ADJUST, HUD_PICK_BACKGROUND, HUD_PICK_COPY,
     HUD_PICK_INPUT, HUD_PICK_RECENT, HUD_PICK_SAMPLE, HUD_PICK_SWATCH, HUD_PICK_TAB,
-    HUD_TRACK_ALPHA, HUD_TRACK_HUE, HUD_TRACK_SV, HUD_VERB_CLOSE, HUD_VERB_CUBIC_TO,
-    HUD_VERB_LINE_TO, HUD_VERB_MOVE_TO, HUD_VERB_QUAD_TO, HudActionC, HudBackdropC, HudCanvasC,
-    HudFontApiC, HudHsv, HudPathVerbC, HudPointD, HudPointF, HudRectF, HudRgba, HudSizeF, HudSizeU,
-    HudStateC, HudStrC, HudToolRangeC, hud_effect_is_blur, hud_effect_pack, hud_effect_shape,
+    HUD_TRACK_ALPHA, HUD_TRACK_HUE, HUD_TRACK_SV, HudActionC, HudBackdropC, HudCanvasC,
+    HudFontApiC, HudHsv, HudPointD, HudPointF, HudRectF, HudRgba, HudSizeF, HudSizeU, HudStateC,
+    HudStrC, HudToolRangeC, hud_effect_is_blur, hud_effect_pack, hud_effect_shape,
 };
-use core::ffi::c_void;
 use std::sync::OnceLock;
 use svgtypes::{SimplePathSegment, SimplifyingPathParser};
 use tiny_skia::{
@@ -30,6 +28,8 @@ use tiny_skia::{
 };
 
 mod icons;
+#[path = "../../shared/text.rs"]
+mod text;
 
 type ColorValue = [u8; 4];
 const WHITE: ColorValue = [255, 255, 255, 255];
@@ -917,61 +917,6 @@ struct Painter<'a> {
     transform: Transform,
 }
 
-struct GlyphCtx<'a> {
-    emit: &'a mut dyn FnMut(Path),
-}
-
-// 普通文字可直接绘制每个字形，居中的提示要先收齐整行路径。两者共用相同的解析逻辑。
-fn for_each_glyph(
-    fonts: Option<&HudFontApiC>,
-    s: &str,
-    x: f32,
-    y: f32,
-    size: f32,
-    mut emit: impl FnMut(Path),
-) {
-    let Some(api) = fonts else { return };
-    if s.is_empty() {
-        return;
-    }
-    let mut ctx = GlyphCtx { emit: &mut emit };
-    (api.outline)(
-        api.ctx,
-        HudStrC::from_str(s),
-        x,
-        y,
-        size,
-        f32::INFINITY,
-        glyph_sink,
-        core::ptr::from_mut(&mut ctx).cast(),
-    );
-}
-
-extern "C" fn glyph_sink(user_data: *mut c_void, verbs: *const HudPathVerbC, len: usize) {
-    if user_data.is_null() || verbs.is_null() || len == 0 {
-        return;
-    }
-    // outline 同步调用此函数，栈上的 GlyphCtx 在回调期间有效。
-    // 宿主会为下一个字形复用 verbs 缓冲区，因此要在返回前构造独立的 Path。
-    let ctx = unsafe { &mut *user_data.cast::<GlyphCtx<'_>>() };
-    let list = unsafe { core::slice::from_raw_parts(verbs, len) };
-    let mut b = PathBuilder::new();
-    for v in list {
-        let p = v.points;
-        match v.verb {
-            HUD_VERB_MOVE_TO => b.move_to(p[0], p[1]),
-            HUD_VERB_LINE_TO => b.line_to(p[0], p[1]),
-            HUD_VERB_QUAD_TO => b.quad_to(p[0], p[1], p[2], p[3]),
-            HUD_VERB_CUBIC_TO => b.cubic_to(p[0], p[1], p[2], p[3], p[4], p[5]),
-            HUD_VERB_CLOSE => b.close(),
-            _ => {}
-        }
-    }
-    if let Some(path) = b.finish() {
-        (ctx.emit)(path);
-    }
-}
-
 impl Painter<'_> {
     fn rect(&mut self, b: HudRectF, c: ColorValue) {
         if c[3] == 0 || b.width <= 0.0 || b.height <= 0.0 {
@@ -1088,49 +1033,10 @@ impl Painter<'_> {
             return;
         }
         let fill = paint(c);
-        for_each_glyph(fonts, s, x, y, size, |path| {
+        text::for_each_glyph(fonts, s, x, y, size, f32::INFINITY, |path| {
             self.pm
                 .fill_path(&path, &fill, FillRule::Winding, self.transform, None);
         });
-    }
-
-    fn text_centered_y(
-        &mut self,
-        fonts: Option<&HudFontApiC>,
-        s: &str,
-        x: f32,
-        center_y: f32,
-        size: f32,
-        c: ColorValue,
-    ) {
-        if c[3] == 0 {
-            return;
-        }
-        // 同一字号下，各字体的行内留白也有差异。按整行轮廓居中，保留中文与快捷键的相对位置。
-        let mut glyphs = Vec::new();
-        let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
-        for_each_glyph(fonts, s, x, 0.0, size, |path| {
-            // 贝塞尔控制点可能落在笔画之外，取曲线的实际极值来确定上下边界。
-            if let Some(bounds) = path.compute_tight_bounds()
-                && bounds.width() > 0.0
-                && bounds.height() > 0.0
-            {
-                top = top.min(bounds.top());
-                bottom = bottom.max(bounds.bottom());
-                glyphs.push(path);
-            }
-        });
-        if glyphs.is_empty() {
-            return;
-        }
-        let dy = center_y - (top + bottom) * 0.5;
-        // dy 的单位是逻辑像素，先平移再应用画布缩放。
-        let transform = self.transform.pre_translate(0.0, dy);
-        let fill = paint(c);
-        for path in &glyphs {
-            self.pm
-                .fill_path(path, &fill, FillRule::Winding, transform, None);
-        }
     }
 
     fn icon(&mut self, name: &str, b: HudRectF, c: ColorValue) {
@@ -1387,20 +1293,29 @@ extern "C" fn s_tooltip_query(
     true
 }
 
+const LABEL: text::LabelStyle = text::LabelStyle {
+    size: 11.5,
+    padding: 18.0,
+    min_width: 82.0,
+};
+
 extern "C" fn s_label_box(
     s: HudRectF,
     text: HudStrC,
     fonts: *const HudFontApiC,
     grid: f32,
 ) -> HudRectF {
-    let w = (measure_w(unsafe { fonts.as_ref() }, unsafe { text.as_str() }, 11.5, 420.0) + 18.0)
-        .max(82.0)
-        .ceil();
+    let label = unsafe { text.as_str() };
+    let width = LABEL.progress_width(unsafe { fonts.as_ref() }, label);
+    label_bounds(s, grid, width)
+}
+
+fn label_bounds(s: HudRectF, grid: f32, width: f32) -> HudRectF {
     let y = if s.y >= 28.0 { s.y - 24.0 } else { s.y + 4.0 };
     HudRectF {
         x: snap(s.x.max(4.0), grid),
         y: snap(y.max(4.0), grid),
-        width: w,
+        width: width.ceil(),
         height: 22.0,
     }
 }
@@ -1412,7 +1327,10 @@ extern "C" fn s_selection_label_box(
     fonts: *const HudFontApiC,
     scr: HudSizeU,
 ) -> HudRectF {
-    let mut b = s_label_box(s, text, fonts, unsafe { st.as_ref() }.map_or(1.0, |s| s.grid));
+    let grid = unsafe { st.as_ref() }.map_or(1.0, |s| s.grid);
+    let label = unsafe { text.as_str() };
+    let width = LABEL.selection_width(unsafe { fonts.as_ref() }, label);
+    let mut b = label_bounds(s, grid, width);
     b.x = b.x.clamp(4.0, (scr.width as f32 - b.width - 4.0).max(4.0));
     b.y = b.y.clamp(4.0, (scr.height as f32 - b.height - 4.0).max(4.0));
     b
@@ -1520,13 +1438,13 @@ extern "C" fn s_draw_label(
             pal.accent,
         );
     }
-    p.text(
+    p.label_text(
         unsafe { fonts.as_ref() },
         label,
-        b.x + 8.0,
-        b.y + 5.5,
-        11.5,
+        b,
+        LABEL.size,
         pal.badge_ink,
+        None,
     );
     true
 }
@@ -1587,13 +1505,13 @@ extern "C" fn s_draw_tooltip(
     let pal = Palette::for_mode(dark);
     p.rect(b, pal.badge_bg);
     p.border(b, [72, 78, 88, 220], 1.0);
-    p.text_centered_y(
+    p.label_text(
         unsafe { fonts.as_ref() },
         unsafe { label.as_str() },
-        b.x + 7.0,
-        b.y + b.height * 0.5,
+        b,
         11.5,
         pal.badge_ink,
+        Some(7.0),
     );
     true
 }
@@ -2364,70 +2282,29 @@ extern "C" fn atan2f(y: f32, x: f32) -> f32 {
 }
 
 #[cfg(test)]
+#[path = "../../shared/label_tests.rs"]
+mod label_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use babry_hud_protocol::{HudGlyphSinkFn, HudTextMetricsC};
+    use crate::label_tests::with_test_fonts;
     use tiny_skia::Pixmap;
 
-    fn with_test_fonts<T>(draw: impl FnOnce(&HudFontApiC) -> T) -> (T, u32) {
-        extern "C" fn measure(_: *mut c_void, _: HudStrC, _: f32, _: f32) -> HudTextMetricsC {
-            HudTextMetricsC::default()
-        }
-
-        extern "C" fn outline(
-            ctx: *mut c_void,
-            text: HudStrC,
-            x: f32,
-            y: f32,
-            _: f32,
-            _: f32,
-            sink: HudGlyphSinkFn,
-            data: *mut c_void,
-        ) -> HudSizeF {
-            // ctx 指向 with_test_fonts 在同步绘制期间持有的计数器。
-            unsafe { *ctx.cast::<u32>() += 1 };
-            let verb = |verb, points| HudPathVerbC {
-                verb,
-                points,
-                _pad: [0; 3],
-            };
-            for (i, ch) in unsafe { text.as_str() }.chars().enumerate() {
-                let x = x + 12.0 * i as f32;
-                // 两个字形的实际纵向范围分别为 4..10 和 8..14，控制点在轮廓之外。
-                let (start, curve) = match ch {
-                    '形' => (
-                        y + 10.0,
-                        verb(
-                            HUD_VERB_QUAD_TO,
-                            [x + 4.0, y - 2.0, x + 8.0, y + 10.0, 0.0, 0.0],
-                        ),
-                    ),
-                    'g' => (
-                        y + 8.0,
-                        verb(
-                            HUD_VERB_CUBIC_TO,
-                            [x, y + 16.0, x + 8.0, y + 16.0, x + 8.0, y + 8.0],
-                        ),
-                    ),
-                    _ => continue,
-                };
-                let path = [
-                    verb(HUD_VERB_MOVE_TO, [x, start, 0.0, 0.0, 0.0, 0.0]),
-                    curve,
-                    verb(HUD_VERB_CLOSE, [0.0; 6]),
-                ];
-                sink(data, path.as_ptr(), path.len());
-            }
-            HudSizeF::default()
-        }
-
-        let mut calls = 0u32;
-        let fonts = HudFontApiC {
-            ctx: core::ptr::from_mut(&mut calls).cast(),
-            measure,
-            outline,
+    #[test]
+    fn selection_width_tracks_digits_and_preserves_progress_layout() {
+        let progress = HudRectF {
+            x: 40.0,
+            y: 56.0,
+            width: 82.0,
+            height: 22.0,
         };
-        (draw(&fonts), calls)
+        label_tests::check_layout(&SNIPASTE_HUD_V1, progress, 18.0);
+    }
+
+    #[test]
+    fn label_centers_visible_glyphs_on_both_axes() {
+        label_tests::check_centering(&SNIPASTE_HUD_V1);
     }
 
     fn tooltip_pixels(
