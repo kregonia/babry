@@ -25,6 +25,7 @@
 
           buildInputs = with pkgs; [
             fontconfig
+            libxcb
             libxkbcommon
             systemd
             wayland
@@ -34,6 +35,25 @@
             wrapProgram $out/bin/babry \
               --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ pkgs.systemd ]} \
               --prefix PATH : ${lib.makeBinPath [ pkgs.fontconfig ]}
+          '';
+
+          nativeCheckInputs = with pkgs; [
+            dejavu_fonts
+            fontconfig
+            wqy_zenhei
+          ];
+
+          preCheck = ''
+            export FONTCONFIG_FILE="$TMPDIR/fonts.conf"
+            cat > "$FONTCONFIG_FILE" <<EOF
+            <?xml version="1.0"?>
+            <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+            <fontconfig>
+              <dir>${pkgs.dejavu_fonts}/share/fonts</dir>
+              <dir>${pkgs.wqy_zenhei}/share/fonts</dir>
+              <cachedir>$TMPDIR/fontcache</cachedir>
+            </fontconfig>
+            EOF
           '';
 
           meta = {
@@ -114,6 +134,7 @@
             packages = with pkgs; [
               cargo
               fontconfig
+              libxcb
               libxkbcommon
               pkg-config
               rustc

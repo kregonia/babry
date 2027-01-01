@@ -56,7 +56,7 @@ nix run github:kregonia/babry
 
 需要覆盖默认软件包时，可设置 `programs.babry.package`。
 
-仓库提供 `nix develop` 开发环境；Babry 需要 Fontconfig、xkbcommon、Wayland 和 systemd 运行库。
+仓库提供 `nix develop` 开发环境；Babry 需要 Fontconfig、libxcb、xkbcommon、Wayland 和 systemd 运行库。
 
 Arch Linux 及其衍生发行版用户可以通过 AUR 安装二进制包 [babry-bin](https://aur.archlinux.org/packages/babry-bin)，无需本地编译 Rust：
 
